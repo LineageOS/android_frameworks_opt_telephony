@@ -84,6 +84,7 @@ import android.os.Bundle;
 import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.RemoteException;
+import android.os.UserHandle;
 import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
@@ -93,6 +94,7 @@ import android.telephony.CarrierConfigManager;
 import android.telephony.DisconnectCause;
 import android.telephony.PhoneNumberUtils;
 import android.telephony.ServiceState;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.emergency.EmergencyNumber;
 import android.telephony.ims.ImsCallProfile;
@@ -2869,6 +2871,67 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         // 2. ProvisioningManager.KEY_VOICE_OVER_WIFI_ENABLED_OVERRIDE(28), ProvisioningManager
         // .KEY_VOLTE_PROVISIONING_STATUS(10) and ProvisioningManager.KEY_VT_PROVISIONING_STATUS(11)
         verify(mImsManager, times(2)).updateImsServiceConfig();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ADD_SUB_ID_TO_IMS_CONFIG_CHANGED_INTENT)
+    public void testProvisioningItem_sendsConfigChangedIntentWithSubId_flagEnabled() {
+        doReturn(true).when(mFeatureFlags).addSubIdToImsConfigChangedIntent();
+        mConfigCallback.onProvisioningIntChanged(
+                ImsConfig.ConfigConstants.VOICE_OVER_WIFI_SETTING_ENABLED, 1);
+        processAllFutureMessages();
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(intentCaptor.capture(),
+                eq(UserHandle.ALL),
+                eq(android.Manifest.permission.READ_PRIVILEGED_PHONE_STATE));
+
+        boolean found = false;
+        for (Intent intent : intentCaptor.getAllValues()) {
+            if (ImsConfig.ACTION_IMS_CONFIG_CHANGED.equals(intent.getAction())
+                    && intent.getIntExtra(ImsConfig.EXTRA_CHANGED_ITEM, -1)
+                    == ImsConfig.ConfigConstants.VOICE_OVER_WIFI_SETTING_ENABLED) {
+                assertEquals(mPhone.getPhoneId(),
+                        intent.getIntExtra(SubscriptionManager.EXTRA_SLOT_INDEX, -1));
+                assertEquals(mPhone.getPhoneId(),
+                        intent.getIntExtra(PhoneConstants.PHONE_KEY, -1));
+                assertEquals(mPhone.getSubId(),
+                        intent.getIntExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, -1));
+                assertEquals("1", intent.getStringExtra(ImsConfig.EXTRA_NEW_VALUE));
+                found = true;
+                break;
+            }
+        }
+        assertTrue("ACTION_IMS_CONFIG_CHANGED intent with subId was not broadcast", found);
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_ADD_SUB_ID_TO_IMS_CONFIG_CHANGED_INTENT)
+    public void testProvisioningItem_sendsConfigChangedIntentWithoutSubId_flagDisabled() {
+        doReturn(false).when(mFeatureFlags).addSubIdToImsConfigChangedIntent();
+        mConfigCallback.onProvisioningIntChanged(
+                ImsConfig.ConfigConstants.VOICE_OVER_WIFI_SETTING_ENABLED, 1);
+        processAllFutureMessages();
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(intentCaptor.capture(),
+                eq(UserHandle.ALL),
+                eq(android.Manifest.permission.READ_PRIVILEGED_PHONE_STATE));
+
+        boolean found = false;
+        for (Intent intent : intentCaptor.getAllValues()) {
+            if (ImsConfig.ACTION_IMS_CONFIG_CHANGED.equals(intent.getAction())
+                    && intent.getIntExtra(ImsConfig.EXTRA_CHANGED_ITEM, -1)
+                    == ImsConfig.ConfigConstants.VOICE_OVER_WIFI_SETTING_ENABLED) {
+                assertFalse(intent.hasExtra(SubscriptionManager.EXTRA_SLOT_INDEX));
+                assertFalse(intent.hasExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX));
+                assertFalse(intent.hasExtra(PhoneConstants.PHONE_KEY));
+                assertEquals("1", intent.getStringExtra(ImsConfig.EXTRA_NEW_VALUE));
+                found = true;
+                break;
+            }
+        }
+        assertTrue("ACTION_IMS_CONFIG_CHANGED intent was not broadcast", found);
     }
 
     private void sendCarrierConfigChanged() {
