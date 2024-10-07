@@ -76,6 +76,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.net.ConnectivityManager;
+import android.net.NetworkInfo;
 import android.net.NetworkStats;
 import android.net.NetworkStats.Entry;
 import android.net.Uri;
@@ -1480,6 +1482,41 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
                 new ImsReasonInfo());
         verify(mImsPhoneConnectionListener).onConnectionEvent(eq(
                 TelephonyManager.EVENT_HANDOVER_VIDEO_FROM_LTE_TO_WIFI), isNull());
+    }
+
+    @Test
+    @SmallTest
+    public void testHandoverCheck_wifiConnected_notifiesFailure() {
+        setupCarrierConfig();
+        testImsMTCallAccept();
+
+        NetworkInfo mockNetworkInfo = mock(NetworkInfo.class);
+        doReturn(mockNetworkInfo).when(mConnectivityManager).getActiveNetworkInfo();
+        doReturn(true).when(mockNetworkInfo).isConnected();
+        doReturn(ConnectivityManager.TYPE_WIFI).when(mockNetworkInfo).getType();
+
+        mCTUT.sendMessage(mCTUT.obtainMessage(
+                25 /* EVENT_CHECK_FOR_WIFI_HANDOVER */, mImsCall));
+        processAllMessages();
+
+        verify(mImsPhoneConnectionListener).onHandoverToWifiFailed();
+    }
+
+    @Test
+    @SmallTest
+    public void testHandoverCheck_wifiDisconnected_doesNotNotifyFailure() {
+        setupCarrierConfig();
+        testImsMTCallAccept();
+
+        NetworkInfo mockNetworkInfo = mock(NetworkInfo.class);
+        doReturn(mockNetworkInfo).when(mConnectivityManager).getActiveNetworkInfo();
+        doReturn(false).when(mockNetworkInfo).isConnected();
+
+        mCTUT.sendMessage(mCTUT.obtainMessage(
+                25 /* EVENT_CHECK_FOR_WIFI_HANDOVER */, mImsCall));
+        processAllMessages();
+
+        verify(mImsPhoneConnectionListener, never()).onHandoverToWifiFailed();
     }
 
     /**
