@@ -2353,6 +2353,25 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     }
 
     /**
+     * Requests the Current signal strength as SignalStrength and returns either the
+     * SignalStrength object or detailed error info from the HAL.
+     */
+    public void requestSignalStrengthUpdate(Message resp, WorkSource workSource) {
+        SignalStrengthController ssc = getSignalStrengthController();
+        if (ssc == null) {
+            AsyncResult.forMessage(
+                    resp,
+                    null,
+                    new IllegalStateException(
+                        "Failed to send request to modem"));
+
+            resp.sendToTarget();
+        } else {
+            ssc.requestSignalStrengthUpdate(resp, workSource);
+        }
+    }
+
+    /**
      * @return true, if the device is in a state where both voice and data
      * are supported simultaneously. This can change based on location or network condition.
      */

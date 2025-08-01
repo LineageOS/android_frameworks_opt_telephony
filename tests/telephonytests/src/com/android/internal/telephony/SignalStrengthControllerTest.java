@@ -49,6 +49,7 @@ import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Message;
 import android.os.PersistableBundle;
+import android.os.WorkSource;
 import android.platform.test.annotations.EnableFlags;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CarrierConfigManager;
@@ -78,6 +79,7 @@ import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
+import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -2134,5 +2136,67 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         assertThat(sssinrInfo).isNotNull();
         assertThat(sssinrInfo.getHysteresisDb()).isEqualTo(7);
         assertThat(sssinrInfo.getHysteresisMs()).isEqualTo(6000);
+    }
+
+    @Test
+    public void testRequestSignalStrengthUpdate_refreshAllowed() throws Exception {
+        Message response = Message.obtain(mHandler);
+        WorkSource workSource = new WorkSource(CALLING_UID, "com.test");
+
+        // Ensure mSignalStrengthUpdatedTime is stale by setting it to 0
+        Field field = mSsc.getClass().getDeclaredField("mSignalStrengthUpdatedTime");
+        field.setAccessible(true);
+        field.set(mSsc, 0L);
+
+        CommandsInterface customCi = mock(CommandsInterface.class);
+        Field ciField = mSsc.getClass().getDeclaredField("mCi");
+        ciField.setAccessible(true);
+        ciField.set(mSsc, customCi);
+
+        mSsc.requestSignalStrengthUpdate(response, workSource);
+        processAllMessages();
+
+        verify(customCi).getSignalStrength(any(Message.class), eq(workSource));
+    }
+
+    @Test
+    public void testRequestSignalStrengthUpdate_refreshNotAllowed() throws Exception {
+        Message response = Message.obtain(mHandler);
+        WorkSource workSource = new WorkSource(CALLING_UID, "com.test");
+
+        // Set updated time to current time so it's not stale
+        Field field = mSsc.getClass().getDeclaredField("mSignalStrengthUpdatedTime");
+        field.setAccessible(true);
+        field.set(mSsc, System.currentTimeMillis());
+
+        CommandsInterface customCi = mock(CommandsInterface.class);
+        Field ciField = mSsc.getClass().getDeclaredField("mCi");
+        ciField.setAccessible(true);
+        ciField.set(mSsc, customCi);
+
+        mSsc.requestSignalStrengthUpdate(response, workSource);
+        processAllMessages();
+
+        verify(customCi, never()).getSignalStrength(any(Message.class), any());
+        assertThat(response.obj).isInstanceOf(AsyncResult.class);
+        AsyncResult ar = (AsyncResult) response.obj;
+        assertThat(ar.result).isEqualTo(mSsc.getSignalStrength());
+    }
+
+    @Test
+    public void testOnSignalStrengthResult_withMessageUserObj() {
+        Message response = Message.obtain(mHandler);
+        SignalStrength ss = new SignalStrength();
+        AsyncResult ar = new AsyncResult(response, ss, null);
+
+        // EVENT_POLL_SIGNAL_STRENGTH_DONE is 9
+        Message msg = Message.obtain(mSsc,
+                SignalStrengthController.EVENT_POLL_SIGNAL_STRENGTH_DONE, ar);
+        msg.sendToTarget();
+        processAllMessages();
+
+        assertThat(response.obj).isInstanceOf(AsyncResult.class);
+        AsyncResult responseAr = (AsyncResult) response.obj;
+        assertThat(responseAr.result).isEqualTo(ss);
     }
 }

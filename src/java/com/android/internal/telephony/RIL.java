@@ -1892,12 +1892,17 @@ public class RIL extends BaseCommands implements CommandsInterface {
 
     @Override
     public void getSignalStrength(Message result) {
+        getSignalStrength(result, mRILDefaultWorkSource);
+    }
+
+    @Override
+    public void getSignalStrength(Message result, WorkSource workSource) {
         RadioNetworkProxy networkProxy = getRadioServiceProxy(RadioNetworkProxy.class);
         if (!canMakeRequest("getSignalStrength", networkProxy, result, RADIO_HAL_VERSION_1_4)) {
             return;
         }
 
-        RILRequest rr = obtainRequest(RIL_REQUEST_SIGNAL_STRENGTH, result, mRILDefaultWorkSource);
+        RILRequest rr = obtainRequest(RIL_REQUEST_SIGNAL_STRENGTH, result, workSource);
 
         if (RILJ_LOGD) {
             riljLog(rr.serialString() + "> " + RILUtils.requestToString(rr.mRequest));

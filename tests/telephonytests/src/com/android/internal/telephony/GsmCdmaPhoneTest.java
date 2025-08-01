@@ -3437,6 +3437,24 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         return sp.getBoolean(mPhoneUT.PREF_KEY_HAS_APPLIED_2G_PROTECTION_DEFAULT + subId, false);
     }
 
+    public void testMissingSscTriggersIllegalStateException() {
+        mSignalStrengthController = null;
+        final Phone phoneUT = makeNewPhoneUT();
+        final Message onComplete = mTestHandler.obtainMessage(123456);
+
+        phoneUT.requestSignalStrengthUpdate(onComplete, null);
+        processAllMessages();
+
+        ArgumentCaptor<Message> messageArgumentCaptor = ArgumentCaptor.forClass(Message.class);
+        // Verify that message is sent back with exception.
+        verify(mTestHandler, times(1)).sendMessageAtTime(messageArgumentCaptor.capture(),
+                anyLong());
+        Message rspMessage = messageArgumentCaptor.getValue();
+        assertEquals(onComplete, rspMessage);
+        AsyncResult result = (AsyncResult) rspMessage.obj;
+        assertTrue(result.exception instanceof IllegalStateException);
+    }
+
     private void sendRadioAvailableToPhone(GsmCdmaPhone phone) {
         phone.sendMessage(phone.obtainMessage(EVENT_RADIO_AVAILABLE,
                 new AsyncResult(null, new int[]{ServiceState.RIL_RADIO_TECHNOLOGY_GSM}, null)));

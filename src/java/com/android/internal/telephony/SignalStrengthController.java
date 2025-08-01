@@ -29,6 +29,7 @@ import android.os.PersistableBundle;
 import android.os.Registrant;
 import android.os.RegistrantList;
 import android.os.RemoteException;
+import android.os.WorkSource;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.AnomalyReporter;
 import android.telephony.CarrierConfigManager;
@@ -330,12 +331,21 @@ public class SignalStrengthController extends Handler {
         // This signal is used for both voice and data radio signal so parse all fields.
 
         SignalStrength signalStrength;
-        if ((ar.exception == null) && (ar.result != null)) {
+        if (ar.result instanceof SignalStrength) {
             signalStrength = (SignalStrength) ar.result;
         } else {
             loge("onSignalStrengthResult() Exception from RIL : " + ar.exception);
             signalStrength = new SignalStrength();
         }
+
+        if (ar.userObj instanceof Message) {
+            Message response = (Message) ar.userObj;
+            AsyncResult.forMessage(response, ar.result, ar.exception);
+            response.sendToTarget();
+        } else if (ar.userObj != null) {
+            loge("onSignalStrengthResult() Unexpected user obj: " + ar.userObj);
+        }
+
         updateSignalStrength(signalStrength);
     }
 
@@ -375,6 +385,8 @@ public class SignalStrengthController extends Handler {
      */
     @NonNull
     public SignalStrength getSignalStrength() {
+        // TODO(b/465185506): Remove the magical behavior of refreshing signal strength when polled
+        // on a slot with an opportunistic profile.
         if (shouldRefreshSignalStrength()) {
             log("getSignalStrength() refreshing signal strength.");
             obtainMessage(EVENT_POLL_SIGNAL_STRENGTH).sendToTarget();
@@ -382,14 +394,36 @@ public class SignalStrengthController extends Handler {
         return mSignalStrength;
     }
 
-    private boolean shouldRefreshSignalStrength() {
-        long curTime = System.currentTimeMillis();
+    /**
+     * Requests the current signal strength as SignalStrength and returns either the
+     * SignalStrength object or detailed error info from the HAL.
+     *
+     * <p>If this request is rate-limited (called within the minimum refresh threshold), the
+     * cached {@link SignalStrength} is returned immediately without querying the modem.
+     */
+    public void requestSignalStrengthUpdate(
+            @Nullable Message response, @Nullable WorkSource workSource) {
+        if (!isRefreshAllowed()) {
+            AsyncResult.forMessage(response, mSignalStrength, null);
+            response.sendToTarget();
+            return;
+        }
 
-        // If last signal strength is older than 10 seconds, or somehow if curTime is smaller
-        // than mSignalStrengthUpdatedTime (system time update), it's considered stale.
-        boolean isStale = (mSignalStrengthUpdatedTime > curTime)
+        mCi.getSignalStrength(
+                obtainMessage(EVENT_POLL_SIGNAL_STRENGTH_DONE, response),
+                workSource);
+    }
+
+    private boolean isRefreshAllowed() {
+        final long curTime = System.currentTimeMillis();
+        // If last signal strength is older than the minimum interval,or somehow if curTime is
+        // smaller than mSignalStrengthUpdatedTime (system time update), it's considered stale.
+        return (mSignalStrengthUpdatedTime > curTime)
                 || (curTime - mSignalStrengthUpdatedTime > SIGNAL_STRENGTH_REFRESH_THRESHOLD_IN_MS);
-        if (!isStale) return false;
+    }
+
+    private boolean shouldRefreshSignalStrength() {
+        if (!isRefreshAllowed()) return false;
 
         List<SubscriptionInfo> subInfoList = SubscriptionManagerService.getInstance()
                 .getActiveSubscriptionInfoList(mPhone.getContext().getOpPackageName(),
@@ -696,10 +730,10 @@ public class SignalStrengthController extends Handler {
 
     /**
      * Get the hysteresis db value from Signal Requests
-     * Note: Based on the current use case, there does not exist multile App signal threshold info
+     * Note: Based on the current use case, there does not exist multiple App signal threshold info
      * requests with hysteresis db value, so this logic picks the latest hysteresis db value set.
      *
-     * TODO(b/262655157): Support Multiple App Hysteresis DB value customisation
+     * TODO(b/262655157): Support Multiple App Hysteresis DB value customization
      */
     private int getHysteresisDbFromSignalThresholdInfoRequests(
             @AccessNetworkConstants.RadioAccessNetworkType int ran,

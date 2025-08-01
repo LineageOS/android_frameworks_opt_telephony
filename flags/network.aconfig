@@ -40,6 +40,18 @@ flag {
     }
 }
 
+# OWNER=nharold TARGET=26Q3
+flag {
+    name: "request_signal_strength"
+    is_exported: false
+    namespace: "telephony"
+    description: "Allows a caller to request an update to signal strength"
+    bug: "462757459"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
 # OWNER=jhyoon TARGET=26Q2
 flag {
     name: "get_service_state_for_slot"
