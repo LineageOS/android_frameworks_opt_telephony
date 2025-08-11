@@ -67,6 +67,17 @@ flag {
     is_exported: true
 }
 
+# OWNER=rambowang TARGET=26Q3
+flag {
+    name: "load_gid_efs_early"
+    namespace: "telephony"
+    description: "This flag controls whether we should load GID1/GID2 SIM records earlier to identify the carrier ID earlier."
+    bug:"432034671"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=jhyoon TARGET=26Q2
 flag {
     name: "support_ims_registration_event_download"
