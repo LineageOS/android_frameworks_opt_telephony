@@ -583,6 +583,8 @@ public abstract class TelephonyTest {
         lenient().doReturn(true).when(mFeatureFlags).enableDataStallRecoveryRandomization();
         lenient().doReturn(true).when(mFeatureFlags).adsRespectOwnersPreference();
         lenient().doReturn(true).when(mFeatureFlags).allowNonStandaloneOpportunisticAdsPolicy();
+        lenient().doReturn(true).when(mFeatureFlags).keyCarrier2gToggle();
+        lenient().doReturn(true).when(mFeatureFlags).key2gToggleEmergency();
 
         WorkerThread.reset();
         TelephonyManager.disableServiceHandleCaching();

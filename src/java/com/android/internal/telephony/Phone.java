@@ -16,7 +16,7 @@
 
 package com.android.internal.telephony;
 
-import static android.telephony.TelephonyManager.HAL_SERVICE_NETWORK;
+import static android.telephony.TelephonyManager.ACTION_2G_ENABLED_FOR_EMERGENCY_CALLING;
 import static android.telephony.TelephonyManager.HAL_SERVICE_RADIO;
 import static android.telephony.ims.ImsService.CAPABILITY_SUPPORTS_SIMULTANEOUS_CALLING;
 
@@ -24,6 +24,7 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.BroadcastOptions;
 import android.compat.annotation.UnsupportedAppUsage;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -184,7 +185,9 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     private static final int EMERGENCY_SMS_NO_TIME_RECORDED = -1;
     // The max timer value that the platform can be in emergency SMS mode (5 minutes).
     private static final int EMERGENCY_SMS_TIMER_MAX_MS = 300000;
-
+    // Max duration (5 min) to override admin restrictions and enable 2G specifically for emergency
+    // call support.
+    private static final int EMERGENCY_CALL_TIMER_MAX_MS = 300000;
     /* Event Constants */
     protected static final int EVENT_RADIO_AVAILABLE             = 1;
     /** Supplementary Service Notification received. */
@@ -268,7 +271,9 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     protected static final int EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE = 75;
     protected static final int EVENT_NETWORK_SECURITY_EVENTS = 76;
     protected static final int EVENT_SET_ALLOWED_NETWORK_TYPES_FOR_2G_DISABLED_DONE = 77;
-    protected static final int EVENT_LAST = EVENT_SET_ALLOWED_NETWORK_TYPES_FOR_2G_DISABLED_DONE;
+    protected static final int EVENT_TIMEOUT_EMERGENCY_CALLS = 78;
+    protected static final int EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY = 79;
+    protected static final int EVENT_LAST = EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY;
 
     // For shared prefs.
     private static final String GSM_ROAMING_LIST_OVERRIDE_PREFIX = "gsm_roaming_list_";
@@ -301,6 +306,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
 
     public static final String PREF_NULL_CIPHER_NOTIFICATIONS_ENABLED =
             "pref_null_cipher_notifications_enabled";
+    protected boolean mUse2gForEmergencyCalls = false;
 
     protected final FeatureFlags mFeatureFlags;
 
@@ -936,6 +942,18 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
                     }
                 } else {
                     mUsageSettingFromModem = msg.arg1;
+                }
+                break;
+            case EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY:
+                logd("EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY");
+                ar = (AsyncResult) msg.obj;
+                if (ar.userObj != null) {
+                    AsyncResult.forMessage((Message) ar.userObj, ar.result, ar.exception);
+                    ((Message) ar.userObj).sendToTarget();
+                }
+                if (ar.exception == null) {
+                    // Send a notification that 2G has been enabled for emergency calling.
+                    sendNotification2gEnabledForEmergencyCalling();
                 }
                 break;
             default:
@@ -2358,7 +2376,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         if (!mIsCarrierNrSupported) {
             allowedNetworkTypes &= ~TelephonyManager.NETWORK_TYPE_BITMASK_NR;
         }
-        if (m2gAdminUpdater.isCellular2gDisabled()) {
+        if (m2gAdminUpdater.isCellular2gDisabled() && !mUse2gForEmergencyCalls) {
             logd("SubId " + getSubId()
                     + " disabling 2g in getEffectiveAllowedNetworkTypes according to admin user "
                     + "restriction");
@@ -2554,6 +2572,53 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         logd("Allowed network types for 'carrier' reason is changed by carrier config = "
                 + TelephonyManager.convertNetworkTypeBitmaskToString(allowedNetworkTypes));
         return allowedNetworkTypes;
+    }
+
+    /**
+     * Requests to set the allowed emergency network types for a specific reason
+     *
+     * @param reason reason to configure allowed network type
+     * @param networkTypes one of the network types
+     * @param response callback Message
+     */
+    public void setAllowedEmergencyNetworkTypes(
+            @TelephonyManager.AllowedNetworkTypesReason int reason,
+            @TelephonyManager.NetworkTypeBitMask long networkTypes, @Nullable Message response) {
+        if (!mFeatureFlags.key2gToggleEmergency()) {
+            return;
+        }
+        if (m2gAdminUpdater.isCellular2gDisabled()) {
+            mUse2gForEmergencyCalls = true;
+            sendMessageDelayed(obtainMessage(EVENT_TIMEOUT_EMERGENCY_CALLS),
+                    EMERGENCY_CALL_TIMER_MAX_MS);
+            setAllowedNetworkTypes(reason, networkTypes, response);
+        } else {
+            setAllowedNetworkTypes(reason, networkTypes,
+                    obtainMessage(EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY, response));
+        }
+    }
+
+    private void sendNotification2gEnabledForEmergencyCalling() {
+        String componentString = getContext().getResources().getString(
+                com.android.internal.R.string.config_network_change_notification);
+        ComponentName componentName = ComponentName.unflattenFromString(componentString);
+        if (componentName != null) {
+            final Intent intent = new Intent();
+            intent.setAction(ACTION_2G_ENABLED_FOR_EMERGENCY_CALLING);
+            intent.setComponent(componentName);
+            SubscriptionManager.putSubscriptionIdExtra(intent, getSubId());
+            if (mContext.getPackageManager().queryBroadcastReceivers(intent, 0).size() > 0) {
+                mContext.sendBroadcastAsUser(intent, UserHandle.ALL);
+            }
+        } else {
+            loge("sendNotification2gEnabledForEmergencyCalling: componentName is null, cannot send "
+                    + "broadcast.");
+        }
+    }
+
+    @VisibleForTesting
+    public boolean isUse2gForEmergencyCalls() {
+        return mUse2gForEmergencyCalls;
     }
 
     /**

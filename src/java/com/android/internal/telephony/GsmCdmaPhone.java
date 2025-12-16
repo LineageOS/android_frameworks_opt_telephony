@@ -18,7 +18,6 @@ package com.android.internal.telephony;
 
 import static android.telephony.NetworkRegistrationInfo.DOMAIN_PS;
 import static android.telephony.TelephonyManager.ACTION_2G_DISABLED_BY_CARRIER;
-import static android.telephony.TelephonyManager.EXTRA_SUBSCRIPTION_ID;
 
 import static com.android.internal.telephony.CommandException.Error.GENERIC_FAILURE;
 import static com.android.internal.telephony.CommandException.Error.SIM_BUSY;
@@ -3341,6 +3340,13 @@ public class GsmCdmaPhone extends Phone {
                     loge("Failed to execute setAllowedNetworkTypesForReason:" + ar.exception);
                 }
                 break;
+            case EVENT_TIMEOUT_EMERGENCY_CALLS:
+                logd("EVENT_TIMEOUT_EMERGENCY_CALLS");
+                mUse2gForEmergencyCalls = false;
+                if (mIsAllowedNetworkTypesLoadedFromDb) {
+                    disable2gNetworkType(null);
+                }
+                break;
 
             default:
                 super.handleMessage(msg);
@@ -4336,22 +4342,21 @@ public class GsmCdmaPhone extends Phone {
                 // To handle this race condition, SharedPreferences is updated before updating the
                 // network allowed type.
                 set2gProtectionDefaultUpdated(true);
-                long currentlyAllowedNetworkTypes = getAllowedNetworkTypes(
-                        TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G);
-
-                if ((currentlyAllowedNetworkTypes & TelephonyManager.NETWORK_CLASS_BITMASK_2G)
-                        != 0) {
-                    disable2gNetworkType(currentlyAllowedNetworkTypes);
-                }
+                disable2gNetworkType(
+                        obtainMessage(EVENT_SET_ALLOWED_NETWORK_TYPES_FOR_2G_DISABLED_DONE));
             }
         }
     }
 
-    private void disable2gNetworkType(long currentlyAllowedNetworkTypes) {
-        setAllowedNetworkTypes(TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G,
-                currentlyAllowedNetworkTypes & ~TelephonyManager.NETWORK_CLASS_BITMASK_2G,
-                obtainMessage(EVENT_SET_ALLOWED_NETWORK_TYPES_FOR_2G_DISABLED_DONE));
-        logi("2G is disabled by carrier.");
+    private void disable2gNetworkType(Message message) {
+        long currentlyAllowedNetworkTypes = getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G);
+        if ((currentlyAllowedNetworkTypes & TelephonyManager.NETWORK_CLASS_BITMASK_2G) != 0) {
+            setAllowedNetworkTypes(TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G,
+                    currentlyAllowedNetworkTypes & ~TelephonyManager.NETWORK_CLASS_BITMASK_2G,
+                    message);
+            logi("2G is disabled by carrier.");
+        }
     }
 
     private void sendNotification2gDisabledByCarrier() {
@@ -4362,7 +4367,7 @@ public class GsmCdmaPhone extends Phone {
             final Intent intent = new Intent();
             intent.setAction(ACTION_2G_DISABLED_BY_CARRIER);
             intent.setComponent(componentName);
-            intent.putExtra(EXTRA_SUBSCRIPTION_ID, getSubId());
+            SubscriptionManager.putSubscriptionIdExtra(intent, getSubId());
             if (mContext.getPackageManager().queryBroadcastReceivers(intent, 0).size() > 0) {
                 mContext.sendBroadcastAsUser(intent, UserHandle.ALL);
             }

@@ -98,3 +98,14 @@ flag {
     }
 }
 
+# OWNER=yomna TARGET=26Q3
+flag {
+    name: "key_2g_toggle_emergency"
+    namespace: "telephony"
+    description: "Guard new emergency fallback fixed related to 2G toggle"
+    bug: "411183432"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
