@@ -28,14 +28,12 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.RequiresPermission;
 import android.annotation.UserIdInt;
-import android.app.ActivityManager;
 import android.app.AppOpsManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.compat.CompatChanges;
-import android.app.privatecompute.flags.Flags;
 import android.compat.annotation.ChangeId;
 import android.compat.annotation.EnabledSince;
 import android.content.BroadcastReceiver;
@@ -2306,13 +2304,11 @@ public class SubscriptionManagerService extends ISub.Stub {
             mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
                     subId, carrierConfigAccessRules);
         } else {
-            if (mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal()) {
-                // If the OEM and Carrier packages do not provide an updated list of carrier
-                // privilege rules when the subscription loads, then clear the cached rules to
-                // revoke management privileges when the subscription is inactive.
-                mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
-                        subId, new UiccAccessRule[]{});
-            }
+            // If the OEM and Carrier packages do not provide an updated list of carrier
+            // privilege rules when the subscription loads, then clear the cached rules to
+            // revoke management privileges when the subscription is inactive.
+            mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
+                    subId, new UiccAccessRule[]{});
         }
 
         boolean isOpportunistic = config.getBoolean(
@@ -6481,20 +6477,11 @@ public class SubscriptionManagerService extends ISub.Stub {
     }
 
     private boolean canManageSubscription(SubscriptionInfo subInfo, String packageName) {
-        if (!mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal()) {
-            if (UserManager.isHeadlessSystemUserMode()) {
-                return mSubscriptionManager.canManageSubscriptionAsUser(subInfo, packageName,
-                    UserHandle.of(ActivityManager.getCurrentUser()));
-            } else {
-                return mSubscriptionManager.canManageSubscription(subInfo, packageName);
-            }
-        } else {
-            UserHandle user = BINDER_WRAPPER.getCallingUserHandle();
-            // Callers really should already take care of this, but there are too many to
-            // make a change easily.
-            return Binder.withCleanCallingIdentity(() ->
-                    canManageSubscriptionAsUserInternal(subInfo, packageName, user));
-        }
+        UserHandle user = BINDER_WRAPPER.getCallingUserHandle();
+        // Callers really should already take care of this, but there are too many to
+        // make a change easily.
+        return Binder.withCleanCallingIdentity(() ->
+                canManageSubscriptionAsUserInternal(subInfo, packageName, user));
     }
 
     @Override
@@ -6606,10 +6593,12 @@ public class SubscriptionManagerService extends ISub.Stub {
                     packageName,
                     PackageManager.GET_SIGNING_CERTIFICATES,
                     user.getIdentifier());
-            for (UiccAccessRule rule : subInfo.getNativeAccessRules()) {
-                int status = rule.getCarrierPrivilegeStatus(packageInfo);
-                if (status == TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS) {
-                    return true;
+            if (packageInfo != null) {
+                for (UiccAccessRule rule : subInfo.getNativeAccessRules()) {
+                    int status = rule.getCarrierPrivilegeStatus(packageInfo);
+                    if (status == TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS) {
+                        return true;
+                    }
                 }
             }
         } catch (PackageManager.NameNotFoundException e) {

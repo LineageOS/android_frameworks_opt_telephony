@@ -43,8 +43,6 @@ import static com.android.internal.telephony.subscription.SubscriptionDatabaseMa
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_NATIVE_ACCESS_RULES2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_PHONE_NUMBER1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_PHONE_NUMBER2;
-import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_RCS_CONFIG1;
-import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_RCS_CONFIG2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_BARRED_PLMNS1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_DATA_PLAN_PLMNS1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_DATA_SERVICE_POLICY1;
@@ -122,7 +120,6 @@ import android.test.mock.MockContentResolver;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.util.ArraySet;
-import android.util.Base64;
 
 import com.android.internal.R;
 import com.android.internal.telephony.ContextFixture;
@@ -410,6 +407,14 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
             fail("Failed to insert subscription. e=" + e);
         }
         return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+    }
+
+    private SubscriptionInfoInternal getPrivilegedSubscriptionInfo(
+            SubscriptionInfoInternal subInfo) {
+        return new SubscriptionInfoInternal.Builder(subInfo)
+                .setNativeAccessRules(List.of(
+                        new UiccAccessRule(FAKE_CERT_HASH_256, CALLING_PACKAGE, 0)))
+                .build();
     }
 
     @Test
@@ -1304,7 +1309,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
-    public void testGetAccessibleSubscriptionInfoList() {
+    public void testGetAccessibleSubscriptionInfoList() throws Exception {
         doReturn(true).when(mEuiccManager).isEnabled();
         insertSubscription(FAKE_SUBSCRIPTION_INFO2);
         UserHandle user = UserHandle.of(ActivityManager.getCurrentUser());
@@ -1317,7 +1322,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
                 CALLING_PACKAGE)).isEmpty();
 
-        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        insertSubscription(getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1));
 
         doReturn(false).when(mEuiccManager).isEnabled();
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
@@ -1336,9 +1341,14 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 any(SubscriptionInfo.class), eq(CALLING_PACKAGE));
         doReturn(true).when(mSubscriptionManager).canManageSubscriptionAsUser(
                 any(SubscriptionInfo.class), eq(CALLING_PACKAGE), eq(user));
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
-                CALLING_PACKAGE)).isEqualTo(List.of(new SubscriptionInfoInternal.Builder(
-                        FAKE_SUBSCRIPTION_INFO1).setId(2).build().toSubscriptionInfo()));
+                CALLING_PACKAGE)).isEqualTo(List.of(
+                        new SubscriptionInfoInternal.Builder(
+                                getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1))
+                                .setId(2)
+                                .build()
+                                .toSubscriptionInfo()));
     }
 
     @Test
@@ -1533,7 +1543,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @Test
     @EnableCompatChanges({SubscriptionManagerService.REQUIRE_DEVICE_IDENTIFIERS_FOR_GROUP_UUID,
             SubscriptionManagerService.FILTER_ACCESSIBLE_SUBS_BY_USER})
-    public void testSubscriptionAssociationWorkProfileCallerVisibility() {
+    public void testSubscriptionAssociationWorkProfileCallerVisibility() throws Exception {
         // Split mode is defined as when a profile owns a dedicated sub, it loses the visibility to
         // the unassociated sub.
         doReturn(true).when(mFeatureFlags).enforceSubscriptionUserFilter();
@@ -1541,7 +1551,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mContextFixture.addCallingOrSelfPermission(
                 Manifest.permission.MANAGE_SUBSCRIPTION_USER_ASSOCIATION);
         // Sub 1 is associated with work profile; Sub 2 is unassociated.
-        int subId1 = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        int subId1 = insertSubscription(getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1));
         mSubscriptionManagerServiceUT.setSubscriptionUserHandle(
                 FAKE_MANAGED_PROFILE_USER_HANDLE, subId1);
         int subId2 = insertSubscription(FAKE_SUBSCRIPTION_INFO2);
@@ -1563,8 +1573,11 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         UserHandle user = UserHandle.of(ActivityManager.getCurrentUser());
         doReturn(true).when(mSubscriptionManager).canManageSubscriptionAsUser(
                 any(SubscriptionInfo.class), eq(CALLING_PACKAGE), eq(user));
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
-                CALLING_PACKAGE)).isEqualTo(List.of(FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo()));
+                CALLING_PACKAGE)).isEqualTo(List.of(
+                        getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1)
+                                .toSubscriptionInfo()));
         // Test getActiveSubIdList, System
         assertThat(mSubscriptionManagerServiceUT.getActiveSubIdList(false/*visible only*/))
                 .isEqualTo(new int[]{subId1, subId2});
@@ -1672,7 +1685,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @Test
     @EnableCompatChanges({SubscriptionManagerService.REQUIRE_DEVICE_IDENTIFIERS_FOR_GROUP_UUID,
             SubscriptionManagerService.FILTER_ACCESSIBLE_SUBS_BY_USER})
-    public void testSubscriptionAssociationPersonalCallerVisibility() {
+    public void testSubscriptionAssociationPersonalCallerVisibility() throws Exception {
         // Split mode is defined as when a profile owns a dedicated sub, it loses the visibility to
         // the unassociated sub.
         doReturn(true).when(mFeatureFlags).enforceSubscriptionUserFilter();
@@ -1680,7 +1693,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mContextFixture.addCallingOrSelfPermission(
                 Manifest.permission.MANAGE_SUBSCRIPTION_USER_ASSOCIATION);
         // Sub 1 is unassociated; Sub 2 is associated with work profile.
-        int subId1 = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        int subId1 = insertSubscription(getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1));
         mSubscriptionManagerServiceUT.setSubscriptionUserHandle(
                 UserHandle.of(UserHandle.USER_NULL), subId1);
         int subId2 = insertSubscription(FAKE_SUBSCRIPTION_INFO2);
@@ -1702,8 +1715,11 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         UserHandle user = UserHandle.of(ActivityManager.getCurrentUser());
         doReturn(true).when(mSubscriptionManager).canManageSubscriptionAsUser(
                 any(SubscriptionInfo.class), eq(CALLING_PACKAGE), eq(user));
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
-                CALLING_PACKAGE)).isEqualTo(List.of(FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo()));
+                CALLING_PACKAGE)).isEqualTo(List.of(
+                        getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1)
+                                .toSubscriptionInfo()));
         // Test getActiveSubIdList, System
         assertThat(mSubscriptionManagerServiceUT.getActiveSubIdList(false/*visible only*/))
                 .isEqualTo(new int[]{subId1, subId2});
@@ -5339,10 +5355,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testCanManageSubscription_CarrierIdMatch() throws Exception {
         // This test requires the CarrierId matching to be supported
-        Mockito.reset(mFeatureFlags);
-        doReturn(true).when(mFeatureFlags)
-                .downloadableSubscriptionIncludeCarrierIdentifierInternal();
-
         setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
 
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
@@ -5389,10 +5401,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testCanManageSubscription_CarrierIdMismatch() throws Exception {
         // This test requires the CarrierId matching to be supported
-        Mockito.reset(mFeatureFlags);
-        doReturn(true).when(mFeatureFlags)
-                .downloadableSubscriptionIncludeCarrierIdentifierInternal();
-
         setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
 
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
@@ -5430,10 +5438,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testCanManageSubscription_NativeRulesMatch() throws Exception {
-        Mockito.reset(mFeatureFlags);
-        doReturn(true).when(mFeatureFlags)
-                .downloadableSubscriptionIncludeCarrierIdentifierInternal();
-
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
         Signature signature = new Signature(FAKE_SIGNATURE_BYTES);
