@@ -21,11 +21,17 @@ import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT
 
 import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
-import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.telephony.flags.Flags;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.telephony.CarrierConfigManager;
 import android.telephony.satellite.EnableRequestAttributes;
 import android.telephony.satellite.SatelliteManager;
+import android.util.Log;
+
+import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.Flags;
 
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,7 +44,10 @@ import java.util.function.Consumer;
  * (e.g., Manual or Automatic) based on the request.
  */
 @FlaggedApi(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class SatelliteEnablementController {
+public class SatelliteEnablementController extends Handler {
+
+    private static final String TAG = "SatEnablementController";
+    @NonNull private static SatelliteEnablementController sInstance;
     private static final int SATELLITE_ENABLED_FOR_UNKNOWN =
             1 << SatelliteManager.SATELLITE_ENABLEMENT_REQUEST_REASON_UNKNOWN;
     private static final int SATELLITE_ENABLED_FOR_PURCHASE =
@@ -58,18 +67,36 @@ public class SatelliteEnablementController {
     private final ManualEnablementController mManualSatelliteController;
     private final AutoEnablementController mAutoSatelliteController;
 
+    @NonNull private final FeatureFlags mFeatureFlags;
+    @NonNull private final Context mContext;
+
     /**
-     * Creates a new instance of SatelliteEnablementController.
+     * Create the SatelliteEnablementController singleton instance.
+     * @param context The Context to use to create the SatelliteEnablementController.
+     * @param looper The looper for the handler.
+     * @param featureFlags The feature flag.
      */
-    public SatelliteEnablementController() {
-        this(new ManualEnablementController(), new AutoEnablementController());
+    public static void make(@NonNull Context context, @NonNull Looper looper,
+            @NonNull FeatureFlags featureFlags) {
+        if (sInstance == null) {
+            ManualEnablementController.make(looper, featureFlags);
+            AutoEnablementController.make(looper, featureFlags);
+            sInstance = new SatelliteEnablementController(context, looper, featureFlags,
+                    ManualEnablementController.getInstance(),
+                    AutoEnablementController.getInstance());
+        }
     }
 
     @VisibleForTesting
-    public SatelliteEnablementController(ManualEnablementController manualSatelliteController,
-            AutoEnablementController autoSatelliteController) {
-        mManualSatelliteController = manualSatelliteController;
-        mAutoSatelliteController = autoSatelliteController;
+    public SatelliteEnablementController(
+            @NonNull Context context, @NonNull Looper looper, @NonNull FeatureFlags featureFlags,
+            @NonNull ManualEnablementController manualEnablementController,
+            @NonNull AutoEnablementController autoEnablementController) {
+        super(looper);
+        mContext = context;
+        mFeatureFlags = featureFlags;
+        mAutoSatelliteController = autoEnablementController;
+        mManualSatelliteController = manualEnablementController;
     }
 
     /**
@@ -83,18 +110,25 @@ public class SatelliteEnablementController {
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener) {
         setSatelliteEnabledForReason(subId, attributes.getConnectType(),
                 attributes.getSatelliteEnablementRequestReason(), attributes.isEnabled());
+        boolean isEnabled = isSatelliteEnabled(subId, attributes.getConnectType());
 
         SatelliteEnablementStrategy enablementController =
                 getEnablementController(attributes.getConnectType());
+        logd("requestSatelliteEnabled: subId = " + subId
+                + " connectType = " + attributes.getConnectType()
+                + " enabled = " + attributes.isEnabled()
+                + " isEnabled = " + isEnabled);
+
+        // TODO(b/509718939): Handle enablement controller selection for Hybrid connections
         if (enablementController != null) {
-            if (isSatelliteEnabled(subId, attributes.getConnectType())) {
+            if (isEnabled) {
                 enablementController.enableSatellite(attributes, executor, resultListener);
             } else {
                 enablementController.disableSatellite(attributes, executor, resultListener);
             }
         } else {
-            // Handle unsupported connect type
-            resultListener.accept(SatelliteManager.SATELLITE_RESULT_INVALID_ARGUMENTS);
+            executor.execute(() -> resultListener.accept(
+                    SatelliteManager.SATELLITE_RESULT_INVALID_ARGUMENTS));
         }
     }
 
@@ -115,6 +149,10 @@ public class SatelliteEnablementController {
      */
     private void setSatelliteEnabledForReason(int subId, int connectType, int reason,
             boolean enabled) {
+        logd("setSatelliteEnabledForReason: subId = " + subId
+                + " connectType = " + connectType
+                + " reason = " + reason
+                + " enabled = " + enabled);
         int flag = 1 << reason;
 
         // Ensure subId map exists, then update the mask for the specific connectType
@@ -141,5 +179,9 @@ public class SatelliteEnablementController {
             default:
                 return null;
         }
+    }
+
+    private static void logd(@NonNull String log) {
+        Log.d(TAG, log);
     }
 }

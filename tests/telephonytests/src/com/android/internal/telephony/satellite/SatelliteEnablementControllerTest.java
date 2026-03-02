@@ -22,23 +22,33 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
+import android.os.Looper;
 import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.telephony.CarrierConfigManager;
 import android.telephony.satellite.EnableRequestAttributes;
 import android.telephony.satellite.SatelliteManager;
+import android.testing.AndroidTestingRunner;
+import android.testing.TestableLooper;
+
+import com.android.internal.telephony.TelephonyTest;
+import com.android.internal.telephony.flags.Flags;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
-import com.android.internal.telephony.flags.Flags;
 
-@RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class SatelliteEnablementControllerTest {
+@RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL)
+@RunWith(AndroidTestingRunner.class)
+@TestableLooper.RunWithLooper
+public class SatelliteEnablementControllerTest extends TelephonyTest {
+
+    private static final String TAG = "SatelliteEnablementControllerTest";
     private static final int SUB_ID = 1;
     @Mock private ManualEnablementController mManualEnablementController;
     @Mock private AutoEnablementController mAutoEnablementController;
@@ -47,10 +57,14 @@ public class SatelliteEnablementControllerTest {
     @Mock private Consumer<Integer> mResultListener;
     private final Executor mExecutor = Runnable::run;
 
+
     @Before
     public void setUp() throws Exception {
+        super.setUp(getClass().getSimpleName());
         MockitoAnnotations.initMocks(this);
+        logd(TAG + " Setup!");
         mSatelliteEnablementController = new SatelliteEnablementController(
+                mContext, Looper.myLooper(), mFeatureFlags,
                 mManualEnablementController, mAutoEnablementController);
     }
 

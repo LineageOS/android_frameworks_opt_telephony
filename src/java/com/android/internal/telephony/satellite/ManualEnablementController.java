@@ -16,11 +16,16 @@
 
 package com.android.internal.telephony.satellite;
 
-import android.annotation.NonNull;
 import android.annotation.FlaggedApi;
+import android.annotation.NonNull;
+import android.os.Handler;
+import android.os.Looper;
 import android.telephony.satellite.EnableRequestAttributes;
 import android.telephony.satellite.SatelliteManager;
+import android.util.Log;
 
+import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.Flags;
 
 import java.util.concurrent.Executor;
@@ -30,7 +35,57 @@ import java.util.function.Consumer;
  * Manages satellite enablement for manual connections.
  */
 @FlaggedApi(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class ManualEnablementController implements SatelliteEnablementStrategy {
+public class ManualEnablementController extends Handler implements SatelliteEnablementStrategy {
+
+    private static final String TAG = "ManualEnableController";
+
+    @NonNull private final FeatureFlags mFeatureFlags;
+
+    private static ManualEnablementController sInstance;
+
+    /**
+     * @return The singleton instance of ManualEnablementController.
+     */
+    public static ManualEnablementController getInstance() {
+        if (sInstance == null) {
+            loge("ManualEnablementController was not yet initialized.");
+        }
+        return sInstance;
+    }
+
+    /**
+     * Set the singleton instance for testing.
+     * @param instance The instance to set.
+     */
+    @VisibleForTesting
+    public static void setInstance(@NonNull ManualEnablementController instance) {
+        sInstance = instance;
+    }
+
+    /**
+     * Create the ManualEnablementController singleton instance.
+     * @param looper The looper for the handler.
+     * @param featureFlags The feature flag.
+     */
+    public static void make(@NonNull Looper looper, @NonNull FeatureFlags featureFlags) {
+        if (sInstance == null) {
+            sInstance = new ManualEnablementController(looper, featureFlags);
+        }
+    }
+
+    /**
+     * Create a ManualEnablementController to handle all events
+     * relating to Manual Satellites.
+     *
+     * @param looper The looper for the handler
+     * @param featureFlags The feature flag
+     */
+    @VisibleForTesting
+    public ManualEnablementController(@NonNull Looper looper, @NonNull FeatureFlags featureFlags) {
+        super(looper);
+        mFeatureFlags = featureFlags;
+    }
+
     @Override
     public void enableSatellite(@NonNull EnableRequestAttributes attributes,
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener) {
@@ -43,5 +98,9 @@ public class ManualEnablementController implements SatelliteEnablementStrategy {
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener) {
         // Implementation for manual satellite disablement will go here.
         resultListener.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
+    }
+
+    private static void loge(@NonNull String log) {
+        Log.e(TAG, log);
     }
 }
