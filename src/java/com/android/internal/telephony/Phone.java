@@ -5547,4 +5547,34 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     private void loge(String s) {
         Rlog.e(mLogTag, "[" + mPhoneId + "] " + s);
     }
+
+    @Override
+    public void holdActiveCall() throws CallStateException {
+        throw new UnsupportedOperationException("holdActiveCall");
+    }
+
+    @Override
+    public void unholdHeldCall() throws CallStateException {
+        throw new UnsupportedOperationException("unholdHeldCall");
+    }
+
+    /**
+     * Hold the specified connection.
+     * @param c the connection to hold.
+     * @throws CallStateException if the connection cannot be held.
+     */
+    @Override
+    public void hold(Connection c) throws CallStateException {
+        throw new UnsupportedOperationException("hold");
+    }
+
+    /**
+     * Unhold the specified connection.
+     * @param c the connection to unhold.
+     * @throws CallStateException if the connection cannot be unheld.
+     */
+    @Override
+    public void unhold(Connection c) throws CallStateException {
+        throw new UnsupportedOperationException("unhold");
+    }
 }
