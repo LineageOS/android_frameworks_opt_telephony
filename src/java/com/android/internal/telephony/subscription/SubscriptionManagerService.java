@@ -2840,11 +2840,10 @@ public class SubscriptionManagerService extends ISub.Stub {
                         + subId);
             }
 
-            if (getNameSourcePriority(subInfo.getDisplayNameSource())
-                    > getNameSourcePriority(nameSource)
-                    || (getNameSourcePriority(subInfo.getDisplayNameSource())
-                    == getNameSourcePriority(nameSource))
-                    && (TextUtils.equals(displayName, subInfo.getDisplayName()))) {
+            int oldPriority = getNameSourcePriority(subInfo.getDisplayNameSource());
+            int newPriority = getNameSourcePriority(nameSource);
+            if (oldPriority > newPriority || (oldPriority == newPriority
+                    && TextUtils.equals(displayName, subInfo.getDisplayName()))) {
                 log("No need to update the display name. nameSource="
                         + SubscriptionManager.displayNameSourceToString(nameSource)
                         + ", existing name=" + subInfo.getDisplayName() + ", source="
