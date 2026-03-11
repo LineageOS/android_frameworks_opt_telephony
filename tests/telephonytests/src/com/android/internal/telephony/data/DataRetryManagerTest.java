@@ -24,6 +24,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
@@ -37,8 +38,10 @@ import android.net.ConnectivityManager;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.AsyncResult;
+import android.os.SystemClock;
 import android.os.Looper;
 import android.telephony.AccessNetworkConstants;
+import android.telephony.DataFailCause;
 import android.telephony.TelephonyManager;
 import android.telephony.data.ApnSetting;
 import android.telephony.data.DataCallResponse;
@@ -1311,5 +1314,150 @@ public class DataRetryManagerTest extends TelephonyTest {
         assertThat(throttleStatus.getTransportType())
                 .isEqualTo(AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
         verify(mDataProfileManager).clearAllDataProfilePermanentFailures();
+    }
+
+    @Test
+    public void testDataSetupRetryNetworkSuggestedRetryIgnoredSingleApn() {
+        doReturn(true).when(mDataConfigManager).shouldIgnoreNetworkSuggestedRetry(
+                DataFailCause.MISSING_UNKNOWN_APN);
+        // Only 1 APN available
+        doReturn(1).when(mDataProfileManager).getSuitableDataProfileCount(
+                any(), anyInt(), anyBoolean());
+
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+        TelephonyNetworkRequest tnr = new TelephonyNetworkRequest(request, mPhone, mFeatureFlags);
+        DataNetworkController.NetworkRequestList
+                networkRequestList = new DataNetworkController.NetworkRequestList(tnr);
+
+        // Network suggested 5s retry. Even if cause is ignored, since only 1 APN exists,
+        // we should still honor network suggestion.
+        mDataRetryManagerUT.evaluateDataSetupRetry(mDataProfile1,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN, networkRequestList,
+                DataFailCause.MISSING_UNKNOWN_APN, 5000);
+        processAllFutureMessages();
+
+        ArgumentCaptor<DataSetupRetryEntry> retryEntryCaptor =
+                ArgumentCaptor.forClass(DataSetupRetryEntry.class);
+        verify(mDataRetryManagerCallbackMock).onDataNetworkSetupRetry(retryEntryCaptor.capture());
+        DataSetupRetryEntry entry = retryEntryCaptor.getValue();
+
+        assertThat(entry.setupRetryType).isEqualTo(DataSetupRetryEntry.RETRY_TYPE_DATA_PROFILE);
+        assertThat(entry.dataProfile).isEqualTo(mDataProfile1);
+        assertThat(entry.retryDelayMillis).isEqualTo(5000);
+    }
+
+    @Test
+    public void testDataSetupRetryNetworkSuggestedRetryIgnoredIms() {
+        doReturn(true).when(mDataConfigManager).shouldIgnoreNetworkSuggestedRetry(
+                DataFailCause.MISSING_UNKNOWN_APN);
+        // Multiple APNs available
+        doReturn(2).when(mDataProfileManager).getSuitableDataProfileCount(
+                any(), anyInt(), anyBoolean());
+
+        // IMS request
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_IMS)
+                .build();
+        TelephonyNetworkRequest tnr = new TelephonyNetworkRequest(request, mPhone, mFeatureFlags);
+        DataNetworkController.NetworkRequestList
+                networkRequestList = new DataNetworkController.NetworkRequestList(tnr);
+
+        // Network suggested 5s retry. Fallback is NOT applicable for IMS.
+        mDataRetryManagerUT.evaluateDataSetupRetry(mDataProfile1,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN, networkRequestList,
+                DataFailCause.MISSING_UNKNOWN_APN, 5000);
+        processAllFutureMessages();
+
+        ArgumentCaptor<DataSetupRetryEntry> retryEntryCaptor =
+                ArgumentCaptor.forClass(DataSetupRetryEntry.class);
+        verify(mDataRetryManagerCallbackMock).onDataNetworkSetupRetry(retryEntryCaptor.capture());
+        DataSetupRetryEntry entry = retryEntryCaptor.getValue();
+
+        assertThat(entry.setupRetryType).isEqualTo(DataSetupRetryEntry.RETRY_TYPE_DATA_PROFILE);
+        assertThat(entry.dataProfile).isEqualTo(mDataProfile1);
+        assertThat(entry.retryDelayMillis).isEqualTo(5000);
+    }
+
+    @Test
+    public void testDataSetupRetryNetworkSuggestedRetryNotIgnored() {
+        doReturn(false).when(mDataConfigManager).shouldIgnoreNetworkSuggestedRetry(anyInt());
+
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+        TelephonyNetworkRequest tnr = new TelephonyNetworkRequest(request, mPhone, mFeatureFlags);
+        DataNetworkController.NetworkRequestList
+                networkRequestList = new DataNetworkController.NetworkRequestList(tnr);
+
+        mDataRetryManagerUT.evaluateDataSetupRetry(mDataProfile1,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN, networkRequestList,
+                DataFailCause.MISSING_UNKNOWN_APN, 5000);
+        processAllFutureMessages();
+
+        ArgumentCaptor<DataSetupRetryEntry> retryEntryCaptor =
+                ArgumentCaptor.forClass(DataSetupRetryEntry.class);
+        verify(mDataRetryManagerCallbackMock).onDataNetworkSetupRetry(retryEntryCaptor.capture());
+        DataSetupRetryEntry entry = retryEntryCaptor.getValue();
+
+        assertThat(entry.setupRetryType).isEqualTo(DataSetupRetryEntry.RETRY_TYPE_DATA_PROFILE);
+        assertThat(entry.dataProfile).isEqualTo(mDataProfile1);
+        assertThat(entry.retryDelayMillis).isEqualTo(5000);
+    }
+
+    @Test
+    public void testEvaluateDataSetupRetryNetworkSuggestedRetryIgnoreCause() {
+        doReturn(true).when(mFeatureFlags).ignoreNetworkSuggestedRetryFallback();
+        // Multiple APNs available
+        doReturn(2).when(mDataProfileManager).getSuitableDataProfileCount(
+                any(), anyInt(), anyBoolean());
+        DataSetupRetryRule retryRule = new DataSetupRetryRule(
+                "capabilities=internet, retry_interval=1000, maximum_retries=2");
+        doReturn(Collections.singletonList(retryRule)).when(mDataConfigManager)
+                .getDataSetupRetryRules();
+        doReturn(true).when(mDataConfigManager).shouldIgnoreNetworkSuggestedRetry(anyInt());
+        mDataConfigManagerCallback.onCarrierConfigChanged();
+        processAllMessages();
+
+        NetworkRequest request = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+        TelephonyNetworkRequest tnr = new TelephonyNetworkRequest(request, mPhone, mFeatureFlags);
+        DataNetworkController.NetworkRequestList
+                networkRequestList = new DataNetworkController.NetworkRequestList(tnr);
+
+        mDataRetryManagerUT.evaluateDataSetupRetry(mDataProfile1,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN, networkRequestList,
+                DataFailCause.USER_AUTHENTICATION, 5000);
+        processAllFutureMessages();
+
+        ArgumentCaptor<DataSetupRetryEntry> retryEntryCaptor =
+                ArgumentCaptor.forClass(DataSetupRetryEntry.class);
+        verify(mDataRetryManagerCallbackMock).onDataNetworkSetupRetry(retryEntryCaptor.capture());
+        DataSetupRetryEntry entry = retryEntryCaptor.getValue();
+
+        // Should use RETRY_TYPE_NETWORK_REQUESTS for fallback
+        assertThat(entry.setupRetryType).isEqualTo(
+                                            DataSetupRetryEntry.RETRY_TYPE_NETWORK_REQUESTS);
+        // Delay should be decided by the framework rule (1000ms), NOT the network's 5000ms.
+        assertThat(entry.retryDelayMillis).isEqualTo(1000);
+
+        // Profile should still be throttled
+        ArgumentCaptor<List<ThrottleStatus>> throttleStatusCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mDataRetryManagerCallbackMock).onThrottleStatusChanged(
+                throttleStatusCaptor.capture());
+
+        // mDataProfile1 has 3 APN types (default, supl, hipri), so it will emit 3 throttle statuses
+        assertThat(throttleStatusCaptor.getValue()).hasSize(3);
+        ThrottleStatus throttleStatus = throttleStatusCaptor.getValue().get(0);
+
+        // Expiry time should be roughly now + 5000 (allowing a 1000ms delta for execution time)
+        long expectedExpiryTime = SystemClock.elapsedRealtime() + 5000;
+        assertThat(throttleStatus.getThrottleExpiryTimeMillis()).isAtLeast(
+                                                                    expectedExpiryTime - 1000);
+        assertThat(throttleStatus.getThrottleExpiryTimeMillis()).isAtMost(
+                                                                    expectedExpiryTime + 1000);
     }
 }

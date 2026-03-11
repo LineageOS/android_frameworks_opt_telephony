@@ -143,6 +143,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -1927,13 +1928,21 @@ public class DataNetworkController extends Handler {
             // voice RAT to select data profile
             networkType = mServiceState.getVoiceNetworkType();
         }
-        DataProfile candidateDataProfile = mDataProfileManager
-                .getDataProfileForNetworkRequest(networkRequest, networkType,
-                        mServiceState.isUsingNonTerrestrialNetwork(),
-                        isEsimBootStrapProvisioningActivated(),
-                        // If the evaluation is due to environmental changes, then we should ignore
-                        // the permanent failure reached earlier.
-                        reason.isConditionBased());
+        // Proactive APN fallback is only for default internet data.
+        // Keep only profiles that are NOT throttled by ignored causes.
+        Predicate<DataProfile> candidateFilter =
+                networkRequest.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        ? dp -> !mDataRetryManager.isDataProfileThrottledByIgnoredCauses(dp,
+                        transport) : null;
+
+        // If the evaluation is due to environmental changes, then we should ignore the permanent
+        // failure reached earlier.
+        DataProfile candidateDataProfile = mDataProfileManager.getDataProfileForNetworkRequest(
+                networkRequest, networkType,
+                mServiceState.isUsingNonTerrestrialNetwork(),
+                isEsimBootStrapProvisioningActivated(),
+                reason.isConditionBased(),
+                candidateFilter);
         if (candidateDataProfile == null) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.NO_SUITABLE_DATA_PROFILE);
         } else if (mFeatureFlags.cancelObsoleteDataRetryOnApnChange()

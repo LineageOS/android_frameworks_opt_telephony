@@ -144,6 +144,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.Predicate;
 
 import javax.annotation.Nullable;
 
@@ -1069,7 +1070,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
                 for (DataProfile dataProfile : profiles) {
                     ApnSetting apnSetting = dataProfile.getApnSetting();
                     if (apnSetting != null
-                            && dataProfile.canSatisfy(networkRequest.getCapabilities())
+                            && networkRequest.canBeSatisfiedBy(dataProfile)
                             && (apnSetting.getNetworkTypeBitmask() == 0
                             || (apnSetting.getNetworkTypeBitmask()
                             & ServiceState.getBitmaskForTech(networkType)) != 0)
@@ -1085,11 +1086,6 @@ public class DataNetworkControllerTest extends TelephonyTest {
                     }
                 }
             }
-
-            doAnswer(inv -> getTestConnectionCapability(inv.getArgument(0)))
-                    .when(mDataConfigManager).networkCapabilityToConnectionCapability(anyInt());
-            doAnswer(inv -> getTestNetworkCapability(inv.getArgument(0)))
-                    .when(mDataConfigManager).connectionCapabilityToNetworkCapability(anyInt());
 
             boolean hasConnectionCapabilityAttribute = networkRequest.hasAttribute(
                     TelephonyNetworkRequest
@@ -1109,12 +1105,13 @@ public class DataNetworkControllerTest extends TelephonyTest {
                 }
                 if (hasConnectionCapabilityAttribute) {
                     trafficDescriptorBuilder.setConnectionCapability(
-                            mDataConfigManager.networkCapabilityToConnectionCapability(
+                            mDataNetworkControllerUT.getDataConfigManager()
+                                    .networkCapabilityToConnectionCapability(
                                     networkRequest.getHighestPrioritySupportedNetworkCapability()));
                 }
 
                 TrafficDescriptor trafficDescriptor = trafficDescriptorBuilder.build();
-                if (mDataConfigManager.isApnMatchedRequired()) {
+                if (mDataNetworkControllerUT.getDataConfigManager().isApnMatchedRequired()) {
                     if (trafficDescriptor.getDataNetworkName() == null
                             && trafficDescriptor.getOsAppId() == null
                             && trafficDescriptor.getConnectionCapability()
@@ -1137,6 +1134,49 @@ public class DataNetworkControllerTest extends TelephonyTest {
         }).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), anyInt(), anyBoolean(), anyBoolean(),
                 anyBoolean());
+
+        doAnswer(invocation -> {
+            Predicate<DataProfile> candidateFilter =
+                    (Predicate<DataProfile>) invocation.getArguments()[5];
+            if (candidateFilter == null) {
+                return mDataProfileManager.getDataProfileForNetworkRequest(
+                        invocation.getArgument(0), invocation.getArgument(1),
+                        invocation.getArgument(2), invocation.getArgument(3),
+                        invocation.getArgument(4));
+            }
+
+            // If filter is provided, we implement the matching logic with filtering.
+            TelephonyNetworkRequest networkRequest = invocation.getArgument(0);
+            int networkType = invocation.getArgument(1);
+            boolean isNtn = invocation.getArgument(2);
+            boolean isEsim = (boolean) invocation.getArguments()[3];
+            boolean ignorePerm = (boolean) invocation.getArguments()[4];
+
+            if (networkRequest.hasAttribute(
+                    TelephonyNetworkRequest.CAPABILITY_ATTRIBUTE_APN_SETTING)) {
+                for (DataProfile dataProfile : profiles) {
+                    if (!candidateFilter.test(dataProfile)) continue;
+
+                    ApnSetting apnSetting = dataProfile.getApnSetting();
+                    if (apnSetting != null
+                            && networkRequest.canBeSatisfiedBy(dataProfile)
+                            && (apnSetting.getNetworkTypeBitmask() == 0
+                            || (apnSetting.getNetworkTypeBitmask()
+                            & ServiceState.getBitmaskForTech(networkType)) != 0)
+                            && (isEsim == apnSetting.isEsimBootstrapProvisioning())
+                            && ((isNtn && apnSetting.isForInfrastructure(
+                            ApnSetting.INFRASTRUCTURE_SATELLITE))
+                            || (!isNtn && apnSetting.isForInfrastructure(
+                            ApnSetting.INFRASTRUCTURE_CELLULAR)))
+                            && (ignorePerm || !apnSetting.getPermanentFailed())) {
+                        return dataProfile;
+                    }
+                }
+            }
+            return null;
+        }).when(mDataProfileManager).getDataProfileForNetworkRequest(
+                any(TelephonyNetworkRequest.class), anyInt(), anyBoolean(), anyBoolean(),
+                anyBoolean(), any());
 
         doReturn(AccessNetworkConstants.TRANSPORT_TYPE_WWAN).when(mAccessNetworksManager)
                 .getPreferredTransportByNetworkCapability(anyInt());
@@ -1492,7 +1532,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
             return null;
         }).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), anyInt(), anyBoolean(), anyBoolean(),
-                anyBoolean());
+                anyBoolean(), any());
 
         // verify the network still connects
         verify(mMockedDataNetworkControllerCallback).onConnectedInternetDataNetworksChanged(any());
@@ -1870,7 +1910,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // Now RAT changes from UMTS to GSM
         doReturn(null).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), eq(TelephonyManager.NETWORK_TYPE_GSM),
-                anyBoolean(), anyBoolean(), anyBoolean());
+                anyBoolean(), anyBoolean(), anyBoolean(), any());
         serviceStateChanged(TelephonyManager.NETWORK_TYPE_GSM,
                 NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
         verifyAllDataDisconnected();
@@ -1884,14 +1924,14 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // Now RAT changes from GSM to UMTS
         doReturn(null).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), eq(TelephonyManager.NETWORK_TYPE_UMTS),
-                anyBoolean(), anyBoolean(), anyBoolean());
+                anyBoolean(), anyBoolean(), anyBoolean(), any());
         serviceStateChanged(TelephonyManager.NETWORK_TYPE_UMTS,
                 NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
         verifyNoConnectedNetworkHasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
 
         doReturn(mGeneralPurposeDataProfile).when(mDataProfileManager)
                 .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class), anyInt(),
-                        anyBoolean(), anyBoolean(), anyBoolean());
+                        anyBoolean(), anyBoolean(), anyBoolean(), any());
         // Now RAT changes from UMTS to LTE
         serviceStateChanged(TelephonyManager.NETWORK_TYPE_LTE,
                 NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
@@ -3761,7 +3801,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
 
         doReturn(mDuplicatedGeneralPurposeDataProfile).when(mDataProfileManager)
                 .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class),
-                anyInt(), anyBoolean(), anyBoolean(), anyBoolean());
+                anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), any());
 
         setSuccessfulSetupDataResponse(mMockedWwanDataServiceManager, 2);
 
@@ -3906,7 +3946,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // Mock that preferred APN changed. The candidate profile is now different.
         doReturn(mGeneralPurposeDataProfileAlternative).when(mDataProfileManager)
                 .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class),
-                        anyInt(), anyBoolean(), anyBoolean(), anyBoolean());
+                        anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), any());
         doReturn(false).when(mDataProfileManager).areDataProfilesSharingApn(
                 eq(mGeneralPurposeDataProfile), eq(mGeneralPurposeDataProfileAlternative));
         doReturn(true).when(mDataProfileManager)
@@ -3947,7 +3987,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // Mock that preferred APN changed. The candidate profile is now different.
         doReturn(mGeneralPurposeDataProfileAlternative).when(mDataProfileManager)
                 .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class),
-                        anyInt(), anyBoolean(), anyBoolean(), anyBoolean());
+                        anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), any());
         doReturn(false).when(mDataProfileManager).areDataProfilesSharingApn(
                 eq(mGeneralPurposeDataProfile), eq(mGeneralPurposeDataProfileAlternative));
         doReturn(true).when(mDataProfileManager)
@@ -6878,7 +6918,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
 
             TrafficDescriptor td = new TrafficDescriptor.Builder()
                     .setConnectionCapability(newSliceId)
-                    .setOsAppId(osAppId.getBytes()) // <--- ADD THIS
+                    .setOsAppId(osAppId.getBytes())
                     .build();
 
             return new DataProfile.Builder()
@@ -6891,7 +6931,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
                     .build();
         }).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), anyInt(),
-                anyBoolean(), anyBoolean(), anyBoolean());
+                anyBoolean(), anyBoolean(), anyBoolean(), any());
 
 
         // 5. Trigger the Dynamic Update Event
@@ -7180,5 +7220,109 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // Verify that the captured list in retryEntry is NOT cleared
         assertThat(retryEntry.networkRequestList).containsExactlyElementsIn(originalList);
         assertThat(retryEntry.networkRequestList).isNotEmpty();
+    }
+
+    @Test
+    public void testDataSetupFallbackToNextApnWhenBestApnIsThrottled() throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreNetworkSuggestedRetryFallback();
+
+        // 1. Replace the internal DataRetryManager with a spy so we can safely mock throttling
+        // without affecting other internal initializations.
+        DataRetryManager spyRetryManager = org.mockito.Mockito.spy(
+                                            mDataNetworkControllerUT.getDataRetryManager());
+        try {
+            replaceInstance(DataNetworkController.class,
+                            "mDataRetryManager", mDataNetworkControllerUT, spyRetryManager);
+        } catch (Exception e) {
+            java.lang.reflect.Field field =
+                            DataNetworkController.class.getDeclaredField("mDataRetryManager");
+            field.setAccessible(true);
+            field.set(mDataNetworkControllerUT, spyRetryManager);
+        }
+
+        // 2. Mock throttling so that ONLY the primary profile (ID 2163) is throttled.
+        doAnswer(inv -> {
+            DataProfile dp = inv.getArgument(0);
+            return dp != null && dp.getApnSetting() != null && dp.getApnSetting().getId() == 2163;
+        }).when(spyRetryManager).isDataProfileThrottled(any(), anyInt());
+
+        doAnswer(inv -> {
+            DataProfile dp = inv.getArgument(0);
+            return dp != null && dp.getApnSetting() != null && dp.getApnSetting().getId() == 2163;
+        }).when(spyRetryManager).isDataProfileThrottledByIgnoredCauses(any(), anyInt());
+
+        // 3. Override DataProfileManager to return the fallback profile WITH a
+        // valid TrafficDescriptor. A valid TrafficDescriptor is required for the simulated
+        // modem to accept the connection.
+        doAnswer(inv -> {
+            Predicate<DataProfile> candidateFilter = inv.getArgument(5);
+            if (candidateFilter != null && !candidateFilter.test(mGeneralPurposeDataProfile)) {
+                return new DataProfile.Builder()
+                        .setApnSetting(mDuplicatedGeneralPurposeDataProfile.getApnSetting())
+                        .setTrafficDescriptor(mGeneralPurposeDataProfile.getTrafficDescriptor())
+                        .build();
+            }
+            return mGeneralPurposeDataProfile;
+        }).when(mDataProfileManager).getDataProfileForNetworkRequest(
+                any(TelephonyNetworkRequest.class), anyInt(), anyBoolean(), anyBoolean(),
+                anyBoolean(), any());
+
+        // 4. Tear down existing networks that were auto-connected in setUp() to ensure
+        // a clean slate.
+        for (DataNetwork dn : getDataNetworks()) {
+            dn.tearDown(DataNetwork.TEAR_DOWN_REASON_CONNECTIVITY_SERVICE_UNWANTED);
+        }
+        processAllMessages();
+
+        // 5. Request INTERNET. The primary profile is throttled, so it falls back
+        // to the alternative.
+        TelephonyNetworkRequest tnr = createNetworkRequest(
+                                                NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        mDataNetworkControllerUT.addNetworkRequest(tnr);
+        processAllMessages();
+
+        // 6. Verify the network connected successfully and uses the fallback APN ID.
+        assertThat(getDataNetworks()).hasSize(1);
+        assertThat(getDataNetworks().get(0).getDataProfile().getApnSetting().getId())
+                .isEqualTo(mDuplicatedGeneralPurposeDataProfile.getApnSetting().getId());
+    }
+
+    @Test
+    public void testDataSetupNoFallbackForImsWhenBestApnIsThrottled() throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreNetworkSuggestedRetryFallback();
+
+        // 1. Replace the internal DataRetryManager with a spy
+        DataRetryManager spyRetryManager = org.mockito.Mockito.spy(
+                                              mDataNetworkControllerUT.getDataRetryManager());
+        try {
+            replaceInstance(DataNetworkController.class,
+                              "mDataRetryManager", mDataNetworkControllerUT, spyRetryManager);
+        } catch (Exception e) {
+            java.lang.reflect.Field field =
+                            DataNetworkController.class.getDeclaredField("mDataRetryManager");
+            field.setAccessible(true);
+            field.set(mDataNetworkControllerUT, spyRetryManager);
+        }
+
+        // 2. Throttle everything so no profile is deemed available
+        doReturn(true).when(spyRetryManager).isDataProfileThrottled(any(), anyInt());
+
+        // 3. Tear down existing networks to ensure a clean slate
+        for (DataNetwork dn : getDataNetworks()) {
+            dn.tearDown(DataNetwork.TEAR_DOWN_REASON_CONNECTIVITY_SERVICE_UNWANTED);
+        }
+        processAllMessages();
+
+        // 4. Request IMS explicitly
+        mDataNetworkControllerUT.addNetworkRequest(
+                createNetworkRequest(NetworkCapabilities.NET_CAPABILITY_IMS));
+        processAllMessages();
+
+        // 5. Verify: IMS should NOT be connected because it hit DATA_THROTTLED
+        // and proactive fallback is exclusively for INTERNET requests.
+        boolean hasIms = getDataNetworks().stream()
+                .anyMatch(dn -> dn.getNetworkCapabilities()
+                                .hasCapability(NetworkCapabilities.NET_CAPABILITY_IMS));
+        assertThat(hasIms).isFalse();
     }
 }
