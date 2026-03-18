@@ -1886,7 +1886,7 @@ public class EuiccController extends IEuiccController.Stub {
         return null;
     }
 
-    private Set<Integer> getCurrentEmbeddedSubscriptionIds(int cardId) {
+    protected Set<Integer> getCurrentEmbeddedSubscriptionIds(int cardId) {
         List<SubscriptionInfo> subscriptionInfos =
                 mSubscriptionManager.getAvailableSubscriptionInfoList();
         int subCount = (subscriptionInfos != null) ? subscriptionInfos.size() : 0;
@@ -2266,7 +2266,7 @@ public class EuiccController extends IEuiccController.Stub {
 
     // Does the same thing as callerCanManageDevicePolicyManagedSubscriptions
     //but restores the calling identity before checking permissions.
-    private boolean callerCanManageDevicePolicyManagedSubscriptions(String callingPackage,
+    protected boolean callerCanManageDevicePolicyManagedSubscriptions(String callingPackage,
       long callingToken) {
         long previousCallingIdentity = Binder.clearCallingIdentity();
         try {
