@@ -609,4 +609,94 @@ public class DataConfigManagerTest extends TelephonyTest {
                 NetworkCapabilities.NET_CAPABILITY_MMS))
                 .isFalse();
     }
+
+    @Test
+    @EnableFlags(Flags.FLAG_MAKE_METERED_UNMETERED_CONFIGURABLE_FOR_SLICE_NETWORK)
+    public void testMeteredNetworkCapabilitiesWithCarrierConfig() {
+        doReturn(true).when(mFeatureFlags).makeMeteredUnmeteredConfigurableForSliceNetwork();
+        mBundle.putStringArray(
+                CarrierConfigManager.KEY_CARRIER_METERED_NETWORK_CAPABILITIES_STRINGS,
+                new String[]{"PRIORITIZE_BANDWIDTH"});
+        mDataConfigManagerUT.sendEmptyMessage(1 /* EVENT_CARRIER_CONFIG_CHANGED */);
+        processAllMessages();
+
+        Set<Integer> homeCaps = mDataConfigManagerUT.getMeteredNetworkCapabilities(
+                false /* isRoaming */);
+
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+        assertThat(homeCaps).doesNotContain(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_MAKE_METERED_UNMETERED_CONFIGURABLE_FOR_SLICE_NETWORK)
+    public void testMeteredRoamingNetworkCapabilitiesWithCarrierConfig() {
+        doReturn(true).when(mFeatureFlags).makeMeteredUnmeteredConfigurableForSliceNetwork();
+        mBundle.putStringArray(
+                CarrierConfigManager.KEY_CARRIER_METERED_ROAMING_NETWORK_CAPABILITIES_STRINGS,
+                new String[]{"PRIORITIZE_LATENCY"});
+        mDataConfigManagerUT.sendEmptyMessage(1 /* EVENT_CARRIER_CONFIG_CHANGED */);
+        processAllMessages();
+
+        Set<Integer> roamingCaps = mDataConfigManagerUT.getMeteredNetworkCapabilities(
+                true /* isRoaming */);
+
+        assertThat(roamingCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+        assertThat(roamingCaps).doesNotContain(
+                NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+    }
+
+    @Test
+    public void testMeteredNetworkCapabilitiesFlagDisabled() {
+        // Flag is disabled by default (or explicitly disabled)
+        mSetFlagsRule.disableFlags(
+                Flags.FLAG_MAKE_METERED_UNMETERED_CONFIGURABLE_FOR_SLICE_NETWORK);
+        doReturn(false).when(mFeatureFlags).makeMeteredUnmeteredConfigurableForSliceNetwork();
+
+        mBundle.putStringArray(
+                CarrierConfigManager.KEY_CARRIER_METERED_NETWORK_CAPABILITIES_STRINGS,
+                new String[]{"MMS"}); // This should be ignored if flag is disabled for slice caps
+        mDataConfigManagerUT.sendEmptyMessage(1 /* EVENT_CARRIER_CONFIG_CHANGED */);
+        processAllMessages();
+
+        Set<Integer> homeCaps = mDataConfigManagerUT.getMeteredNetworkCapabilities(
+                false /* isRoaming */);
+
+        // Hardcoded defaults should still be there
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_MAKE_METERED_UNMETERED_CONFIGURABLE_FOR_SLICE_NETWORK)
+    public void testMeteredNetworkCapabilitiesWithDynamicConfig() {
+        doReturn(true).when(mFeatureFlags).makeMeteredUnmeteredConfigurableForSliceNetwork();
+        mBundle.putStringArray(
+                CarrierConfigManager.KEY_CARRIER_METERED_NETWORK_CAPABILITIES_STRINGS,
+                new String[]{"PRIORITIZE_BANDWIDTH"});
+        mDataConfigManagerUT.sendEmptyMessage(1 /* EVENT_CARRIER_CONFIG_CHANGED */);
+        processAllMessages();
+
+        // Setup DataConfig (dynamic config)
+        TelephonyConfigData.DataConfigProto proto = TelephonyConfigData.DataConfigProto.newBuilder()
+                .setHomeMeteredCapabilityConfigs(
+                        TelephonyConfigData.MeteredCapabilityConfig.newBuilder()
+                                .addCarrierMeteredCapabilityConfigs(
+                                        TelephonyConfigData.MeteredCapabilities.newBuilder()
+                                                .setCarrierId(mPhone.getCarrierId())
+                                                .addCapabilityIds(
+                                                        NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                                                .build())
+                                .build())
+                .build();
+        sendConfigUpdate(proto);
+
+        Set<Integer> homeCaps = mDataConfigManagerUT.getMeteredNetworkCapabilities(
+                false /* isRoaming */);
+
+        // Dynamic config [INTERNET] + CarrierConfig [PRIORITIZE_BANDWIDTH]
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+        // Hardcoded defaults should NOT be there because dynamic config is present
+        assertThat(homeCaps).doesNotContain(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+    }
 }

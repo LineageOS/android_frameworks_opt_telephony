@@ -303,6 +303,14 @@ public class DataConfigManager extends Handler {
     @NonNull
     @ApnType
     private final Set<Integer> mRoamingMeteredApnTypes = new HashSet<>();
+    /** The metered network capabilities for home network */
+    @NonNull
+    @NetCapability
+    private final Set<Integer> mMeteredCapabilities = new HashSet<>();
+    /** The metered network capabilities for roaming network */
+    @NonNull
+    @NetCapability
+    private final Set<Integer> mRoamingMeteredCapabilities = new HashSet<>();
     /** The network types that only support single data networks */
     @NonNull
     @NetworkType
@@ -540,7 +548,7 @@ public class DataConfigManager extends Handler {
 
         updateNetworkCapabilityPriority();
         updateDataRetryRules();
-        updateMeteredApnTypes();
+        updateMeteredApnTypesAndCapabilities();
         updateSingleDataNetworkTypeAndCapabilityExemption();
         updateVopsConfig();
         updateUnmeteredNetworkTypes();
@@ -655,9 +663,10 @@ public class DataConfigManager extends Handler {
     }
 
     /**
-     * Update the home and roaming metered APN types from the carrier config.
+     * Update the home and roaming metered APN types and network capabilities from the carrier
+     * config.
      */
-    private void updateMeteredApnTypes() {
+    private void updateMeteredApnTypesAndCapabilities() {
         synchronized (this) {
             mMeteredApnTypes.clear();
             String[] meteredApnTypes = mCarrierConfig.getStringArray(
@@ -675,6 +684,26 @@ public class DataConfigManager extends Handler {
                         .map(ApnSetting::getApnTypeInt)
                         .forEach(mRoamingMeteredApnTypes::add);
             }
+
+            mMeteredCapabilities.clear();
+            String[] meteredCaps = mCarrierConfig.getStringArray(
+                    CarrierConfigManager.KEY_CARRIER_METERED_NETWORK_CAPABILITIES_STRINGS);
+            if (meteredCaps != null) {
+                Arrays.stream(meteredCaps)
+                        .map(DataUtils::getNetworkCapabilityFromString)
+                        .filter(cap -> cap >= 0)
+                        .forEach(mMeteredCapabilities::add);
+            }
+
+            mRoamingMeteredCapabilities.clear();
+            String[] roamingMeteredCaps = mCarrierConfig.getStringArray(
+                    CarrierConfigManager.KEY_CARRIER_METERED_ROAMING_NETWORK_CAPABILITIES_STRINGS);
+            if (roamingMeteredCaps != null) {
+                Arrays.stream(roamingMeteredCaps)
+                        .map(DataUtils::getNetworkCapabilityFromString)
+                        .filter(cap -> cap >= 0)
+                        .forEach(mRoamingMeteredCapabilities::add);
+            }
         }
     }
 
@@ -688,11 +717,19 @@ public class DataConfigManager extends Handler {
     @NonNull
     @NetCapability
     public Set<Integer> getMeteredNetworkCapabilities(boolean isRoaming) {
-        Set<Integer> meteredApnTypes = isRoaming ? mRoamingMeteredApnTypes : mMeteredApnTypes;
-        Set<Integer> meteredCapabilities = meteredApnTypes.stream()
-                .map(DataUtils::apnTypeToNetworkCapability)
-                .filter(cap -> cap >= 0)
-                .collect(Collectors.toSet());
+        Set<Integer> meteredCapabilities = new HashSet<>();
+        synchronized (this) {
+            Set<Integer> meteredApnTypes = isRoaming ? mRoamingMeteredApnTypes : mMeteredApnTypes;
+            meteredApnTypes.stream()
+                    .map(DataUtils::apnTypeToNetworkCapability)
+                    .filter(cap -> cap >= 0)
+                    .forEach(meteredCapabilities::add);
+
+            if (mFeatureFlags.makeMeteredUnmeteredConfigurableForSliceNetwork()) {
+                meteredCapabilities.addAll(isRoaming
+                        ? mRoamingMeteredCapabilities : mMeteredCapabilities);
+            }
+        }
 
         Set<Integer> dynamicCaps = null;
         if (mDataConfig != null) {
@@ -706,7 +743,7 @@ public class DataConfigManager extends Handler {
         if (dynamicCaps != null) {
             // Case: Config exists (either specific or default). Use it strictly.
             meteredCapabilities.addAll(dynamicCaps);
-        } else {
+        } else if (!mFeatureFlags.makeMeteredUnmeteredConfigurableForSliceNetwork()) {
             // Case: No config found in Proto (or DataConfig not loaded). Revert to Hardcoded
             // Defaults.
             meteredCapabilities.add(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);

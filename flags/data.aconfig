@@ -160,3 +160,14 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=jayachandranc TARGET=26Q3
+flag {
+  name: "make_metered_unmetered_configurable_for_slice_network"
+  namespace: "telephony"
+  description: "Introduction of new CarrierConfig keys to enable metered/unmetered configuration for specific network slices."
+  bug:"441544602"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
