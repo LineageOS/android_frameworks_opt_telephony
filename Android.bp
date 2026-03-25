@@ -118,7 +118,6 @@ java_library {
         enabled: true,
         shrink: true,
         obfuscate: false,
-        proguard_compatibility: false,
         proguard_flags_files: [
             "proguard.flags",
             ":framework-sdk-proguard-rules",
