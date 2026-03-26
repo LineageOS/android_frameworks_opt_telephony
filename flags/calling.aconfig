@@ -140,6 +140,17 @@ flag {
     }
 }
 
+# OWNER=gargakash TARGET=26Q3
+flag {
+    name: "allow_skip_password_validation_for_call_barring"
+    namespace: "telephony"
+    description: "Support skip password validation for Call Barring settings"
+    bug: "396551212"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
 # OWNER=pmadapurmath TARGET=26Q3
 flag {
     name: "dsda_adhoc_filtering"
