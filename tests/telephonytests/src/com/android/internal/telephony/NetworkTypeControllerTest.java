@@ -2524,4 +2524,47 @@ public class NetworkTypeControllerTest extends TelephonyTest {
         // Verify state changed to false
         assertFalse(mNetworkTypeController.getSatelliteConstrainedData());
     }
+
+    @Test
+    public void testModemOverrideRelease() throws Exception {
+        // Enable the modem override feature via CarrierConfig
+        // Note: Do NOT set KEY_5G_ICON_DISPLAY_GRACE_PERIOD_STRING here
+        // to avoid masking the state transition with a timer.
+        mBundle.putBoolean(CarrierConfigManager.KEY_USE_MODEM_DISPLAY_NETWORK_TYPE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        // --- Step 1: Start in standard 5G (connected state, frequency LOW) ---
+        doReturn(NetworkRegistrationInfo.NR_STATE_CONNECTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_LOW).when(mServiceState).getNrFrequencyRange();
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // Verify base state is standard 5G (NR_NSA override)
+        assertEquals("connected", getCurrentState().getName());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // --- Step 2: Modem sends an override for NR_ADVANCED (5G+) ---
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.NR_ADVANCED, null));
+        processAllMessages();
+
+        // Verify the override successfully pushed the display to NR_ADVANCED
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // --- Step 3: Modem explicitly releases the override ---
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.UNKNOWN, null));
+        processAllMessages();
+
+        // EXPECTED: The framework clears ratcheted bands and updates the state.
+        // Since no timers are active, it should immediately fall back to standard 5G (NR_NSA).
+        assertEquals("Should show 5G (NR_NSA) because modem released override",
+                TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // Verify no timers are blocking the transition
+        assertFalse(mNetworkTypeController.areAnyTimersActive());
+    }
 }
