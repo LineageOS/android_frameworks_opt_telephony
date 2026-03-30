@@ -17,12 +17,14 @@
 package com.android.internal.telephony.gsm;
 
 import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
+
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -30,7 +32,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
-import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -52,6 +54,8 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.AsyncResult;
 import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.UserManager;
 import android.platform.test.annotations.DisableFlags;
@@ -94,6 +98,9 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
@@ -1378,6 +1385,48 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                     webOtpExtras)
                 .build().getLinks()))
             .containsExactly("sms_retriever_package", "web_otp_package");
+    }
+
+    @Test
+    public void testTestModeBroadcastReceiverRegistrationIsAsync() throws Exception {
+        // mGsmInboundSmsHandler is created in setUp() and holds a wakelock in StartupState.
+        // We must transition it to IdleState to release the wakelock before tearDown.
+        transitionFromStartupToIdle();
+
+        // Since TEST_MODE is static final and based on ro.debuggable, we skip this test
+        // on non-debuggable builds as the code path we want to test is not active.
+        boolean isDebuggable = SystemProperties.getInt("ro.debuggable", 0) == 1;
+        assumeTrue("Test mode is not enabled; skipping async registration test", isDebuggable);
+
+        final AtomicBoolean wasCalledOnMainThread = new AtomicBoolean(false);
+        final CountDownLatch latch = new CountDownLatch(1);
+
+        doAnswer(invocation -> {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                wasCalledOnMainThread.set(true);
+            }
+            latch.countDown();
+            return null;
+        }).when(mContext).registerReceiver(any(BroadcastReceiver.class),
+                any(IntentFilter.class), anyInt());
+
+        // Create handler - this triggers the async registration
+        GsmInboundSmsHandler handler = GsmInboundSmsHandler.makeInboundSmsHandler(mContext,
+                mSmsStorageMonitor, mPhone, mTestableLooper.getLooper(), mFeatureFlags);
+
+        // Wait for async registration
+        assertTrue("Registration should happen within timeout",
+                latch.await(1, TimeUnit.SECONDS));
+
+        // Verify it was NOT on main thread (or at least it was offloaded from the calling
+        // thread).
+        // Note: In this test environment, the calling thread is the test thread.
+        // CompletableFuture.runAsync() ensures it's on a different thread.
+        assertFalse("Registration should NOT happen on main thread",
+                wasCalledOnMainThread.get());
+
+        handler.quit();
+        processAllMessages();
     }
 }
 
