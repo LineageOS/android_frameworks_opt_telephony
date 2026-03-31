@@ -86,7 +86,9 @@ import android.app.PropertyInvalidatedCache;
 import android.compat.testing.PlatformCompatChangeRule;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -195,6 +197,23 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                     .setType(SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM)
                     .setSimSlotIndex(SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB)
                     .build();
+
+    private static final byte[] FAKE_SIGNATURE_BYTES = new byte[] {0x1, 0x2, 0x3, 0x4, 0x5};
+    private static final byte[] FAKE_SIGNATURE_BYTES2 = new byte[] {0x1, 0x1, 0x1, 0x1, 0x1};
+
+    private static final byte[] FAKE_CERT_HASH_256 = new byte[] {
+            (byte) 0x74, (byte) 0xf8, (byte) 0x1f, (byte) 0xe1, (byte) 0x67, (byte) 0xd9,
+            (byte) 0x9b, (byte) 0x4c, (byte) 0xb4, (byte) 0x1d, (byte) 0x6d, (byte) 0x0c,
+            (byte) 0xcd, (byte) 0xa8, (byte) 0x22, (byte) 0x78, (byte) 0xca, (byte) 0xee,
+            (byte) 0x9f, (byte) 0x3e, (byte) 0x2f, (byte) 0x25, (byte) 0xd5, (byte) 0xe5,
+            (byte) 0xa3, (byte) 0x93, (byte) 0x6f, (byte) 0xf3, (byte) 0xdc, (byte) 0xec,
+            (byte) 0x60, (byte) 0xd0};
+
+    private static final byte[] FAKE_CERT_HASH_1 = new byte[] {
+            (byte) 0x11, (byte) 0x96, (byte) 0x6a, (byte) 0xb9, (byte) 0xc0, (byte) 0x99,
+            (byte) 0xf8, (byte) 0xfa, (byte) 0xbe, (byte) 0xfa, (byte) 0xc5, (byte) 0x4c,
+            (byte) 0x08, (byte) 0xd5, (byte) 0xbe, (byte) 0x2b, (byte) 0xd8, (byte) 0xc9,
+            (byte) 0x03, (byte) 0xaf};
 
     // mocked
     private SubscriptionManagerServiceCallback mMockedSubscriptionManagerServiceCallback;
@@ -4994,6 +5013,37 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         doReturn(new String[]{packageName}).when(mPackageManager).getPackagesForUid(anyInt());
     }
 
+    private void setupPackageManagerMockWithSignatures(String packageName) throws Exception {
+        setupPackageManagerMockWithSignatures(
+                packageName,
+                new Signature(FAKE_SIGNATURE_BYTES));
+    }
+
+    private void setupPackageManagerMockWithSignatures(
+            String packageName, Signature signature) throws Exception {
+        PackageInfo packageInfo = new PackageInfo();
+        packageInfo.packageName = packageName;
+        packageInfo.signatures = new Signature[]{signature};
+
+        // For any other package, return a PackageInfo with a DIFFERENT signature to avoid NPE
+        // and avoid the IllegalArgumentException in UiccAccessRule
+        PackageInfo otherPackageInfo = new PackageInfo();
+        otherPackageInfo.packageName = "different.package";
+        otherPackageInfo.signatures = new Signature[]{new Signature(FAKE_SIGNATURE_BYTES2)};
+
+        doReturn(otherPackageInfo).when(mPackageManager).getPackageInfo(anyString(),
+                eq(PackageManager.GET_SIGNING_CERTIFICATES));
+        doReturn(otherPackageInfo).when(mPackageManager).getPackageInfoAsUser(anyString(),
+                eq(PackageManager.GET_SIGNING_CERTIFICATES), anyInt());
+
+        doReturn(packageInfo).when(mPackageManager).getPackageInfo(eq(packageName),
+                eq(PackageManager.GET_SIGNING_CERTIFICATES));
+        doReturn(packageInfo).when(mPackageManager).getPackageInfoAsUser(
+                eq(packageName),
+                eq(PackageManager.GET_SIGNING_CERTIFICATES),
+                anyInt());
+    }
+
     /**
      * Helper to grant or remove MANAGE_SUBSCRIPTION_PLANS permission
      */
@@ -5009,10 +5059,13 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
-    public void testCanManageSubscriptionAsUser() {
+    public void testCanManageSubscriptionAsUser() throws Exception {
         SubscriptionInfo subInfo = FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo();
         UserHandle userHandle = FAKE_USER_HANDLE;
         int subId = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
+        setupPackageManagerMockWithSignatures(mContext.getPackageName());
 
         // Mock TelephonyManager for the subId
         TelephonyManager mockTm = Mockito.mock(TelephonyManager.class);
@@ -5067,11 +5120,13 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
-    public void testCanManageSubscription_CarrierIdMatch() {
+    public void testCanManageSubscription_CarrierIdMatch() throws Exception {
         // This test requires the CarrierId matching to be supported
         Mockito.reset(mFeatureFlags);
         doReturn(true).when(mFeatureFlags)
                 .downloadableSubscriptionIncludeCarrierIdentifierInternal();
+
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
 
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -5112,6 +5167,74 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 mSubscriptionManagerServiceUT
                         .canManageSubscriptionAsUser(
                                 targetSubInfo, CALLING_PACKAGE, FAKE_USER_HANDLE))
+                                        .isFalse();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testCanManageSubscription_NativeRulesMatch() throws Exception {
+        Mockito.reset(mFeatureFlags);
+        doReturn(true).when(mFeatureFlags)
+                .downloadableSubscriptionIncludeCarrierIdentifierInternal();
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        Signature signature = new Signature(FAKE_SIGNATURE_BYTES);
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE, signature);
+
+        TelephonyManager mockTargetTm = Mockito.mock(TelephonyManager.class);
+        doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS)
+                .when(mockTargetTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
+
+        // Test SHA-256 match
+        UiccAccessRule rule256 = new UiccAccessRule(FAKE_CERT_HASH_256, CALLING_PACKAGE, 0);
+        SubscriptionInfoInternal targetSubscriptionInfoInternal256 = new SubscriptionInfoInternal
+                .Builder(FAKE_SUBSCRIPTION_INFO1)
+                .setNativeAccessRules(List.of(rule256))
+                .build();
+        int targetSubId256 = insertSubscription(targetSubscriptionInfoInternal256);
+        SubscriptionInfo targetSubInfo256 = targetSubscriptionInfoInternal256.toSubscriptionInfo();
+
+        doReturn(mockTargetTm).when(mTelephonyManager).createForSubscriptionId(eq(targetSubId256));
+
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo256, CALLING_PACKAGE, FAKE_USER_HANDLE))
+                                        .isTrue();
+
+        // Test SHA-1 match
+        UiccAccessRule rule1 = new UiccAccessRule(FAKE_CERT_HASH_1, CALLING_PACKAGE, 0);
+        SubscriptionInfoInternal targetSubscriptionInfoInternal1 = new SubscriptionInfoInternal
+                .Builder(FAKE_SUBSCRIPTION_INFO1)
+                .setNativeAccessRules(List.of(rule1))
+                .build();
+        int targetSubId1 = insertSubscription(targetSubscriptionInfoInternal1);
+        SubscriptionInfo targetSubInfo1 = targetSubscriptionInfoInternal1.toSubscriptionInfo();
+
+        doReturn(mockTargetTm).when(mTelephonyManager).createForSubscriptionId(eq(targetSubId1));
+
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo1, CALLING_PACKAGE, FAKE_USER_HANDLE))
+                                        .isTrue();
+
+        // Verify it fails if rules don't match (e.g. different package)
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo256, "different.package", FAKE_USER_HANDLE))
+                                        .isFalse();
+
+        signature = new Signature(FAKE_SIGNATURE_BYTES2);
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE, signature);
+
+        // Verify it fails if rules don't match (e.g. different signature)
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo256, CALLING_PACKAGE, FAKE_USER_HANDLE))
                                         .isFalse();
     }
 
