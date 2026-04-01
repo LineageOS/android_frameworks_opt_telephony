@@ -695,15 +695,27 @@ public class ImsPhone extends ImsPhoneBase {
      * Hold the currently active call, possibly unholding a currently held call.
      * @throws CallStateException
      */
+    @Override
     public void holdActiveCall() throws CallStateException {
         mCT.holdActiveCall();
     }
 
+    @Override
+    public void hold(Connection c) throws CallStateException {
+        mCT.hold(c);
+    }
+
+    @Override
+    public void unhold(Connection c) throws CallStateException {
+        mCT.unhold(c);
+    }
+
     /**
-     * Unhold the currently active call, possibly holding a currently active call.
+     * Unhold the currently held call, possibly holding a currently active call.
      * If the call tracker is already in the middle of a hold operation, this is a noop.
      * @throws CallStateException
      */
+    @Override
     public void unholdHeldCall() throws CallStateException {
         mCT.unholdHeldCall();
     }

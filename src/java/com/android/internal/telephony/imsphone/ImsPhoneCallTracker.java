@@ -2404,6 +2404,108 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     }
 
     /**
+     * Hold the specified connection.
+     * @param connection the connection to hold.
+     * @throws CallStateException if the connection cannot be held.
+     */
+    public void hold(Connection connection) throws CallStateException {
+        if (!(connection instanceof ImsPhoneConnection imsConn)) {
+            return;
+        }
+
+        if (imsConn.getState() != ImsPhoneCall.State.ACTIVE) {
+            Log.i(LOG_TAG, "Requested to hold an IMS connection that is not ACTIVE; "
+                    + "ImsPhoneConnection = " + imsConn);
+            return;
+        }
+        ImsCall imsCall = imsConn.getImsCall();
+        if (imsCall == null) {
+            return;
+        }
+
+        if (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_HOLD
+                || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD) {
+            logi("Ignoring hold request while already holding or swapping");
+            return;
+        }
+
+        HoldSwapState oldHoldState = mHoldSwitchingState;
+        if (mBackgroundCall.getState().isAlive()) {
+            mCallExpectedToResume = mBackgroundCall.getImsCall();
+            mHoldSwitchingState = HoldSwapState.SWAPPING_ACTIVE_AND_HELD;
+        } else {
+            mHoldSwitchingState = HoldSwapState.PENDING_SINGLE_CALL_HOLD;
+        }
+
+        logHoldSwapState("hold(targeted)");
+        boolean switched = false;
+        if (mForegroundCall.hasConnection(imsConn)) {
+            mForegroundCall.switchWith(mBackgroundCall);
+            switched = true;
+        }
+
+        try {
+            imsCall.hold();
+        } catch (ImsException | NullPointerException e) {
+            if (switched) {
+                mForegroundCall.switchWith(mBackgroundCall);
+            }
+            mHoldSwitchingState = oldHoldState;
+            logHoldSwapState("hold(targeted) - fail");
+            throw new CallStateException(e.getMessage());
+        }
+    }
+
+    /**
+     * Unhold the specified connection.
+     * @param connection the connection to unhold.
+     * @throws CallStateException if the connection cannot be unheld.
+     */
+    public void unhold(Connection connection) throws CallStateException {
+        if (!(connection instanceof ImsPhoneConnection imsConn)) {
+            return;
+        }
+
+        if (imsConn.getState() != ImsPhoneCall.State.HOLDING) {
+            Log.i(LOG_TAG, "Requested to unhold an IMS connection that is not HOLDING; "
+                    + "ImsPhoneConnection = " + imsConn);
+            return;
+        }
+        ImsCall imsCall = imsConn.getImsCall();
+        if (imsCall == null) {
+            return;
+        }
+
+        if (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_UNHOLD
+                || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD) {
+            logi("Ignoring unhold request while already unholding or swapping");
+            return;
+        }
+
+        mCallExpectedToResume = imsCall;
+        HoldSwapState oldHoldState = mHoldSwitchingState;
+        mHoldSwitchingState = HoldSwapState.PENDING_SINGLE_CALL_UNHOLD;
+
+        logHoldSwapState("unhold(targeted)");
+        boolean switched = false;
+        if (mBackgroundCall.hasConnection(imsConn)) {
+            mForegroundCall.switchWith(mBackgroundCall);
+            switched = true;
+        }
+
+        try {
+            imsCall.resume();
+        } catch (ImsException | NullPointerException e) {
+            if (switched) {
+                mForegroundCall.switchWith(mBackgroundCall);
+            }
+            mHoldSwitchingState = oldHoldState;
+            logHoldSwapState("unhold(targeted) - fail");
+            throw new CallStateException(e.getMessage());
+        }
+    }
+
+    /**
      * Hold the currently active call in order to answer the waiting call.
      */
     public void holdActiveCallForWaitingCall() throws CallStateException {

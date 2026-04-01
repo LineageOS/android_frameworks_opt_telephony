@@ -129,6 +129,17 @@ flag {
     }
 }
 
+# OWNER=grantmenke TARGET=26Q3
+flag {
+    name: "support_targeted_hold_actions"
+    namespace: "telephony"
+    description: "Support specific connection targeting for holding and unholding IMS calls."
+    bug: "482283552"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=breadley TARGET=26Q3
 flag {
     name: "hide_default_outgoing_account_if_not_multiple"
