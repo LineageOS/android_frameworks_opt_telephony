@@ -171,3 +171,14 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=nagendranb TARGET=26Q3
+flag {
+  name: "cancel_obsolete_data_retry_on_apn_change"
+  namespace: "telephony"
+  description: "Cancel obsolete data setup retry when preferred APN has changed."
+  bug: "498840449"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
