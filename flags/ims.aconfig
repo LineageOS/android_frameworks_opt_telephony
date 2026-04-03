@@ -186,3 +186,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=donaldahn TARGET=26Q3
+flag {
+    name: "ensure_ims_dereg_for_rtt_when_voice_disabled"
+    namespace: "telephony"
+    description: "Ensure IMS deregistration for RTT when voice is disabled, as RTT requires a voice transport."
+    bug: "398272726"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
