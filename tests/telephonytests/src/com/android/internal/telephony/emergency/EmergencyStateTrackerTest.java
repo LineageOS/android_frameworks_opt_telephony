@@ -695,6 +695,42 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
         verify(testPhone).setEmergencyMode(eq(MODE_EMERGENCY_WWAN), any());
     }
 
+    @Test
+    @SmallTest
+    public void testOnEmergencyTransportChanged_skipSmsWhenCallInProgress() {
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+        Phone testPhone = setupTestPhoneForEmergencyCall(/* isRoaming= */ true,
+                /* isRadioOn= */ true);
+
+        // Start an emergency call to set mOngoingConnection (Call in progress)
+        emergencyStateTracker.startEmergencyCall(testPhone, mTestConnection1, false);
+        processAllMessages();
+
+        // Verify the mode change for call after checking radio and switching dds
+        verify(testPhone).setEmergencyMode(eq(MODE_EMERGENCY_WWAN), any());
+
+        // Start an emergency SMS to set mSmsPhone
+        emergencyStateTracker.startEmergencySms(testPhone, TEST_SMS_ID, false);
+        processAllMessages();
+
+        // Request transport change for SMS (WLAN)
+        emergencyStateTracker.onEmergencyTransportChanged(
+                EmergencyStateTracker.EMERGENCY_TYPE_SMS, MODE_EMERGENCY_WLAN);
+        processAllMessages();
+
+        // Verify the mode change for SMS should be skipped since a call is in progress
+        verify(testPhone, never()).setEmergencyMode(eq(MODE_EMERGENCY_WLAN), any());
+
+        // Request transport change for Call (WWAN)
+        emergencyStateTracker.onEmergencyTransportChanged(
+                EmergencyStateTracker.EMERGENCY_TYPE_CALL, MODE_EMERGENCY_WWAN);
+        processAllMessages();
+
+        // Verify that the mode change request for Call should not be skipped
+        verify(testPhone).setEmergencyMode(eq(MODE_EMERGENCY_WWAN), any());
+    }
+
     /**
      * Test that after endCall() is called, EmergencyStateTracker will enter ECM if the call was
      * ACTIVE and send related intents.
