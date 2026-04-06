@@ -6078,15 +6078,11 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private void handleConferenceFailed(ImsPhoneConnection fgConnection,
             ImsPhoneConnection bgConnection) {
         if (fgConnection != null) {
-            if(mFeatureFlags.sendMergeFailureOnHandleConferenceFailed()){
-                fgConnection.onConferenceMergeFailed();
-            }
+            fgConnection.onConferenceMergeFailed();
             fgConnection.handleMergeComplete();
         }
         if (bgConnection != null) {
-            if(mFeatureFlags.sendMergeFailureOnHandleConferenceFailed()){
-                bgConnection.onConferenceMergeFailed();
-            }
+            bgConnection.onConferenceMergeFailed();
             bgConnection.handleMergeComplete();
         }
         mPhone.notifySuppServiceFailed(Phone.SuppService.CONFERENCE);
