@@ -250,9 +250,6 @@ public class ServiceStateTracker extends Handler {
     protected static final int EVENT_SIM_RECORDS_LOADED                     = 16;
     protected static final int EVENT_SIM_READY                              = 17;
     protected static final int EVENT_LOCATION_UPDATES_ENABLED               = 18;
-    protected static final int EVENT_GET_ALLOWED_NETWORK_TYPES              = 19;
-    protected static final int EVENT_SET_ALLOWED_NETWORK_TYPES              = 20;
-    protected static final int EVENT_RESET_ALLOWED_NETWORK_TYPES            = 21;
     protected static final int EVENT_CHECK_REPORT_GPRS                      = 22;
     protected static final int EVENT_RESTRICTED_STATE_CHANGED               = 23;
     protected static final int EVENT_SET_RADIO_POWER_OFF               = 38;
@@ -460,9 +457,6 @@ public class ServiceStateTracker extends Handler {
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private final ContentResolver mCr;
 
-    //GSM
-    @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    private int mAllowedNetworkTypes;
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private int mMaxDataCalls = 1;
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
@@ -1390,39 +1384,6 @@ public class ServiceStateTracker extends Handler {
                             .requestNetworkRegistrationInfo(NetworkRegistrationInfo.DOMAIN_CS,
                             obtainMessage(EVENT_GET_LOC_DONE, null));
                 }
-                break;
-
-            case EVENT_SET_ALLOWED_NETWORK_TYPES:
-                ar = (AsyncResult) msg.obj;
-                // Don't care the result, only use for dereg network (COPS=2)
-                message = obtainMessage(EVENT_RESET_ALLOWED_NETWORK_TYPES, ar.userObj);
-                mCi.setAllowedNetworkTypesBitmap(mAllowedNetworkTypes, message);
-                break;
-
-            case EVENT_RESET_ALLOWED_NETWORK_TYPES:
-                ar = (AsyncResult) msg.obj;
-                if (ar.userObj != null) {
-                    AsyncResult.forMessage(((Message) ar.userObj)).exception
-                            = ar.exception;
-                    ((Message) ar.userObj).sendToTarget();
-                }
-                break;
-
-            case EVENT_GET_ALLOWED_NETWORK_TYPES:
-                ar = (AsyncResult) msg.obj;
-
-                if (ar.exception == null) {
-                    mAllowedNetworkTypes = ((int[]) ar.result)[0];
-                } else {
-                    mAllowedNetworkTypes = RadioAccessFamily.getRafFromNetworkType(
-                            RILConstants.NETWORK_MODE_GLOBAL);
-                }
-
-                message = obtainMessage(EVENT_SET_ALLOWED_NETWORK_TYPES, ar.userObj);
-                int toggledNetworkType = RadioAccessFamily.getRafFromNetworkType(
-                        RILConstants.NETWORK_MODE_GLOBAL);
-
-                mCi.setAllowedNetworkTypesBitmap(toggledNetworkType, message);
                 break;
 
             case EVENT_CHECK_REPORT_GPRS:
@@ -4429,7 +4390,6 @@ public class ServiceStateTracker extends Handler {
         pw.println(" mLastCellInfoReqTime=" + mLastCellInfoReqTime);
         dumpCellInfoList(pw);
         pw.flush();
-        pw.println(" mAllowedNetworkTypes=" + mAllowedNetworkTypes);
         pw.println(" mMaxDataCalls=" + mMaxDataCalls);
         pw.println(" mNewMaxDataCalls=" + mNewMaxDataCalls);
         pw.println(" mReasonDataDenied=" + mReasonDataDenied);
