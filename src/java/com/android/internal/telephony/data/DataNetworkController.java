@@ -1666,6 +1666,22 @@ public class DataNetworkController extends Handler {
     @VisibleForTesting
     public DataEvaluation evaluateNetworkRequest(
             @NonNull TelephonyNetworkRequest networkRequest, DataEvaluationReason reason) {
+        return evaluateNetworkRequest(networkRequest, reason, null);
+    }
+
+    /**
+     * Evaluate a network request.
+     *
+     * @param networkRequest The network request to evaluate.
+     * @param reason The reason for evaluation.
+     * @param dataProfile The data profile used in the retry entry. {@code null} if it's not a
+     * retry evaluation.
+     * @return The data evaluation result.
+     */
+    @NonNull
+    private DataEvaluation evaluateNetworkRequest(
+            @NonNull TelephonyNetworkRequest networkRequest, DataEvaluationReason reason,
+            @Nullable DataProfile dataProfile) {
         DataEvaluation evaluation = new DataEvaluation(reason);
         int transport = mAccessNetworksManager.getPreferredTransportByNetworkCapability(
                 networkRequest.getHighestPriorityApnTypeNetworkCapability());
@@ -1877,22 +1893,28 @@ public class DataNetworkController extends Handler {
             // voice RAT to select data profile
             networkType = mServiceState.getVoiceNetworkType();
         }
-        DataProfile dataProfile = mDataProfileManager
+        DataProfile candidateDataProfile = mDataProfileManager
                 .getDataProfileForNetworkRequest(networkRequest, networkType,
                         mServiceState.isUsingNonTerrestrialNetwork(),
                         isEsimBootStrapProvisioningActivated(),
                         // If the evaluation is due to environmental changes, then we should ignore
                         // the permanent failure reached earlier.
                         reason.isConditionBased());
-        if (dataProfile == null) {
+        if (candidateDataProfile == null) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.NO_SUITABLE_DATA_PROFILE);
+        } else if (mFeatureFlags.cancelObsoleteDataRetryOnApnChange()
+                && reason == DataEvaluationReason.DATA_RETRY
+                && dataProfile != null
+                && !mDataProfileManager.areDataProfilesSharingApn(dataProfile, candidateDataProfile)
+                && mDataProfileManager.isDataProfilePreferred(candidateDataProfile)) {
+            evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_PROFILE_NOT_PREFERRED);
         } else if (// Check for new requests if we already self-scheduled(as opposed to modem
             // demanded) retry for similar requests.
                 reason == DataEvaluationReason.NEW_REQUEST
                         &&  mDataRetryManager.isSimilarNetworkRequestRetryScheduled(
                         networkRequest, transport)) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.RETRY_SCHEDULED);
-        } else if (mDataRetryManager.isDataProfileThrottled(dataProfile, transport)) {
+        } else if (mDataRetryManager.isDataProfileThrottled(candidateDataProfile, transport)) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_THROTTLED);
         }
 
@@ -1903,7 +1925,7 @@ public class DataNetworkController extends Handler {
                 log("BootStrap Sim Data Usage limit reached");
                 evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_LIMIT_REACHED);
             } else {
-                evaluation.setCandidateDataProfile(dataProfile);
+                evaluation.setCandidateDataProfile(candidateDataProfile);
             }
         }
 
@@ -3459,7 +3481,8 @@ public class DataNetworkController extends Handler {
         }
 
         DataEvaluation evaluation = evaluateNetworkRequest(
-                telephonyNetworkRequest, DataEvaluationReason.DATA_RETRY);
+                telephonyNetworkRequest, DataEvaluationReason.DATA_RETRY,
+                dataSetupRetryEntry.dataProfile);
         if (!evaluation.containsDisallowedReasons()) {
             DataProfile dataProfile = dataSetupRetryEntry.dataProfile;
             if (dataProfile == null || !mDataProfileManager.isDataProfileCompatible(dataProfile)) {
@@ -3473,7 +3496,14 @@ public class DataNetworkController extends Handler {
                 dataSetupRetryEntry.setState(DataRetryEntry.RETRY_STATE_FAILED);
             }
         } else {
-            dataSetupRetryEntry.setState(DataRetryEntry.RETRY_STATE_FAILED);
+            // Check for the specific cancellation reason
+            if (evaluation.contains(DataDisallowedReason.DATA_PROFILE_NOT_PREFERRED)) {
+                log("onDataNetworkSetupRetry: Preferred APN changed. Canceling obsolete"
+                        + " retry for " + dataSetupRetryEntry.dataProfile);
+                dataSetupRetryEntry.setState(DataRetryEntry.RETRY_STATE_CANCELLED);
+            } else {
+                dataSetupRetryEntry.setState(DataRetryEntry.RETRY_STATE_FAILED);
+            }
         }
     }
 

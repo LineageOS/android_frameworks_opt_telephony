@@ -3864,6 +3864,90 @@ public class DataNetworkControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testSetupDataNetworkRetryPreferredApnChanged() throws Exception {
+        doReturn(true).when(mFeatureFlags).cancelObsoleteDataRetryOnApnChange();
+        mDataNetworkControllerUT.getDataRetryManager()
+                .registerCallback(mMockedDataRetryManagerCallback);
+        setFailedSetupDataResponse(mMockedWwanDataServiceManager,
+                DataFailCause.ONLY_IPV4_ALLOWED, 2500 /* mSec */, false);
+        mDataNetworkControllerUT.addNetworkRequest(
+                createNetworkRequest(NetworkCapabilities.NET_CAPABILITY_INTERNET));
+        processAllMessages();
+        verify(mMockedWwanDataServiceManager, times(1)).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+
+        // Mock that preferred APN changed. The candidate profile is now different.
+        doReturn(mGeneralPurposeDataProfileAlternative).when(mDataProfileManager)
+                .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class),
+                        anyInt(), anyBoolean(), anyBoolean(), anyBoolean());
+        doReturn(false).when(mDataProfileManager).areDataProfilesSharingApn(
+                eq(mGeneralPurposeDataProfile), eq(mGeneralPurposeDataProfileAlternative));
+        doReturn(true).when(mDataProfileManager)
+                .isDataProfilePreferred(mGeneralPurposeDataProfileAlternative);
+
+        moveTimeForward(2500);
+        processAllMessages();
+
+        ArgumentCaptor<DataRetryManager.DataSetupRetryEntry> retryEntry =
+                ArgumentCaptor.forClass(DataRetryManager.DataSetupRetryEntry.class);
+        verify(mMockedDataRetryManagerCallback, times(1))
+                .onDataNetworkSetupRetry(retryEntry.capture());
+
+        // Verify the retry was cancelled
+        assertThat(retryEntry.getValue().getState()).isEqualTo(
+                DataRetryManager.DataRetryEntry.RETRY_STATE_CANCELLED);
+
+        // Verify setupDataCall was NOT called again
+        verify(mMockedWwanDataServiceManager, times(1)).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+    }
+
+    @Test
+    public void testSetupDataNetworkRetryPreferredApnChanged_FlagDisabled() throws Exception {
+        doReturn(false).when(mFeatureFlags).cancelObsoleteDataRetryOnApnChange();
+        mDataNetworkControllerUT.getDataRetryManager()
+                .registerCallback(mMockedDataRetryManagerCallback);
+        setFailedSetupDataResponse(mMockedWwanDataServiceManager,
+                DataFailCause.ONLY_IPV4_ALLOWED, 2500 /* mSec */, false);
+        mDataNetworkControllerUT.addNetworkRequest(
+                createNetworkRequest(NetworkCapabilities.NET_CAPABILITY_INTERNET));
+        processAllMessages();
+        verify(mMockedWwanDataServiceManager, times(1)).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+
+        // Mock that preferred APN changed. The candidate profile is now different.
+        doReturn(mGeneralPurposeDataProfileAlternative).when(mDataProfileManager)
+                .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class),
+                        anyInt(), anyBoolean(), anyBoolean(), anyBoolean());
+        doReturn(false).when(mDataProfileManager).areDataProfilesSharingApn(
+                eq(mGeneralPurposeDataProfile), eq(mGeneralPurposeDataProfileAlternative));
+        doReturn(true).when(mDataProfileManager)
+                .isDataProfilePreferred(mGeneralPurposeDataProfileAlternative);
+
+        setSuccessfulSetupDataResponse(mMockedWwanDataServiceManager, 2);
+
+        moveTimeForward(2500);
+        processAllMessages();
+
+        ArgumentCaptor<DataRetryManager.DataSetupRetryEntry> retryEntry =
+                ArgumentCaptor.forClass(DataRetryManager.DataSetupRetryEntry.class);
+        verify(mMockedDataRetryManagerCallback, times(1))
+                .onDataNetworkSetupRetry(retryEntry.capture());
+
+        // Verify the retry was NOT cancelled
+        assertThat(retryEntry.getValue().getState()).isNotEqualTo(
+                DataRetryManager.DataRetryEntry.RETRY_STATE_CANCELLED);
+
+        // Verify setupDataCall WAS called again (with alternative profile)
+        verify(mMockedWwanDataServiceManager, times(2)).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+    }
+
+    @Test
     public void testSetupDataNetworkRetryFailedNetworkRequestRemoved() {
         mDataNetworkControllerUT.getDataRetryManager()
                 .registerCallback(mMockedDataRetryManagerCallback);
