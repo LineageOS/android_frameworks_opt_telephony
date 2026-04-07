@@ -37,6 +37,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.net.Uri;
@@ -2129,6 +2130,12 @@ public class SubscriptionManagerService extends ISub.Stub {
         if (carrierConfigAccessRules != null) {
             mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
                     subId, carrierConfigAccessRules);
+        } else {
+            // If the OEM and Carrier packages do not provide an updated list of carrier privilege
+            // rules when the subscription loads, then clear the cached rules to revoke management
+            // privileges when the subscription is inactive.
+            mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
+                    subId, new UiccAccessRule[]{});
         }
 
         boolean isOpportunistic = config.getBoolean(
@@ -6290,8 +6297,15 @@ public class SubscriptionManagerService extends ISub.Stub {
 
     private boolean canManageSubscriptionAsUserInternal(@NonNull SubscriptionInfo subInfo,
             @NonNull String packageName, @NonNull UserHandle user) {
+        return hasCarrierIdMatchWithCarrierPrivileges(subInfo, packageName, user)
+            || hasNativeRulesPrivileges(subInfo, packageName, user);
+    }
 
-        // iterate through the visible subs for the current user or subs that are not assigned
+    private boolean hasCarrierIdMatchWithCarrierPrivileges(
+            @NonNull SubscriptionInfo subInfo,
+            @NonNull String packageName,
+            @NonNull UserHandle user) {
+        // iterate through the active subs for the current user or subs that are not assigned
         // to any user, such as occurs on certain device types / user configurations.
         // Yes, this approach seems ridiculous, but concatenating primitive arrays is ridiculous.
         int[] subIdsForCurrentUser = getActiveSubIdListAsUser(
@@ -6322,6 +6336,29 @@ public class SubscriptionManagerService extends ISub.Stub {
                     return true;
                 }
             }
+        }
+        return false;
+    }
+
+    private boolean hasNativeRulesPrivileges(
+            @NonNull SubscriptionInfo subInfo,
+            @NonNull String packageName,
+            @NonNull UserHandle user) {
+        if (ArrayUtils.isEmpty(subInfo.getNativeAccessRules())) return false;
+
+        try {
+            PackageInfo packageInfo = mPackageManager.getPackageInfoAsUser(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES,
+                    user.getIdentifier());
+            for (UiccAccessRule rule : subInfo.getNativeAccessRules()) {
+                int status = rule.getCarrierPrivilegeStatus(packageInfo);
+                if (status == TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS) {
+                    return true;
+                }
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            loge("Unexpectedly checking an unknown package: " + packageName);
         }
         return false;
     }
