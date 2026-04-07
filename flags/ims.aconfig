@@ -68,17 +68,6 @@ flag {
     }
 }
 
-# OWNER=vodduarun TARGET=25Q4
-flag {
-    name: "send_merge_failure_on_handle_conference_failed"
-    namespace: "telephony"
-    description: "This flag updates merge failure to clients when ImsCall rejects the merge request"
-    bug:"418942310"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
 # OWNER=gpiecyk TARGET=25Q4
 flag {
     name: "enable_rtt_hold_carrier_config"
