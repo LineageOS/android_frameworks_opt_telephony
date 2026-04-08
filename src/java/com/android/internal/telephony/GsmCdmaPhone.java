@@ -2164,11 +2164,13 @@ public class GsmCdmaPhone extends Phone {
 
     /** Only called on the handler thread. */
     private void updateCarrierN1ModeSupported(@NonNull PersistableBundle b) {
-        if (!CarrierConfigManager.isConfigForIdentifiedCarrier(b)) return;
+        if (!CarrierConfigManager.isConfigForIdentifiedCarrier(b)
+                || getIccCard().getState() != IccCardConstants.State.LOADED) {
+            return;
+        }
 
         final int[] supportedNrModes = b.getIntArray(
                 CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY);
-
 
         if (ArrayUtils.contains(
                 supportedNrModes,
