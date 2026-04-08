@@ -1,14 +1,6 @@
 package: "com.android.internal.telephony.flags"
 container: "system"
 
-# OWNER=hyosunkim TARGET=24Q2
-flag {
-    name: "conference_hold_unhold_changed_to_send_message"
-    namespace: "telephony"
-    description: "This flag controls Conference’s hold & unHold operation changed to send a message"
-    bug:"288002989"
-}
-
 # OWNER=shmun TARGET=24Q3
 flag {
     name: "add_rat_related_suggested_action_to_ims_registration"
