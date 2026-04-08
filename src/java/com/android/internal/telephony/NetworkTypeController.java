@@ -858,13 +858,32 @@ public class NetworkTypeController extends StateMachine {
                 case EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE:
                     if (!mUseModemDisplayNetworkType) break;
                     ar = (AsyncResult) msg.obj;
+                    boolean isNrAdvancedFromModem =
+                            (((int) ar.result) == DisplayNetworkType.NR_ADVANCED);
+
                     // Override radio's opinion, which is considered as higher priority.
-                    mModemOverrideNetworkType =
-                            (((int) ar.result) == DisplayNetworkType.NR_ADVANCED)
-                            ? new ModemDisplayNetworkType(TelephonyManager.NETWORK_TYPE_NR,
-                                    TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED) :
-                                    DEFAULT_MODEM_NETWORK_TYPE;
-                    mDisplayInfoController.updateTelephonyDisplayInfo();
+                    if (isNrAdvancedFromModem) {
+                        mModemOverrideNetworkType = new ModemDisplayNetworkType(
+                                TelephonyManager.NETWORK_TYPE_NR,
+                                TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED);
+                        mDisplayInfoController.updateTelephonyDisplayInfo();
+                    } else {
+                        mModemOverrideNetworkType = DEFAULT_MODEM_NETWORK_TYPE;
+
+                        // If the modem explicitly revokes NR_ADVANCED, synchronize the framework.
+                        log("Modem override is NOT NR_ADVANCED. Clearing ratcheted PCC fields "
+                                + "and recalculating framework override type.");
+
+                        // Clear the stale bands
+                        mRatchetedNrBands.clear();
+                        mRatchetedNrBandwidths.clear();
+
+                        updatePhysicalChannelConfigs(mPhysicalChannelConfigs);
+                        mDisplayInfoController.updateTelephonyDisplayInfo();
+
+                        // update mOverrideNetworkType to the correct base 5G icon.
+                        transitionToCurrentState();
+                    }
                     break;
                 case EVENT_DEVICE_IDLE_MODE_CHANGED:
                     PowerManager pm = mPhone.getContext().getSystemService(PowerManager.class);
