@@ -51,7 +51,6 @@ import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
-import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.AccessNetworkConstants;
@@ -3055,9 +3054,7 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_EXPLICIT_DATA_DISCONNECT)
     public void testExplicitDisconnect_DisconnectsWhenInactive() throws Exception {
-        doReturn(true).when(mFeatureFlags).supportExplicitDataDisconnect();
         setupDataNetwork();
 
         DataCallResponse inactiveCall = new DataCallResponse.Builder()
@@ -3075,28 +3072,7 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_SUPPORT_EXPLICIT_DATA_DISCONNECT)
-    public void testExplicitDisconnect_DisconnectsWhenInactive_flagDisabled() throws Exception {
-        doReturn(false).when(mFeatureFlags).supportExplicitDataDisconnect();
-        setupDataNetwork();
-        DataCallResponse inactiveCall = new DataCallResponse.Builder()
-                .setCause(0)
-                .setId(123)
-                .setLinkStatus(DataCallResponse.LINK_STATUS_INACTIVE)
-                .setProtocolType(ApnSetting.PROTOCOL_IPV4V6)
-                .build();
-
-        mDataNetworkUT.sendMessage(8/*EVENT_DATA_STATE_CHANGED*/,
-                new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                        new Pair<>(List.of(inactiveCall), true), null));
-        processAllMessages();
-        assertThat(mDataNetworkUT.isConnected()).isFalse();
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_EXPLICIT_DATA_DISCONNECT)
     public void testLegacyBehavior_DisconnectsWhenMissing() throws Exception {
-        doReturn(true).when(mFeatureFlags).supportExplicitDataDisconnect();
         setupDataNetwork();
         DataCallResponse legacyCall = new DataCallResponse.Builder()
                 .setCause(0)
@@ -3113,10 +3089,8 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_EXPLICIT_DATA_DISCONNECT)
     public void testExplicitDisconnect_EmptyListIgnored() throws Exception {
         setupDataNetwork();
-        doReturn(true).when(mFeatureFlags).supportExplicitDataDisconnect();
 
         mDataNetworkUT.sendMessage(8/*EVENT_DATA_STATE_CHANGED*/,
                 new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
