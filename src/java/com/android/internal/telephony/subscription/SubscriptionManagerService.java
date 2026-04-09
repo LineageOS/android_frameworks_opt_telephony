@@ -2131,11 +2131,13 @@ public class SubscriptionManagerService extends ISub.Stub {
             mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
                     subId, carrierConfigAccessRules);
         } else {
-            // If the OEM and Carrier packages do not provide an updated list of carrier privilege
-            // rules when the subscription loads, then clear the cached rules to revoke management
-            // privileges when the subscription is inactive.
-            mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
-                    subId, new UiccAccessRule[]{});
+            if (mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal()) {
+                // If the OEM and Carrier packages do not provide an updated list of carrier
+                // privilege rules when the subscription loads, then clear the cached rules to
+                // revoke management privileges when the subscription is inactive.
+                mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
+                        subId, new UiccAccessRule[]{});
+            }
         }
 
         boolean isOpportunistic = config.getBoolean(
