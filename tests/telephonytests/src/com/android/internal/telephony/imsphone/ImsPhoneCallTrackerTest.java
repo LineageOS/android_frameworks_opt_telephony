@@ -48,6 +48,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeFalse;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.any;
@@ -823,7 +825,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         assertEquals(PhoneConstants.State.IDLE, mCTUT.getState());
         try {
             // ensure new calls are not blocked by any lingering state after crash.
-            mCTUT.checkForDialIssues();
+            mCTUT.checkForDialIssues(false);
         } catch (CallStateException e) {
             fail("checkForDialIssues should not generate a CallStateException: " + e.getMessage());
         }
@@ -913,7 +915,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         assertEquals(PhoneConstants.State.IDLE, mCTUT.getState());
         try {
             // ensure new calls are not blocked by any lingering state after crash.
-            mCTUT.checkForDialIssues();
+            mCTUT.checkForDialIssues(false);
         } catch (CallStateException e) {
             fail("checkForDialIssues should not generate a CallStateException: " + e.getMessage());
         }
@@ -3059,5 +3061,82 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         mCTUT.unholdHeldCall();
         verify(mockImsCall).resume();
         verify(mCTUT.mForegroundCall, never()).switchWith(any());
+    }
+
+    @Test
+    public void testDialNormalCallDuringResume_ThrowsException_FlagEnabled() throws Exception {
+        doReturn(true).when(mFeatureFlags).preventDialingDuringResume();
+        assumeTrue(mFeatureFlags.preventDialingDuringResume());
+
+        // Setup: Establish an MT call and hold it
+        testImsMTCallAccept();
+        mCTUT.holdActiveCall();
+        mImsCallListener.onCallHeld(mImsCall);
+        processAllMessages();
+        assertEquals(ImsPhoneCall.State.HOLDING, mCTUT.mBackgroundCall.getState());
+
+        // Trigger resume - this puts mHoldSwitchingState into PENDING_SINGLE_CALL_UNHOLD
+        mCTUT.unholdHeldCall();
+
+        // Assert: Dialing a new normal call should fail
+        try {
+            mCTUT.dial("+17005550000", VideoProfile.STATE_AUDIO_ONLY, null);
+            fail("Expected CallStateException");
+        } catch (CallStateException e) {
+            assertEquals(CallStateException.ERROR_INVALID, e.getError());
+        }
+    }
+
+    @Test
+    public void testDialEmergencyCallDuringResume_Succeeds_FlagEnabled() throws Exception {
+        doReturn(true).when(mFeatureFlags).preventDialingDuringResume();
+        assumeTrue(mFeatureFlags.preventDialingDuringResume());
+
+        // Setup: Establish an MT call and hold it
+        testImsMTCallAccept();
+        mCTUT.holdActiveCall();
+        mImsCallListener.onCallHeld(mImsCall);
+        processAllMessages();
+        assertEquals(ImsPhoneCall.State.HOLDING, mCTUT.mBackgroundCall.getState());
+
+        // Trigger resume
+        mCTUT.unholdHeldCall();
+
+        // Setup emergency number mocking
+        doReturn(true).when(mTelephonyManager).isEmergencyNumber(anyString());
+
+        // Assert: Dialing an emergency call should succeed
+        try {
+            mCTUT.dial("911", new ImsPhone.ImsDialArgs.Builder().setIsEmergency(true).build());
+        } catch (CallStateException e) {
+            if (e.getError() == CallStateException.ERROR_INVALID) {
+                fail("Emergency dial should succeed even during resume");
+            }
+        }
+    }
+
+    @Test
+    public void testDialNormalCallDuringResume_Succeeds_FlagDisabled() throws Exception {
+        doReturn(false).when(mFeatureFlags).preventDialingDuringResume();
+        assumeFalse(mFeatureFlags.preventDialingDuringResume());
+
+        // Setup: Establish an MT call and hold it
+        testImsMTCallAccept();
+        mCTUT.holdActiveCall();
+        mImsCallListener.onCallHeld(mImsCall);
+        processAllMessages();
+        assertEquals(ImsPhoneCall.State.HOLDING, mCTUT.mBackgroundCall.getState());
+
+        // Trigger resume
+        mCTUT.unholdHeldCall();
+
+        // Assert: Dialing should succeed (old behavior)
+        try {
+            mCTUT.dial("+17005550000", VideoProfile.STATE_AUDIO_ONLY, null);
+        } catch (CallStateException e) {
+            if (e.getError() == CallStateException.ERROR_INVALID) {
+                fail("Dial should succeed when flag is disabled (old behavior)");
+            }
+        }
     }
 }

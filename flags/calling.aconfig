@@ -151,6 +151,17 @@ flag {
     }
 }
 
+# OWNER=breadley TARGET=26Q3
+flag {
+    name: "prevent_dialing_during_resume"
+    namespace: "telephony"
+    description: "Prevent non-emergency calls from being dialed while a call is pending resume to avoid state corruption."
+    bug: "500066697"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=donaldahn TARGET=26Q3
 flag {
     name: "fix_get_cfnry_time_when_timer_not_supported"

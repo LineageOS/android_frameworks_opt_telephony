@@ -390,11 +390,11 @@ public class ImsPhoneTest extends TelephonyTest {
         assertEquals(true, mImsPhoneUT.canConference());
         verify(mImsCT, times(2)).canConference();
 
-        doNothing().when(mImsCT).checkForDialIssues();
+        doNothing().when(mImsCT).checkForDialIssues(anyBoolean());
         assertEquals(true, mImsPhoneUT.canDial());
-        doThrow(CallStateException.class).when(mImsCT).checkForDialIssues();
+        doThrow(CallStateException.class).when(mImsCT).checkForDialIssues(anyBoolean());
         assertEquals(false, mImsPhoneUT.canDial());
-        verify(mImsCT, times(2)).checkForDialIssues();
+        verify(mImsCT, times(2)).checkForDialIssues(anyBoolean());
 
         mImsPhoneUT.conference();
         verify(mImsCT).conference();

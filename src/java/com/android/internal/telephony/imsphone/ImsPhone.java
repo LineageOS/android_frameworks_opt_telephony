@@ -633,7 +633,7 @@ public class ImsPhone extends ImsPhoneBase {
 
     public boolean canDial() {
         try {
-            mCT.checkForDialIssues();
+            mCT.checkForDialIssues(false);
         } catch (CallStateException cse) {
             return false;
         }
