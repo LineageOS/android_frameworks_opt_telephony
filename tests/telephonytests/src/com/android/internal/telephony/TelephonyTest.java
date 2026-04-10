@@ -920,7 +920,7 @@ public abstract class TelephonyTest {
         lenient().doReturn(60000).when(mDataConfigManager).getAnomalyNetworkConnectingTimeoutMs();
         lenient().doReturn(60000).when(mDataConfigManager)
                 .getAnomalyNetworkDisconnectingTimeoutMs();
-        lenient().doReturn(60000).when(mDataConfigManager).getNetworkHandoverTimeoutMs();
+        lenient().doReturn(90000).when(mDataConfigManager).getNetworkHandoverTimeoutMs();
         lenient().doReturn(new DataConfigManager.EventFrequency(300000, 12))
                 .when(mDataConfigManager).getAnomalySetupDataCallThreshold();
         lenient().doReturn(new DataConfigManager.EventFrequency(0, 2))
