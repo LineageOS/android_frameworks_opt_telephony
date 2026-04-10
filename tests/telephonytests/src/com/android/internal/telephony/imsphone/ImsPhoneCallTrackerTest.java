@@ -2911,8 +2911,64 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
                 eq(ImsRegistrationImplBase.REGISTRATION_TECH_LTE), eq(true), eq(true));
     }
 
+    @Test
+    @SmallTest
+    public void testDialPendingMo_exitEcbmWithDomainSelection() throws Exception {
+        // Start a call and make it active, so dial will go to pending MO
+        placeCallAndMakeActive(VideoProfile.STATE_AUDIO_ONLY);
+
+        doReturn(true).when(mDomainSelectionResolver).isDomainSelectionSupported();
+        doReturn(true).when(mImsPhone).isInEcm();
+
+        // Start a new call
+        ImsPhoneConnection newConnection = placeCall(VideoProfile.STATE_AUDIO_ONLY);
+
+        assertNotNull(newConnection);
+        assertEquals(newConnection, mCTUT.getPendingMO());
+
+        // Foreground call is held, so dialPendingMO() should be called
+        processAllMessages();
+
+        // Verify exitEmergencyCallbackMode is called on EmergencyStateTracker
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mEmergencyStateTracker).exitEmergencyCallbackMode(runnableCaptor.capture(),
+                eq(TelephonyManager.STOP_REASON_OUTGOING_NORMAL_CALL_INITIATED));
+
+        // Running the runnable should trigger dialInternal
+        runnableCaptor.getValue().run();
+
+          // Verify ImsCall is created
+        assertNotNull(newConnection.getImsCall());
+    }
+
+    @Test
+    @SmallTest
+    public void testDialPendingMo_exitEcbmWithoutDomainSelection() throws Exception {
+        // Start a call and make it active, so dial will go to pending MO
+        placeCallAndMakeActive(VideoProfile.STATE_AUDIO_ONLY);
+
+        doReturn(false).when(mDomainSelectionResolver).isDomainSelectionSupported();
+        doReturn(true).when(mImsPhone).isInEcm();
+
+        // Start a new call
+        ImsPhoneConnection newConnection = placeCall(VideoProfile.STATE_AUDIO_ONLY);
+
+        assertNotNull(newConnection);
+        assertEquals(newConnection, mCTUT.getPendingMO());
+
+        // Foreground call is held, so dialPendingMO() should be called
+        processAllMessages();
+
+        // Verify exitEmergencyCallbackMode is called on ImsEcbm interface
+        verify(mImsEcbm).exitEmergencyCallbackMode();
+    }
+
     private ImsPhoneConnection placeCallAndMakeActive() {
-        ImsPhoneConnection connection = placeCall();
+        return placeCallAndMakeActive(ImsCallProfile.CALL_TYPE_VOICE);
+    }
+
+    private ImsPhoneConnection placeCallAndMakeActive(int videoState) {
+        ImsPhoneConnection connection = placeCall(videoState);
         ImsCall imsCall = connection.getImsCall();
         imsCall.getImsCallSessionListenerProxy().callSessionProgressing(imsCall.getSession(),
                 new ImsStreamMediaProfile());
@@ -2922,6 +2978,10 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     }
 
     private ImsPhoneConnection placeCall() {
+        return placeCall(ImsCallProfile.CALL_TYPE_VOICE);
+    }
+
+    private ImsPhoneConnection placeCall(int videoState) {
         try {
             doAnswer(new Answer<ImsCall>() {
                 @Override
@@ -2941,8 +3001,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
         ImsPhoneConnection connection = null;
         try {
-            connection = (ImsPhoneConnection) mCTUT.dial("+16505551212",
-                    ImsCallProfile.CALL_TYPE_VOICE, null);
+            connection = (ImsPhoneConnection) mCTUT.dial("+16505551212", videoState, null);
         } catch (Exception ex) {
             ex.printStackTrace();
             Assert.fail("unexpected exception thrown" + ex.getMessage());
