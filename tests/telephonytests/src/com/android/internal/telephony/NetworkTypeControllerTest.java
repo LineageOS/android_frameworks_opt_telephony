@@ -2567,4 +2567,56 @@ public class NetworkTypeControllerTest extends TelephonyTest {
         // Verify no timers are blocking the transition
         assertFalse(mNetworkTypeController.areAnyTimersActive());
     }
+
+    @Test
+    public void testTransitionToNrIdleWithEmptyPccClearsRatchetedBands() throws Exception {
+        // Start in a standard connected state to initialize the state machine properly
+        testTransitionToCurrentStateNrConnected();
+
+        // Configure n77 (band 77) as an advanced band
+        mBundle.putIntArray(CarrierConfigManager.KEY_ADDITIONAL_NR_ADVANCED_BANDS_INT_ARRAY,
+                new int[]{77});
+        // Use PCC for RRC detection
+        mBundle.putBoolean(CarrierConfigManager.KEY_LTE_ENDC_USING_USER_DATA_FOR_RRC_DETECTION_BOOL,
+                false);
+        // Disable ratcheting to mimic SoftBank's environment for this bug
+        mBundle.putBoolean(CarrierConfigManager.KEY_RATCHET_NR_ADVANCED_BANDWIDTH_IF_RRC_IDLE_BOOL,
+                false);
+        // Ensure no active grace period timers delay the transition
+        mBundle.putString(CarrierConfigManager.KEY_5G_ICON_DISPLAY_GRACE_PERIOD_STRING, "");
+        sendCarrierConfigChanged();
+
+        // Setup PCC with n77, 100MHz bandwidth, AND a Physical Cell ID
+        PhysicalChannelConfig nrPhysicalChannelConfig = new PhysicalChannelConfig.Builder()
+                .setPhysicalCellId(1)
+                .setNetworkType(TelephonyManager.NETWORK_TYPE_NR)
+                .setCellConnectionStatus(CellInfo.CONNECTION_PRIMARY_SERVING)
+                .setBand(77)
+                .setCellBandwidthDownlinkKhz(100000)
+                .build();
+        List<PhysicalChannelConfig> pccList = new ArrayList<>();
+        pccList.add(nrPhysicalChannelConfig);
+        doReturn(pccList).when(mSST).getPhysicalChannelConfigList();
+
+        mNetworkTypeController.sendMessage(11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, pccList, null));
+        processAllMessages();
+
+        // Should be in connected_mmwave (NR_ADVANCED)
+        assertEquals("connected_mmwave", getCurrentState().getName());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // Now empty the PCC list to simulate RRC IDLE
+        pccList.clear();
+        doReturn(pccList).when(mSST).getPhysicalChannelConfigList();
+        mNetworkTypeController.sendMessage(11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, pccList, null));
+        processAllMessages();
+
+        // Should transition to connected_rrc_idle and override should drop to NR_NSA (5G)
+        assertEquals("connected_rrc_idle", getCurrentState().getName());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+                mNetworkTypeController.getOverrideNetworkType());
+    }
 }
