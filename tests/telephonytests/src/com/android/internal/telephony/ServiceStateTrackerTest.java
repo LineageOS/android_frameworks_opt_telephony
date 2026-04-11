@@ -33,6 +33,7 @@ import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
@@ -3639,4 +3640,37 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         assertThat(b.getBoolean(TelephonyManager.EXTRA_SHOW_PLMN)).isTrue();
     }
 
+    @Test
+    public void testServiceStateChangedNotificationOrder() {
+        Handler mockHandler = Mockito.mock(Handler.class);
+        final ServiceState[] stateDuringNotification = new ServiceState[1];
+
+        doAnswer(invocation -> {
+            stateDuringNotification[0] = sst.getServiceState();
+            return true;
+        }).when(mockHandler).sendMessageAtTime(any(Message.class), anyLong());
+
+        // Initial state: OUT_OF_SERVICE
+        mSimulatedCommands.setVoiceRegState(
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        mSimulatedCommands.setDataRegState(
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        sst.pollState();
+        processAllMessages();
+        assertEquals(ServiceState.STATE_OUT_OF_SERVICE, sst.getServiceState().getState());
+
+        sst.registerForServiceStateChanged(mockHandler, 1, null);
+
+        // Change state to IN_SERVICE
+        mSimulatedCommands.setVoiceRegState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        mSimulatedCommands.setDataRegState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        sst.pollState();
+        processAllMessages();
+
+        verify(mockHandler).sendMessageAtTime(any(), anyLong());
+        // Verify that when notifyRegistrants() was called, the state was already IN_SERVICE
+        assertEquals(ServiceState.STATE_IN_SERVICE, stateDuringNotification[0].getState());
+
+        sst.unregisterForServiceStateChanged(mockHandler);
+    }
 }
