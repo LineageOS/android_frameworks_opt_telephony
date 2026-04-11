@@ -83,6 +83,9 @@ public class DataConfigManager extends Handler {
     /** The default timeout in ms for data network stuck in a transit state. */
     private static final int DEFAULT_NETWORK_TRANSIT_STATE_TIMEOUT_MS = 300000;
 
+    /** The default timeout in ms for data network stuck in a handover state. */
+    private static final int DEFAULT_NETWORK_HANDOVER_TIMEOUT_MS = 90000;
+
     /** Event for carrier config changed. */
     private static final int EVENT_CARRIER_CONFIG_CHANGED = 1;
 
@@ -225,9 +228,6 @@ public class DataConfigManager extends Handler {
     /** DeviceConfig key of anomaly report threshold for DataNetwork stuck in disconnecting state.*/
     private static final String KEY_ANOMALY_NETWORK_DISCONNECTING_TIMEOUT =
             "anomaly_network_disconnecting_timeout";
-    /** DeviceConfig key of anomaly report threshold for DataNetwork stuck in handover state. */
-    private static final String KEY_ANOMALY_NETWORK_HANDOVER_TIMEOUT =
-            "anomaly_network_handover_timeout";
     /** DeviceConfig key of anomaly report: True for enabling APN config invalidity detection */
     private static final String KEY_ANOMALY_APN_CONFIG_ENABLED = "anomaly_apn_config_enabled";
     /** Placeholder indicating missing Auto data switch score config, meaning out of service. */
@@ -393,6 +393,8 @@ public class DataConfigManager extends Handler {
                     }
                 });
 
+        mNetworkHandoverTimeout = DEFAULT_NETWORK_HANDOVER_TIMEOUT_MS;
+
         // Must be called to set mCarrierConfig and mResources to non-null values
         updateCarrierConfig();
         // Must be called to set anomaly report threshold to non-null values
@@ -519,8 +521,6 @@ public class DataConfigManager extends Handler {
         mNetworkDisconnectingTimeout = properties.getInt(
                 KEY_ANOMALY_NETWORK_DISCONNECTING_TIMEOUT,
                 DEFAULT_NETWORK_TRANSIT_STATE_TIMEOUT_MS);
-        mNetworkHandoverTimeout = properties.getInt(
-                KEY_ANOMALY_NETWORK_HANDOVER_TIMEOUT, DEFAULT_NETWORK_TRANSIT_STATE_TIMEOUT_MS);
         mIsApnConfigAnomalyReportEnabled = properties.getBoolean(
                 KEY_ANOMALY_APN_CONFIG_ENABLED, false);
     }
