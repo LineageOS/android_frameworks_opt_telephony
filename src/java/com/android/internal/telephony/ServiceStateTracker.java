@@ -3042,12 +3042,12 @@ public class ServiceStateTracker extends Handler {
         mMaxDataCalls = mNewMaxDataCalls;
         mRejectCode = mNewRejectCode;
 
-        if (!Objects.equals(mSS, mNewSS)) {
-            mServiceStateChangedRegistrants.notifyRegistrants();
-        }
-
         ServiceState oldMergedSS = new ServiceState(mPhone.getServiceState());
         mSS = new ServiceState(mNewSS);
+
+        if (hasChanged) {
+            mServiceStateChangedRegistrants.notifyRegistrants();
+        }
 
         mNewSS.setOutOfService(false);
 
