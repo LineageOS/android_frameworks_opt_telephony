@@ -24,6 +24,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -222,6 +223,62 @@ public class ImsPhoneMmiCodeTest extends TelephonyTest {
                 eq(null),
                 anyInt(),
                 eq(carrierConfigTime),
+                any());
+    }
+
+    @Test
+    @SmallTest
+    public void testActivationCfnrWithCfnryTimerNotSupported() throws Exception {
+        doNothing().when(mImsPhone).setCallForwardingOption(
+                anyInt(), anyInt(), any(), anyInt(), anyInt(), any());
+        lenient().when(mFeatureFlags.fixGetCfnryTimeWhenTimerNotSupported()).thenReturn(true);
+
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putBoolean(CarrierConfigManager
+                .KEY_SUPPORT_NO_REPLY_TIMER_FOR_CFNRY_BOOL, false);
+        doReturn(bundle).when(mCarrierConfigManager).getConfigForSubId(anyInt());
+
+        String withoutTimeCode = TEST_DIAL_STRING_CFNRY_ACTIVE_CODE + "#";
+
+        mImsPhoneMmiCode = ImsPhoneMmiCode.newFromDialString(withoutTimeCode, mImsPhoneUT,
+                mFeatureFlags);
+        replaceInstance(ImsPhoneMmiCode.class, "mPhone", mImsPhoneMmiCode, mImsPhone);
+
+        mImsPhoneMmiCode.processCode();
+        verify(mImsPhone, times(1)).setCallForwardingOption(
+                anyInt(),
+                anyInt(),
+                any(),
+                anyInt(),
+                eq(ImsPhoneMmiCode.NO_REPLY_TIMER_NOT_SPECIFIED),
+                any());
+    }
+
+    @Test
+    @SmallTest
+    public void testActivationCfnrWithCfnryTimerNotSupportedFlagDisabled() throws Exception {
+        doNothing().when(mImsPhone).setCallForwardingOption(
+                anyInt(), anyInt(), any(), anyInt(), anyInt(), any());
+        lenient().when(mFeatureFlags.fixGetCfnryTimeWhenTimerNotSupported()).thenReturn(false);
+
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putBoolean(CarrierConfigManager
+                .KEY_SUPPORT_NO_REPLY_TIMER_FOR_CFNRY_BOOL, false);
+        doReturn(bundle).when(mCarrierConfigManager).getConfigForSubId(anyInt());
+
+        String withoutTimeCode = TEST_DIAL_STRING_CFNRY_ACTIVE_CODE + "#";
+
+        mImsPhoneMmiCode = ImsPhoneMmiCode.newFromDialString(withoutTimeCode, mImsPhoneUT,
+                mFeatureFlags);
+        replaceInstance(ImsPhoneMmiCode.class, "mPhone", mImsPhoneMmiCode, mImsPhone);
+
+        mImsPhoneMmiCode.processCode();
+        verify(mImsPhone, times(1)).setCallForwardingOption(
+                anyInt(),
+                anyInt(),
+                any(),
+                anyInt(),
+                eq(20), // DEFAULT_NO_REPLY_TIMER_FOR_CFNRY
                 any());
     }
 }

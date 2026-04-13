@@ -169,6 +169,11 @@ public final class ImsPhoneMmiCode extends Handler implements MmiCode {
     // Using same value with CallForwardEditPreference#DEFAULT_NO_REPLY_TIMER_FOR_CFNRY
     private static final int DEFAULT_NO_REPLY_TIMER_FOR_CFNRY = 20;
 
+    /**
+     * The no reply timer is not specified in the MMI code and not supported by the carrier.
+     */
+    static final int NO_REPLY_TIMER_NOT_SPECIFIED = 0;
+
     //***** Supplementary Service Query Bundle Keys
     // Used by IMS Service layer to put supp. serv. query
     // responses into the ssInfo Bundle.
@@ -1175,7 +1180,8 @@ public final class ImsPhoneMmiCode extends Handler implements MmiCode {
         if (carrierConfig == null
                 || !carrierConfig.getBoolean(
                         CarrierConfigManager.KEY_SUPPORT_NO_REPLY_TIMER_FOR_CFNRY_BOOL, true)) {
-            return DEFAULT_NO_REPLY_TIMER_FOR_CFNRY;
+            return mFeatureFlags.fixGetCfnryTimeWhenTimerNotSupported()
+                    ? NO_REPLY_TIMER_NOT_SPECIFIED : DEFAULT_NO_REPLY_TIMER_FOR_CFNRY;
         }
 
         int time = carrierConfig.getInt(
