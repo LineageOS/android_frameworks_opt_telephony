@@ -29,22 +29,17 @@ import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
-import android.platform.test.annotations.DisableFlags;
-import android.platform.test.annotations.EnableFlags;
-import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.PhoneCapability;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 
 import androidx.test.filters.SmallTest;
 
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsPhone;
 import com.android.internal.telephony.imsphone.ImsPhoneCall;
 
 import org.junit.After;
 import org.junit.Before;
-import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -54,9 +49,6 @@ import java.util.ArrayList;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class CallManagerTest extends TelephonyTest {
-
-    @Rule
-    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     private CallManager mCallManagerUT;
     private ImsPhone mMockImsPhone;
@@ -138,7 +130,6 @@ public class CallManagerTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_ALLOW_MULTIPLE_INCOMING_FOR_DSDA)
     public void testNewIncomingCall_DsdaEnabled_SimultaneousCapable_DoesNotHangup()
             throws Exception {
         doReturn(2).when(mTelephonyManager).getMaxNumberOfSimultaneouslyActiveSims();
@@ -155,24 +146,6 @@ public class CallManagerTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    @DisableFlags(Flags.FLAG_ALLOW_MULTIPLE_INCOMING_FOR_DSDA)
-    public void testNewIncomingCall_DsdaDisabled_SimultaneousCapable_Hangups()
-            throws Exception {
-        doReturn(2).when(mTelephonyManager).getMaxNumberOfSimultaneouslyActiveSims();
-
-        // Setup more than one ringing call
-        doReturn(Call.State.WAITING).when(mRingingCall).getState();
-        doReturn(Call.State.INCOMING).when(mImsRingingCall).getState();
-        doReturn(mRingingCall).when(mConnection).getCall();
-
-        triggerNewRingingConnection(mConnection);
-
-        verify(mRingingCall, times(1)).hangup();
-    }
-
-    @Test
-    @SmallTest
-    @EnableFlags(Flags.FLAG_ALLOW_MULTIPLE_INCOMING_FOR_DSDA)
     public void testNewIncomingCall_DsdaEnabled_NotSimultaneousCapable_Hangups()
             throws Exception {
         doReturn(1).when(mTelephonyManager).getMaxNumberOfSimultaneouslyActiveSims();
@@ -192,7 +165,6 @@ public class CallManagerTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_ALLOW_MULTIPLE_INCOMING_FOR_DSDA)
     public void testNewIncomingCall_DsdaEnabled_MaxActiveVoiceSubscriptions_DoesNotHangup()
             throws Exception {
         // Set max simultaneous active SIMs to 1, but max active voice subscriptions to 2
@@ -214,7 +186,6 @@ public class CallManagerTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_ALLOW_MULTIPLE_INCOMING_FOR_DSDA)
     public void testNewIncomingCall_DsdaEnabled_UnsupportedOperationException_Hangups()
             throws Exception {
         // Simulate TelephonyManager throwing UnsupportedOperationException
@@ -234,7 +205,6 @@ public class CallManagerTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_ALLOW_MULTIPLE_INCOMING_FOR_DSDA)
     public void testNewIncomingCall_DsdaEnabled_Exception_Hangups()
             throws Exception {
         // Simulate TelephonyManager throwing a generic Exception
