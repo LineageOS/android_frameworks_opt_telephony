@@ -4965,16 +4965,31 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
 
             case EVENT_EXIT_ECBM_BEFORE_PENDINGMO:
                 if (mPendingMO != null) {
-                    //Send ECBM exit request
-                    try {
-                        getEcbmInterface().exitEmergencyCallbackMode();
-                        mPhone.setOnEcbModeExitResponse(this, EVENT_EXIT_ECM_RESPONSE_CDMA, null);
-                        pendingCallClirMode = mClirMode;
-                        pendingCallInEcm = true;
-                    } catch (ImsException e) {
-                        e.printStackTrace();
-                        mPendingMO.setDisconnectCause(DisconnectCause.ERROR_UNSPECIFIED);
-                        sendEmptyMessageDelayed(EVENT_HANGUP_PENDINGMO, TIMEOUT_HANGUP_PENDINGMO);
+                    if (DomainSelectionResolver.getInstance().isDomainSelectionSupported()) {
+                        Runnable onComplete = new Runnable() {
+                            @Override
+                            public void run() {
+                                dialInternal(mPendingMO, mClirMode, mPendingCallVideoState,
+                                        mPendingIntentExtras);
+                                mPendingIntentExtras = null;
+                            }
+                        };
+                        EmergencyStateTracker.getInstance().exitEmergencyCallbackMode(onComplete,
+                                TelephonyManager.STOP_REASON_OUTGOING_NORMAL_CALL_INITIATED);
+                    } else {
+                        //Send ECBM exit request
+                        try {
+                            getEcbmInterface().exitEmergencyCallbackMode();
+                            mPhone.setOnEcbModeExitResponse(this,
+                                    EVENT_EXIT_ECM_RESPONSE_CDMA, null);
+                            pendingCallClirMode = mClirMode;
+                            pendingCallInEcm = true;
+                        } catch (ImsException e) {
+                            e.printStackTrace();
+                            mPendingMO.setDisconnectCause(DisconnectCause.ERROR_UNSPECIFIED);
+                            sendEmptyMessageDelayed(EVENT_HANGUP_PENDINGMO,
+                                    TIMEOUT_HANGUP_PENDINGMO);
+                        }
                     }
                 }
                 break;
