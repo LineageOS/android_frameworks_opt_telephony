@@ -150,3 +150,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=donaldahn TARGET=26Q3
+flag {
+    name: "fix_get_cfnry_time_when_timer_not_supported"
+    namespace: "telephony"
+    description: "Fix getCfnryTime to return 0 when KEY_SUPPORT_NO_REPLY_TIMER_FOR_CFNRY_BOOL is false."
+    bug: "456718401"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
