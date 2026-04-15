@@ -26,6 +26,8 @@ import android.telephony.ims.aidl.IImsRegistrationCallback;
 import android.telephony.ims.stub.ImsRegistrationImplBase;
 import android.util.Log;
 
+import com.android.internal.telephony.flags.Flags;
+
 import java.util.concurrent.Executor;
 
 /**
@@ -133,6 +135,12 @@ public class ImsRegistrationCallbackHelper {
     public void reset() {
         Log.d(TAG, "reset");
         updateRegistrationState(RegistrationManager.REGISTRATION_STATE_NOT_REGISTERED);
+        if (Flags.resetImsRegistrationOnInvalidSubid()) {
+            mImsRegistrationUpdate.handleImsUnregistered(
+                    new ImsReasonInfo(ImsReasonInfo.CODE_UNSPECIFIED, 0),
+                    RegistrationManager.SUGGESTED_ACTION_NONE,
+                    ImsRegistrationImplBase.REGISTRATION_TECH_NONE);
+        }
     }
 
     /**

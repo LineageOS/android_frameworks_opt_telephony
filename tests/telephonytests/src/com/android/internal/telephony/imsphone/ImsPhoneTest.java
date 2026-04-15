@@ -72,6 +72,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.os.PersistableBundle;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.sysprop.TelephonyProperties;
 import android.telecom.VideoProfile;
 import android.telephony.CarrierConfigManager;
@@ -79,6 +81,7 @@ import android.telephony.ParsedPhoneNumber;
 import android.telephony.PhoneNumberManager;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsRegistrationAttributes;
@@ -104,6 +107,7 @@ import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.domainselection.DomainSelectionResolver;
 import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.gsm.SuppServiceNotification;
 import com.android.internal.telephony.imsphone.ImsPhone.SS;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
@@ -111,6 +115,7 @@ import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -124,6 +129,8 @@ import java.util.function.Consumer;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class ImsPhoneTest extends TelephonyTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     // Mocked classes
     private ImsPhoneCall mForegroundCall;
     private ImsPhoneCall mBackgroundCall;
@@ -1689,6 +1696,34 @@ public class ImsPhoneTest extends TelephonyTest {
                 && regInfo[1] == REGISTRATION_TECH_LTE
                 && regInfo[2] == SUGGESTED_ACTION_NONE
                 && regInfo[4] == testThrottleTimeSec);
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_RESET_IMS_REGISTRATION_ON_INVALID_SUBID)
+    public void testResetImsRegistrationStateInvalidSubId() {
+        // Initial setup: Registered
+        RegistrationManager.RegistrationCallback registrationCallback =
+                mImsPhoneUT.getImsMmTelRegistrationCallback();
+        ImsRegistrationAttributes attr = new ImsRegistrationAttributes.Builder(
+                REGISTRATION_TECH_LTE).build();
+        registrationCallback.onRegistered(attr);
+        mImsPhoneUT.updateImsRegistrationInfo(IMS_MMTEL_CAPABILITY_VOICE);
+
+        int[] regInfo = mSimulatedCommands.getImsRegistrationInfo();
+        assertEquals(RegistrationManager.REGISTRATION_STATE_REGISTERED, regInfo[0]);
+
+        // Simulate invalid subId
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+
+        mImsPhoneUT.resetImsRegistrationState();
+
+        // Verify RIL is notified of deregistration
+        regInfo = mSimulatedCommands.getImsRegistrationInfo();
+        assertEquals(RegistrationManager.REGISTRATION_STATE_NOT_REGISTERED, regInfo[0]);
+
+        // Verify ServiceStateTracker is notified to clear IMS registration
+        verify(mPhone).setImsRegistrationState(false);
     }
 
     @Test

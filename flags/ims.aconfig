@@ -165,6 +165,17 @@ flag {
     }
 }
 
+# OWNER=breadley TARGET=26Q3
+flag {
+    name: "reset_ims_registration_on_invalid_subid"
+    namespace: "telephony"
+    description: "Fix race condition during fast eSIM swap by notifying unregistered on reset"
+    bug: "493248036"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=shashannk TARGET=26Q2
 flag {
     name: "stk_smsc_address_extraction"
