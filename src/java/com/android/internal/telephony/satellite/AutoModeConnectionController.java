@@ -20,6 +20,7 @@ import android.annotation.NonNull;
 import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Message;
+import android.telephony.SubscriptionManager;
 import android.telephony.satellite.SatelliteManager;
 import android.util.Log;
 
@@ -52,6 +53,7 @@ public class AutoModeConnectionController extends Handler {
     private static final String TAG = "AMConnectionController";
     private static final int EVENT_SET_SATELLITE_PLMN_DONE = 1;
     private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 2;
+    private static final int EVENT_SATELLITE_ENABLEMENT_DONE = 3;
     private static AutoModeConnectionController sInstance;
 
     /**
@@ -126,6 +128,27 @@ public class AutoModeConnectionController extends Handler {
                             + ", Failed with error=" + error);
                 }
                 evaluateIfPLMNConfigurationComplete(request);
+                break;
+
+            case EVENT_SATELLITE_ENABLEMENT_DONE:
+                Log.d(TAG, "handleMessage: subId=" + subId
+                        + ", Received EVENT_SATELLITE_ENABLEMENT_DONE");
+                // Determine the satellite error code from the final enablement step
+                error = SatelliteServiceUtils.getSatelliteError(ar,
+                        "setSatelliteEnabledForCarrier");
+
+                if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
+                    Log.d(TAG, "EVENT_SATELLITE_ENABLEMENT_DONE: subId=" + subId
+                            + ", Orchestration successful.");
+                    // TODO: update satellite enabled map
+                } else {
+                    Log.e(TAG, "EVENT_SATELLITE_ENABLEMENT_DONE: subId=" + subId
+                            + ", Failed with error=" + error);
+                    // TODO: update satellite enabled map
+                }
+
+                // Invoke the callback with the resulting error code to finalize the request
+                request.mCallback.accept(error);
                 break;
 
             default:
@@ -274,12 +297,41 @@ public class AutoModeConnectionController extends Handler {
             Log.d(TAG, "evaluateIfPLMNConfigurationComplete: subId=" + subId
                     + ", Required configurations set successfully."
                     + " Proceeding to modem enablement.");
-            // TODO: call set satellite enabled API
+            setSatelliteEnabledForCarrier(request);
         } else {
             // 3. Both completed, but NEITHER succeeded. This is a fatal modem error for the
             // request.
             Log.e(TAG, "evaluateIfPLMNConfigurationComplete: subId=" + subId
                     + ", All configurations failed. Aborting orchestration.");
+            request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_MODEM_ERROR);
+        }
+    }
+
+    /**
+     * Evaluates and updates the actual enablement state of the satellite connection
+     * at the modem level. This should only be called once all necessary configurations
+     * (PLMNs, Network Info) have been successfully pushed to the modem.
+     *
+     * @param request The ConnectionControllerRequest holding the state of the operation.
+     */
+    private void setSatelliteEnabledForCarrier(AutoModeConnectionControllerRequest request) {
+        int subId = request.mSubId;
+        Log.d(TAG, "setSatelliteEnabledForCarrier: subId=" + subId
+                + ", expectedEnabled=" + request.mIsSatelliteExpectedToBeEnabled);
+
+        int simSlot = SubscriptionManager.getSlotIndex(request.mSubId);
+        Phone phone = request.mPhone;
+        try {
+            Message onCompleted = obtainMessage(EVENT_SATELLITE_ENABLEMENT_DONE, request);
+
+            Log.d(TAG, "setSatelliteEnabledForCarrier: subId=" + subId
+                    + ", Sending setSatelliteEnabledForCarrier request for simSlot=" + simSlot);
+
+            phone.setSatelliteEnabledForCarrier(simSlot,
+                    request.mIsSatelliteExpectedToBeEnabled, onCompleted);
+        } catch (Exception e) {
+            Log.e(TAG, "setSatelliteEnabledForCarrier: subId=" + subId
+                    + ", Failed to dispatch satellite enablement request: " + e.getMessage(), e);
             request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_MODEM_ERROR);
         }
     }
