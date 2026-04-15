@@ -1643,7 +1643,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         }
         // See if there are any issues which preclude placing a call; throw a CallStateException
         // if there is.
-        checkForDialIssues();
+        checkForDialIssues(dialArgs.isEmergency);
         int videoState = dialArgs.videoState;
         if (!canAddVideoCallDuringImsAudioCall(videoState)) {
             throw new CallStateException("cannot dial in current state");
@@ -2804,7 +2804,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      * {@link CallStateException} if there is an issue.
      * @throws CallStateException
      */
-    public void checkForDialIssues() throws CallStateException {
+    public void checkForDialIssues(boolean isEmergencyCall) throws CallStateException {
         boolean disableCall = TelephonyProperties.disable_call().orElse(false);
         if (disableCall) {
             throw new CallStateException(CallStateException.ERROR_CALLING_DISABLED,
@@ -2821,6 +2821,16 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         if (mForegroundCall.getState().isAlive() & mBackgroundCall.getState().isAlive()) {
             throw new CallStateException(CallStateException.ERROR_TOO_MANY_CALLS,
                     "Already an active foreground and background call.");
+        }
+
+        if (mFeatureFlags.preventDialingDuringResume()) {
+            if (!isEmergencyCall && (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_UNHOLD
+                    || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD
+                    || mHoldSwitchingState == HoldSwapState.PENDING_RESUME_FOREGROUND_AFTER_FAILURE
+                    || mHoldSwitchingState == HoldSwapState.PENDING_RESUME_FOREGROUND_AFTER_HOLD)) {
+                throw new CallStateException(CallStateException.ERROR_INVALID,
+                        "Cannot dial a SIM call while a call resume is in progress.");
+            }
         }
     }
 
