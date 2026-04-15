@@ -32,6 +32,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -55,6 +56,13 @@ public class AutoModeConnectionController extends Handler {
     private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 2;
     private static final int EVENT_SATELLITE_ENABLEMENT_DONE = 3;
     private static AutoModeConnectionController sInstance;
+    /**
+     * Key: Subscription ID, value: the actual satellite enabled state in the modem -
+     * {@code true} for enabled and {@code false} for disabled.
+     */
+    @NonNull
+    private final ConcurrentHashMap<Integer, Boolean> mSatelliteAttachEnabledStatusPerSub =
+            new ConcurrentHashMap<>();
 
     /**
      * Private constructor to enforce singleton usage.
@@ -140,11 +148,12 @@ public class AutoModeConnectionController extends Handler {
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
                     Log.d(TAG, "EVENT_SATELLITE_ENABLEMENT_DONE: subId=" + subId
                             + ", Orchestration successful.");
-                    // TODO: update satellite enabled map
+                    updateSatelliteAttachEnabledStatusForSubId(subId,
+                            request.mIsSatelliteExpectedToBeEnabled);
                 } else {
                     Log.e(TAG, "EVENT_SATELLITE_ENABLEMENT_DONE: subId=" + subId
                             + ", Failed with error=" + error);
-                    // TODO: update satellite enabled map
+                    removeSatelliteAttachEnabledStatusForSubId(subId);
                 }
 
                 // Invoke the callback with the resulting error code to finalize the request
@@ -184,6 +193,12 @@ public class AutoModeConnectionController extends Handler {
             @NonNull Map<String, List<Integer>> supportedTechMap,
             @NonNull Consumer<Integer> callback
     ) {
+        if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            Log.d(TAG, "setupSatelliteConnection: Invalid subId");
+            callback.accept(SatelliteManager.SATELLITE_RESULT_NO_VALID_SATELLITE_SUBSCRIPTION);
+            return;
+        }
+
         Log.d(TAG, "setupSatelliteConnection: Entering with subId=" + subId
                 + ", isSatelliteExpectedToBeEnabled=" + isSatelliteExpectedToBeEnabled);
 
@@ -208,6 +223,46 @@ public class AutoModeConnectionController extends Handler {
         Log.d(TAG, "setupSatelliteConnection: subId=" + subId
                 + ", Initiating PLMN configuration for carrier.");
         configureSatellitePlmnForCarrier(request);
+    }
+
+    /**
+     * Updates the local cached status of satellite attach enablement for a given subscription.
+     *
+     * @param subId     The subscription ID.
+     * @param isEnabled The enablement status to cache.
+     */
+    private void updateSatelliteAttachEnabledStatusForSubId(int subId, boolean isEnabled) {
+        mSatelliteAttachEnabledStatusPerSub.put(subId, isEnabled);
+    }
+
+    /**
+     * Removes the cached satellite attach enablement status for a given subscription.
+     *
+     * @param subId The subscription ID to remove from the cache.
+     */
+    private void removeSatelliteAttachEnabledStatusForSubId(int subId) {
+        mSatelliteAttachEnabledStatusPerSub.remove(subId);
+    }
+
+    /**
+     * Checks if satellite attach is currently enabled at the modem for a given subscription.
+     * Returns false if the status is not cached.
+     *
+     * @param subId The subscription ID.
+     * @return {@code true} if enabled, {@code false} otherwise.
+     */
+    public boolean isSatelliteEnabledForCarrierAtModem(int subId) {
+        return mSatelliteAttachEnabledStatusPerSub.getOrDefault(subId, false);
+    }
+
+    /**
+     * Checks if there is a cached satellite attach enablement status for a given subscription.
+     *
+     * @param subId The subscription ID.
+     * @return {@code true} if a status is cached, {@code false} otherwise.
+     */
+    public boolean hasSatelliteAttachEnabledStatusForSubId(int subId) {
+        return mSatelliteAttachEnabledStatusPerSub.containsKey(subId);
     }
 
     /**
