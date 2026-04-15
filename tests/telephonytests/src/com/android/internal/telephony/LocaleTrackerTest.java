@@ -391,8 +391,8 @@ public class LocaleTrackerTest extends TelephonyTest {
         verify(mNitzStateMachine).registerCountryDetection(captor.capture());
         CountryDetectionListener listener = captor.getValue();
 
-        // Initially, country is empty as it's ambiguous.
-        assertEquals(COUNTRY_CODE_UNAVAILABLE, mLocaleTracker.getCurrentCountry());
+        // Initially, country should be the default one (Guadeloupe) even if it's shared.
+        assertEquals(GUADELOUPE_COUNTRY_CODE, mLocaleTracker.getCurrentCountry());
 
         ArgumentCaptor<MobileCountries> mcCaptor =
                 ArgumentCaptor.forClass(MobileCountries.class);
