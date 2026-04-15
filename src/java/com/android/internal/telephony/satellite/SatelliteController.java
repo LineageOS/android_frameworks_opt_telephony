@@ -6300,8 +6300,10 @@ public class SatelliteController extends Handler {
             List<String> disallowedPlmns = allPlmnList.stream()
                     .filter(plmn -> !allowedPlmnsSet.contains(plmn))
                     .collect(Collectors.toList());
+            Map<String, List<Integer>> supportedTechMap = getPlmnSatelliteTechForCarrier(subId);
             SatellitePlmnNetworkInfo satellitePlmnNetworkInfo =
-                    SatellitePlmnNetworkInfo.fromPlmn(subId, allowedPlmns, disallowedPlmns);
+                    SatellitePlmnNetworkInfo.fromPlmn(subId, allowedPlmns,
+                            disallowedPlmns, supportedTechMap);
             plogd("configureSatellitePlmnForCarrier: satellitePlmnNetworkInfo="
                     + satellitePlmnNetworkInfo);
             phone.setSatelliteNetworkInfo(phone.getPhoneId(),

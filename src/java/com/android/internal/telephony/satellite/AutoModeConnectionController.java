@@ -1,0 +1,345 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package com.android.internal.telephony.satellite;
+
+import android.annotation.FlaggedApi;
+import android.annotation.NonNull;
+import android.os.AsyncResult;
+import android.os.Handler;
+import android.os.Message;
+import android.telephony.satellite.SatelliteManager;
+import android.util.Log;
+
+import com.android.internal.telephony.Phone;
+import com.android.internal.telephony.flags.Flags;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+
+/**
+ * AutoModeConnectionController orchestrates the configuration and enablement of satellite
+ * connections.
+ *
+ * <p>This controller manages the multistep process of configuring the satellite modem
+ * with Public Land Mobile Network (PLMN) lists and network info, and then transitioning
+ * the modem's satellite attach state (enabled or disabled) based on carrier requirements.
+ *
+ * <p>The controller handles asynchronous responses from the modem and ensures that all
+ * necessary configurations are successfully applied before the final enablement command is sent.
+ * It also maintains a local cache of the satellite enablement status per subscription.
+ */
+@FlaggedApi(Flags.FLAG_SATELLITE_UPSELL_26Q4)
+public class AutoModeConnectionController extends Handler {
+
+    private static final String TAG = "AMConnectionController";
+    private static final int EVENT_SET_SATELLITE_PLMN_DONE = 1;
+    private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 2;
+    private static AutoModeConnectionController sInstance;
+
+    /**
+     * Private constructor to enforce singleton usage.
+     */
+    private AutoModeConnectionController() {
+    }
+
+    /**
+     * Retrieves the singleton instance of AutoModeConnectionController.
+     *
+     * @return The singleton instance of AutoModeConnectionController, or null if not initialized.
+     */
+    public static AutoModeConnectionController getInstance() {
+        if (sInstance == null) {
+            Log.e(TAG, "getInstance: Initializing AutoModeConnectionController.");
+            sInstance = new AutoModeConnectionController();
+        }
+        return sInstance;
+    }
+
+    /**
+     * Handles messages dispatched to this handler, processing asynchronous responses
+     * from modem operations.
+     *
+     * @param msg The message to handle.
+     */
+    @Override
+    public void handleMessage(Message msg) {
+        AsyncResult ar = (AsyncResult) msg.obj;
+        AutoModeConnectionControllerRequest request =
+                (AutoModeConnectionControllerRequest) ar.userObj;
+        if (request == null) {
+            Log.e(TAG, "handleMessage: request is null for msg.what=" + msg.what
+                    + ". Aborting processing.");
+            return;
+        }
+
+        int subId = request.mSubId;
+        int error;
+
+        switch (msg.what) {
+            case EVENT_SET_SATELLITE_PLMN_DONE:
+                Log.d(TAG, "handleMessage: subId=" + subId
+                        + ", Received EVENT_SET_SATELLITE_PLMN_DONE");
+                request.plmnDone = true;
+                error = SatelliteServiceUtils.getSatelliteError(ar, "setSatellitePlmnInfo");
+
+                if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
+                    Log.d(TAG, "EVENT_SET_SATELLITE_PLMN_DONE: subId=" + subId
+                            + ", Success");
+                    request.plmnSuccess = true;
+                } else {
+                    Log.e(TAG, "EVENT_SET_SATELLITE_PLMN_DONE: subId=" + subId
+                            + ", Failed with error=" + error);
+                }
+                evaluateIfPLMNConfigurationComplete(request);
+                break;
+
+            case EVENT_SET_SATELLITE_NETWORK_INFO_DONE:
+                Log.d(TAG, "handleMessage: subId=" + subId
+                        + ", Received EVENT_SET_SATELLITE_NETWORK_INFO_DONE");
+                request.networkInfoDone = true;
+                error = SatelliteServiceUtils.getSatelliteError(ar, "setSatelliteNetworkInfo");
+
+                if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
+                    Log.d(TAG, "EVENT_SET_SATELLITE_NETWORK_INFO_DONE: subId=" + subId
+                            + ", Success");
+                    request.networkInfoSuccess = true;
+                } else {
+                    Log.e(TAG, "EVENT_SET_SATELLITE_NETWORK_INFO_DONE: subId=" + subId
+                            + ", Failed with error=" + error);
+                }
+                evaluateIfPLMNConfigurationComplete(request);
+                break;
+
+            default:
+                Log.w(TAG, "handleMessage: Unexpected message code=" + msg.what);
+                break;
+        }
+    }
+
+    /**
+     * Initiates the orchestration process to update the satellite connection state.
+     *
+     * <p>This is the entry point for both enabling and disabling the satellite connection.
+     * The orchestration involves:
+     * 1. Retrieving the {@link Phone} instance for the subId.
+     * 2. Configuring PLMN lists via {@code configureSatellitePlmnForCarrier}.
+     * 3. Waiting for asynchronous configuration results.
+     * 4. Triggering the final modem enablement command.
+     *
+     * @param subId                          The subscription ID for which to set up the connection.
+     * @param allPlmnList                    A complete list of known satellite PLMNs.
+     * @param allowedPlmnList                The list of satellite PLMNs the modem is allowed to
+     *                                       use.
+     * @param isSatelliteExpectedToBeEnabled {@code true} to enable satellite attach,
+     *                                       {@code false} to disable.
+     * @param supportedTechMap               Map of PLMN to its supported technologies.
+     * @param callback                       Callback to receive the final result code.
+     */
+    public void setupSatelliteConnection(
+            int subId,
+            @NonNull List<String> allPlmnList,
+            @NonNull List<String> allowedPlmnList,
+            boolean isSatelliteExpectedToBeEnabled,
+            @NonNull Map<String, List<Integer>> supportedTechMap,
+            @NonNull Consumer<Integer> callback
+    ) {
+        Log.d(TAG, "setupSatelliteConnection: Entering with subId=" + subId
+                + ", isSatelliteExpectedToBeEnabled=" + isSatelliteExpectedToBeEnabled);
+
+        // Retrieve the Phone instance associated with the given subscription ID.
+        // This relies on SatelliteServiceUtils which in turn uses PhoneFactory.
+        // If the telephony stack is not yet fully initialized or in an invalid state,
+        // this may return null.
+        Phone phone = SatelliteServiceUtils.getPhone(subId);
+        if (phone == null) {
+            Log.w(TAG, "setupSatelliteConnection: subId=" + subId
+                    + ", Phone instance is null. Aborting.");
+            callback.accept(SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE);
+            return;
+        }
+
+        AutoModeConnectionControllerRequest request = new AutoModeConnectionControllerRequest(
+                subId, allPlmnList, allowedPlmnList,
+                isSatelliteExpectedToBeEnabled, supportedTechMap, phone, callback);
+
+        // Step 1: Configure the satellite PLMNs and Network Info for the carrier.
+        // Both commands are dispatched asynchronously.
+        Log.d(TAG, "setupSatelliteConnection: subId=" + subId
+                + ", Initiating PLMN configuration for carrier.");
+        configureSatellitePlmnForCarrier(request);
+    }
+
+    /**
+     * Configures the satellite PLMN and network info for the given carrier.
+     * If NR-NTN is enabled, this also dispatches the setSatelliteNetworkInfo command.
+     *
+     * @param request The AutoModeConnectionControllerRequest holding the state of the operation.
+     */
+    private void configureSatellitePlmnForCarrier(AutoModeConnectionControllerRequest request) {
+        Phone phone = request.mPhone;
+        int subId = request.mSubId;
+        try {
+            Log.d(TAG, "configureSatellitePlmnForCarrier: subId=" + subId
+                    + ", Setting " + request.mAllPlmnList.size() + " total PLMNs.");
+
+            // Set PLMNs to the modem
+            phone.setSatellitePlmn(phone.getPhoneId(), request.mAllowedPlmnList,
+                    request.mAllPlmnList,
+                    obtainMessage(EVENT_SET_SATELLITE_PLMN_DONE, request));
+
+            Log.d(TAG, "configureSatellitePlmnForCarrier: subId=" + subId
+                    + ", NR NTN is enabled. Configuring SatelliteNetworkInfo.");
+
+            // If satellite is being disabled, we clear the allowed PLMN list in the NetworkInfo
+            List<String> actualAllowedPlmnList =
+                    request.mIsSatelliteExpectedToBeEnabled ? request.mAllowedPlmnList
+                            : new ArrayList<>();
+
+            Set<String> allowedPlmnsSet = new HashSet<>(request.mAllowedPlmnList);
+            List<String> disallowedPlmnList = request.mAllPlmnList.stream()
+                    .filter(plmn -> !allowedPlmnsSet.contains(plmn))
+                    .collect(Collectors.toList());
+
+            Log.d(TAG, "configureSatellitePlmnForCarrier: subId=" + subId
+                    + ", NetworkInfo Allowed PLMN count=" + actualAllowedPlmnList.size()
+                    + ", Disallowed PLMN count=" + disallowedPlmnList.size());
+
+            SatellitePlmnNetworkInfo satellitePlmnNetworkInfo =
+                    SatellitePlmnNetworkInfo.fromPlmn(subId, actualAllowedPlmnList,
+                            disallowedPlmnList, request.mSupportedTechMap);
+
+            phone.setSatelliteNetworkInfo(phone.getPhoneId(),
+                    satellitePlmnNetworkInfo.toHalSatelliteNetworkInfo(),
+                    obtainMessage(EVENT_SET_SATELLITE_NETWORK_INFO_DONE, request));
+        } catch (Exception e) {
+            Log.e(TAG, "configureSatellitePlmnForCarrier: subId=" + subId
+                    + ", Failed to configure satellite PLMN: " + e.getMessage(), e);
+            request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_MODEM_ERROR);
+        }
+    }
+
+    /**
+     * Synchronizes the asynchronous configuration results and triggers enablement if appropriate.
+     *
+     * <p>This method is called after each configuration step (PLMN or NetworkInfo) completes.
+     * It ensures that we wait for BOTH async operations to finish before evaluating the next step.
+     *
+     * <p>TODO: Evaluate if the orchestration logic can be simplified in the future, particularly
+     * for modems that support both the old (setSatellitePlmn) and new (setSatelliteNetworkInfo)
+     * APIs concurrently.
+     *
+     * @param request The current orchestration request state.
+     */
+    private void evaluateIfPLMNConfigurationComplete(AutoModeConnectionControllerRequest request) {
+        int subId = request.mSubId;
+
+        boolean isSetPlmnSuccess;
+        boolean isSetPlmnCompleted;
+
+        // We consider the entire configuration phase successful if AT LEAST ONE
+        // of the configuration commands (PLMN or NetworkInfo) succeeded.
+        // This provides robustness against modems that might not support the newer NetworkInfo API.
+        isSetPlmnSuccess = request.plmnSuccess || request.networkInfoSuccess;
+        isSetPlmnCompleted = request.plmnDone && request.networkInfoDone;
+
+        // 1. Wait for both async operations to report back (success or failure).
+        if (!isSetPlmnCompleted) {
+            Log.d(TAG, "evaluateIfPLMNConfigurationComplete: subId=" + subId
+                    + ", Configurations pending: setSatellitePlmnDone=" + request.plmnDone
+                    + ", setSatelliteNetworkInfoDone=" + request.networkInfoDone);
+            return;
+        }
+
+        // 2. Both configuration steps are done. If either succeeded, we can proceed
+        // to actually enabling/disabling the satellite attach state in the modem.
+        if (isSetPlmnSuccess) {
+            Log.d(TAG, "evaluateIfPLMNConfigurationComplete: subId=" + subId
+                    + ", Required configurations set successfully."
+                    + " Proceeding to modem enablement.");
+            // TODO: call set satellite enabled API
+        } else {
+            // 3. Both completed, but NEITHER succeeded. This is a fatal modem error for the
+            // request.
+            Log.e(TAG, "evaluateIfPLMNConfigurationComplete: subId=" + subId
+                    + ", All configurations failed. Aborting orchestration.");
+            request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_MODEM_ERROR);
+        }
+    }
+
+    /**
+     * A state holder object that tracks the progress of a single satellite orchestration request
+     * across multiple asynchronous modem calls.
+     */
+    private static class AutoModeConnectionControllerRequest {
+        private final int mSubId;
+        @NonNull
+        private final List<String> mAllPlmnList;
+        @NonNull
+        private final List<String> mAllowedPlmnList;
+        private final boolean mIsSatelliteExpectedToBeEnabled;
+        @NonNull
+        private final Map<String, List<Integer>> mSupportedTechMap;
+        @NonNull
+        private final Phone mPhone;
+        @NonNull
+        private final Consumer<Integer> mCallback;
+
+        // State tracking variables for asynchronous responses
+        public boolean plmnDone = false;
+        public boolean networkInfoDone = false;
+        public boolean plmnSuccess = false;
+        public boolean networkInfoSuccess = false;
+
+        AutoModeConnectionControllerRequest(
+                int subId,
+                @NonNull List<String> allPlmnList,
+                @NonNull List<String> allowedPlmnList,
+                boolean isSatelliteExpectedToBeEnabled,
+                @NonNull Map<String, List<Integer>> supportedTechMap,
+                @NonNull Phone phone,
+                @NonNull Consumer<Integer> callback
+        ) {
+            this.mSubId = subId;
+            this.mAllPlmnList = allPlmnList;
+            this.mAllowedPlmnList = allowedPlmnList;
+            this.mIsSatelliteExpectedToBeEnabled = isSatelliteExpectedToBeEnabled;
+            this.mSupportedTechMap = supportedTechMap;
+            this.mPhone = phone;
+            this.mCallback = callback;
+        }
+
+        @Override
+        public String toString() {
+            return "AutoModeConnectionControllerRequest{"
+                    + "mSubId=" + mSubId
+                    + ", mAllPlmnList=" + mAllPlmnList
+                    + ", mAllowedPlmnList=" + mAllowedPlmnList
+                    + ", mIsSatelliteExpectedToBeEnabled=" + mIsSatelliteExpectedToBeEnabled
+                    + ", mSupportedTechMap=" + mSupportedTechMap
+                    + ", mPhone=" + mPhone.getPhoneId()
+                    + ", plmnDone=" + plmnDone
+                    + ", networkInfoDone=" + networkInfoDone
+                    + ", plmnSuccess=" + plmnSuccess
+                    + ", networkInfoSuccess=" + networkInfoSuccess
+                    + '}';
+        }
+    }
+}
