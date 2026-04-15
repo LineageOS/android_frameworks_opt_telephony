@@ -605,8 +605,11 @@ public class CarrierDisplayNameResolver {
          * @return formatted string if {@code name} is not empty, otherwise return {@code name}.
          */
         public String formatVoiceName(String name) {
-            if (TextUtils.isEmpty(name)) return name;
-            return String.format(mVoiceFormat, name.trim());
+            String trimmedName = TextUtils.emptyIfNull(name).trim();
+            if (TextUtils.isEmpty(trimmedName) && mVoiceFormat.contains("%s")) {
+                return name;
+            }
+            return String.format(mVoiceFormat, trimmedName);
         }
 
         /**
@@ -615,8 +618,11 @@ public class CarrierDisplayNameResolver {
          * @return formatted string if {@code name} is not empty, otherwise return {@code name}.
          */
         public String formatDataName(String name) {
-            if (TextUtils.isEmpty(name)) return name;
-            return String.format(mDataFormat, name.trim());
+            String trimmedName = TextUtils.emptyIfNull(name).trim();
+            if (TextUtils.isEmpty(trimmedName) && mDataFormat.contains("%s")) {
+                return name;
+            }
+            return String.format(mDataFormat, trimmedName);
         }
     }
 }
