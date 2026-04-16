@@ -1453,6 +1453,15 @@ public class NetworkTypeController extends StateMachine {
             mPrimaryCellChangedWhileIdle = false;
             mPhysicalChannelConfigs = physicalChannelConfigs;
             mDoesPccListIndicateIdle = true;
+
+            // Clear the stale NR bands and bandwidths so isNrAdvanced() returns false,
+            // but only if the carrier has not explicitly requested to ratchet these fields
+            // during idle.
+            if (!mRatchetPccFieldsForSameAnchorNrCell) {
+                mRatchetedNrBands.clear();
+                mRatchetedNrBandwidths.clear();
+            }
+
             return;
         }
 
