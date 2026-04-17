@@ -27,6 +27,8 @@ import android.telephony.ActivityStatsTechSpecificInfo;
 import android.telephony.AnomalyReporter;
 import android.telephony.ModemActivityInfo;
 
+import com.android.internal.telephony.flags.Flags;
+
 import java.util.ArrayList;
 import java.util.UUID;
 
@@ -142,13 +144,29 @@ public class ModemResponse extends IRadioModemResponse.Stub {
                 ret = new ModemActivityInfo(SystemClock.elapsedRealtime(), sleepModeTimeMs,
                         idleModeTimeMs, astsi);
             } else {
-                astsi = new ActivityStatsTechSpecificInfo[1];
-                astsi[0] = new ActivityStatsTechSpecificInfo(0, 0,
-                        new int[ModemActivityInfo.getNumTxPowerLevels()], 0);
-                ret = new ModemActivityInfo(SystemClock.elapsedRealtime(), 0, 0, astsi);
-                responseInfo.error = RadioError.NONE;
+                if (Flags.allowUnsupportedModemActivityInfo()) {
+                    if (responseInfo.error != RadioError.REQUEST_NOT_SUPPORTED) {
+                        astsi = new ActivityStatsTechSpecificInfo[1];
+                        astsi[0] = new ActivityStatsTechSpecificInfo(0, 0,
+                                new int[ModemActivityInfo.getNumTxPowerLevels()], 0);
+                        ret = new ModemActivityInfo(SystemClock.elapsedRealtime(), 0, 0, astsi);
+                        responseInfo.error = RadioError.NONE;
+                    }
+                } else {
+                    astsi = new ActivityStatsTechSpecificInfo[1];
+                    astsi[0] = new ActivityStatsTechSpecificInfo(0, 0,
+                            new int[ModemActivityInfo.getNumTxPowerLevels()], 0);
+                    ret = new ModemActivityInfo(SystemClock.elapsedRealtime(), 0, 0, astsi);
+                    responseInfo.error = RadioError.NONE;
+                }
             }
-            RadioResponse.sendMessageResponse(rr.mResult, ret);
+            if (Flags.allowUnsupportedModemActivityInfo()) {
+                if (responseInfo.error == RadioError.NONE) {
+                    RadioResponse.sendMessageResponse(rr.mResult, ret);
+                }
+            } else {
+                RadioResponse.sendMessageResponse(rr.mResult, ret);
+            }
             mRil.processResponseDone(rr, responseInfo, ret);
         }
     }
