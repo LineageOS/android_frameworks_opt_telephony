@@ -168,6 +168,17 @@ flag {
     }
 }
 
+# OWNER=breadley TARGET=26Q3
+flag {
+    name: "synchronous_rcs_uce_callback_registration"
+    namespace: "telephony"
+    description: "This flag controls the synchronous registration of the RCS UCE capability event listener to avoid race conditions during initialization."
+    bug: "492270527"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=donaldahn TARGET=26Q3
 flag {
     name: "ensure_ims_dereg_for_rtt_when_voice_disabled"
