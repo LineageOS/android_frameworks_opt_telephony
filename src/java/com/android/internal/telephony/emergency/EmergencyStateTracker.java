@@ -772,16 +772,11 @@ public class EmergencyStateTracker {
         boolean wasActive = mActiveEmergencyCalls.remove(c);
 
         if (Objects.equals(mOngoingConnection, c)) {
-            if (mFeatureFlags.handleSecondEmergencyCall()) {
-                if (mActiveEmergencyCalls.isEmpty()) {
-                    mOngoingConnection = null;
-                    sendEmergencyCallStateChange(mPhone, false);
-                } else {
-                    mOngoingConnection = mActiveEmergencyCalls.valueAt(0);
-                }
-            } else {
+            if (mActiveEmergencyCalls.isEmpty()) {
                 mOngoingConnection = null;
                 sendEmergencyCallStateChange(mPhone, false);
+            } else {
+                mOngoingConnection = mActiveEmergencyCalls.valueAt(0);
             }
             mOngoingCallProperties = 0;
             unregisterForVoiceRegStateOrRatChanged();
