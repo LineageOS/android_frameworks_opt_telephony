@@ -31,6 +31,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.net.Uri;
 import android.telephony.AccessNetworkConstants.AccessNetworkType;
 import android.telephony.ims.ImsReasonInfo;
@@ -42,13 +44,17 @@ import android.telephony.ims.stub.ImsRegistrationImplBase;
 import androidx.test.filters.SmallTest;
 
 import com.android.internal.telephony.TelephonyTest;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsRegistrationCallbackHelper.ImsRegistrationUpdate;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 
 public class ImsRegistrationCallbackHelperTest extends TelephonyTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     // Mocked classes
     private ImsRegistrationUpdate mMockRegistrationUpdate;
 
@@ -70,6 +76,7 @@ public class ImsRegistrationCallbackHelperTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    @EnableFlags(Flags.FLAG_RESET_IMS_REGISTRATION_ON_INVALID_SUBID)
     public void testRegistrationStateReset() {
         // When reset is called
         mRegistrationCallbackHelper.reset();
@@ -77,6 +84,11 @@ public class ImsRegistrationCallbackHelperTest extends TelephonyTest {
         // The registration state should be equal to REGISTRATION_STATE_NOT_REGISTERED
         assertEquals(RegistrationManager.REGISTRATION_STATE_NOT_REGISTERED,
                 mRegistrationCallbackHelper.getImsRegistrationState());
+
+        verify(mMockRegistrationUpdate).handleImsUnregistered(
+                org.mockito.ArgumentMatchers.any(ImsReasonInfo.class),
+                eq(RegistrationManager.SUGGESTED_ACTION_NONE),
+                eq(ImsRegistrationImplBase.REGISTRATION_TECH_NONE));
     }
 
     @Test

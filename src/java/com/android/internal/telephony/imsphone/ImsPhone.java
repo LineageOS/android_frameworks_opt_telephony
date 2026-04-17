@@ -130,6 +130,7 @@ import com.android.internal.telephony.emergency.EmergencyNumberTracker;
 import com.android.internal.telephony.emergency.EmergencyStateTracker;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.gsm.SuppServiceNotification;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.metrics.ImsStats;
 import com.android.internal.telephony.metrics.VoiceCallSessionStats;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
@@ -2535,10 +2536,14 @@ public class ImsPhone extends ImsPhoneBase {
         if (DBG) logd("resetImsRegistrationState");
         mImsMmTelRegistrationHelper.reset();
         mImsMmTelEmergencyRegistrationHelper.reset();
-        int subId = getSubId();
-        if (SubscriptionManager.isValidSubscriptionId(subId)) {
-            updateImsRegistrationInfo(REGISTRATION_STATE_NOT_REGISTERED,
-                    REGISTRATION_TECH_NONE, SUGGESTED_ACTION_NONE, TRANSPORT_TYPE_INVALID);
+
+        if (!Flags.resetImsRegistrationOnInvalidSubid()) {
+            int subId = getSubId();
+            if (SubscriptionManager.isValidSubscriptionId(subId)) {
+                updateImsRegistrationInfo(REGISTRATION_STATE_NOT_REGISTERED,
+                        ImsRegistrationImplBase.REGISTRATION_TECH_NONE, SUGGESTED_ACTION_NONE,
+                        AccessNetworkConstants.TRANSPORT_TYPE_INVALID);
+            }
         }
     }
 
