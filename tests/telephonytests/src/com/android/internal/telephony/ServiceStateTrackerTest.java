@@ -32,6 +32,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
@@ -2808,6 +2809,63 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         // Plmn should be shown, and the string is null
         Bundle b = getExtrasFromLastSpnUpdateIntent();
         assertThat(b.getString(TelephonyManager.EXTRA_PLMN)).isEqualTo(null);
+        assertThat(b.getBoolean(TelephonyManager.EXTRA_SHOW_PLMN)).isTrue();
+    }
+
+    @Test
+    public void testUpdateSpnDisplay_flightModeWifiCalling_showWifiCalling() {
+        mBundle.putBoolean(
+                CarrierConfigManager.KEY_ENABLE_CARRIER_DISPLAY_NAME_RESOLVER_BOOL, false);
+        // set empty service provider name
+        mBundle.putString(CarrierConfigManager.KEY_CARRIER_NAME_STRING, "");
+        mBundle.putInt(CarrierConfigManager.KEY_WFC_SPN_FORMAT_IDX_INT, 7);
+        mBundle.putInt(CarrierConfigManager.KEY_WFC_DATA_SPN_FORMAT_IDX_INT, 7);
+        mBundle.putInt(CarrierConfigManager.KEY_WFC_FLIGHT_MODE_SPN_FORMAT_IDX_INT, 7);
+        sendCarrierConfigUpdate(PHONE_ID);
+
+        // Flight mode and connected to IWLAN
+        doReturn(ServiceState.STATE_POWER_OFF).when(mServiceState).getState();
+        doReturn(ServiceState.STATE_POWER_OFF).when(mServiceState).getVoiceRegState();
+        doReturn(ServiceState.STATE_IN_SERVICE).when(mServiceState).getDataRegState();
+        doReturn(TelephonyManager.NETWORK_TYPE_IWLAN).when(mServiceState).getDataNetworkType();
+        doReturn("").when(mServiceState).getOperatorAlphaLong();
+        doReturn("").when(mServiceState).getOperatorAlphaShort();
+        doReturn("").when(mServiceState).getOperatorAlpha();
+        doReturn("").when(mServiceState).getOperatorNumeric();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Ensure sst uses our mock
+        sst.mSS = mServiceState;
+
+        // Neutralize other sources of carrier name
+        doReturn("").when(mSimRecords).getServiceProviderName();
+        doReturn("").when(mSimRecords).getPnnHomeName();
+        doReturn(null).when(mUiccProfile).getOperatorBrandOverride();
+
+        // wifi-calling is enabled
+        doReturn(mImsPhone).when(mPhone).getImsPhone();
+        doReturn(true).when(mImsPhone).isWifiCallingEnabled();
+        doReturn(true).when(mPhone).isImsRegistered();
+
+        String[] wfcSpnFormats = {
+                "%s", "%s Wi-Fi Calling", "WLAN Call", "%s WLAN Call", "%s Wi-Fi",
+                "WiFi Calling | %s", "%s VoWifi", "Wi-Fi Calling", "Wi-Fi",
+                "WiFi Calling", "VoWifi", "%s WiFi Calling", "Wi-Fi Call"
+        };
+        Resources mockResources = mContext.getResources();
+        doReturn(wfcSpnFormats).when(mockResources).getStringArray(
+                com.android.internal.R.array.wfcSpnFormats);
+
+        // update the spn
+        sst.updateCarrierDisplayName();
+
+        // Carrier name should be "Wi-Fi Calling"
+        verify(mSubscriptionManagerService, atLeastOnce())
+                .setCarrierName(anyInt(), eq("Wi-Fi Calling"));
+
+        Bundle b = getExtrasFromLastSpnUpdateIntent();
+        assertThat(b.getString(TelephonyManager.EXTRA_PLMN)).isEqualTo("Wi-Fi Calling");
         assertThat(b.getBoolean(TelephonyManager.EXTRA_SHOW_PLMN)).isTrue();
     }
 

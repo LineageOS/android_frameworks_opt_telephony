@@ -66,7 +66,6 @@ import android.telephony.CellInfo;
 import android.telephony.DataSpecificRegistrationInfo;
 import android.telephony.NetworkRegistrationInfo;
 import android.telephony.PhysicalChannelConfig;
-import android.telephony.RadioAccessFamily;
 import android.telephony.ServiceState;
 import android.telephony.ServiceState.RilRadioTechnology;
 import android.telephony.SubscriptionManager;
@@ -2402,16 +2401,22 @@ public class ServiceStateTracker extends Handler {
             dataSpn = String.format(wfcDataSpnFormat, originalSpn);
             showSpn = true;
             showPlmn = false;
-        } else if (!TextUtils.isEmpty(plmn) && !TextUtils.isEmpty(wfcVoiceSpnFormat)) {
+        } else if (!TextUtils.isEmpty(wfcVoiceSpnFormat)) {
             // Show PLMN + Wi-Fi Calling if there is no valid SPN in the above case
-            String originalPlmn = plmn.trim();
+            String originalPlmn = TextUtils.emptyIfNull(plmn).trim();
 
             if (mIccRecords != null && mCarrierConfig.getBoolean(
                     CarrierConfigManager.KEY_WFC_CARRIER_NAME_OVERRIDE_BY_PNN_BOOL)) {
-                originalPlmn = mIccRecords.getPnnHomeName();
+                String pnnName = mIccRecords.getPnnHomeName();
+                if (!TextUtils.isEmpty(pnnName)) {
+                    originalPlmn = pnnName;
+                }
             }
 
-            plmn = String.format(wfcVoiceSpnFormat, originalPlmn);
+            if (!TextUtils.isEmpty(originalPlmn) || !wfcVoiceSpnFormat.contains("%s")) {
+                plmn = String.format(wfcVoiceSpnFormat, originalPlmn);
+                showPlmn = true;
+            }
         } else if (mSS.getState() == ServiceState.STATE_POWER_OFF
                 || (showPlmn && TextUtils.equals(spn, plmn))) {
             // airplane mode or spn equals plmn, do not show spn
