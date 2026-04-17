@@ -44,11 +44,13 @@ import android.telephony.SignalStrengthUpdateRequest;
 import android.telephony.SignalThresholdInfo;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
 import android.util.LocalLog;
 import android.util.Pair;
 
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.subscription.SubscriptionManagerService;
 import com.android.internal.telephony.util.ArrayUtils;
 import com.android.internal.telephony.util.TelephonyUtils;
@@ -85,6 +87,8 @@ public class SignalStrengthController extends Handler {
 
     /** Required magnitude change between unsolicited SignalStrength reports. */
     private static final int REPORTING_HYSTERESIS_DB = 2;
+    /** Required magnitude change between unsolicited SignalStrength reports for NTN. */
+    private static final int NTN_REPORTING_HYSTERESIS_DB = 2;
     /** Minimum time between unsolicited SignalStrength reports. */
     private static final int REPORTING_HYSTERESIS_MILLIS = 3000;
     /**
@@ -105,12 +109,13 @@ public class SignalStrengthController extends Handler {
     private static final int EVENT_POLL_SIGNAL_STRENGTH                     = 7;
     private static final int EVENT_SIGNAL_STRENGTH_UPDATE                   = 8;
     public static final int EVENT_POLL_SIGNAL_STRENGTH_DONE                = 9;
-    private static final int EVENT_SERVICE_STATE_CHANGED                    = 10;
 
     @NonNull
     private final Phone mPhone;
     @NonNull
     private final CommandsInterface mCi;
+    @NonNull
+    private final TelephonyManager mTelephonyManager;
     @NonNull
     private final RegistrantList mSignalStrengthChangedRegistrants = new RegistrantList();
     @NonNull
@@ -152,7 +157,10 @@ public class SignalStrengthController extends Handler {
     @NonNull
     private final LocalLog mLocalLog = new LocalLog(64);
 
-    private final AtomicBoolean mNTNConnected = new AtomicBoolean(false);
+    private final AtomicBoolean mIsCarrierRoamingNtnModeActive = new AtomicBoolean(false);
+
+    private final CarrierRoamingNtnListener mCarrierRoamingNtnListener =
+            new CarrierRoamingNtnListener();
 
     private final String mLogTag;
 
@@ -166,6 +174,11 @@ public class SignalStrengthController extends Handler {
         mCi.setOnSignalStrengthUpdate(this, EVENT_SIGNAL_STRENGTH_UPDATE, null);
         setSignalStrengthDefaultValues();
 
+        mTelephonyManager = ((TelephonyManager) mPhone.getContext()
+                .getSystemService(Context.TELEPHONY_SERVICE))
+                .createForSubscriptionId(mPhone.getSubId());
+        mTelephonyManager.registerTelephonyCallback(this::post, mCarrierRoamingNtnListener);
+
         CarrierConfigManager ccm = mPhone.getContext().getSystemService(CarrierConfigManager.class);
         mCarrierConfig = getCarrierConfig();
         // Callback which directly handle config change should be executed on handler thread
@@ -174,8 +187,6 @@ public class SignalStrengthController extends Handler {
                     (slotIndex, subId, carrierId, specificCarrierId) ->
                             onCarrierConfigurationChanged(slotIndex));
         }
-
-        mPhone.registerForServiceStateChanged(this, EVENT_SERVICE_STATE_CHANGED, null);
     }
 
     @Override
@@ -288,11 +299,6 @@ public class SignalStrengthController extends Handler {
                 break;
             }
 
-            case EVENT_SERVICE_STATE_CHANGED: {
-                onServiceStateChanged((ServiceState) ((AsyncResult) msg.obj).result);
-                break;
-            }
-
             default:
                 log("Unhandled message with number: " + msg.what);
                 break;
@@ -301,6 +307,7 @@ public class SignalStrengthController extends Handler {
 
     void dispose() {
         mCi.unSetOnSignalStrengthUpdate(this);
+        mTelephonyManager.unregisterTelephonyCallback(mCarrierRoamingNtnListener);
     }
 
     /**
@@ -342,7 +349,8 @@ public class SignalStrengthController extends Handler {
         mSignalStrength = maybeOverrideSignalStrengthForTest(signalStrength);
         ServiceStateTracker serviceStateTracker = mPhone.getServiceStateTracker();
         if (serviceStateTracker != null) {
-            mSignalStrength.updateLevel(mCarrierConfig, serviceStateTracker.mSS);
+            mSignalStrength.updateLevel(mCarrierConfig, serviceStateTracker.mSS,
+                    isInNtnCarrierRoamingMode());
         } else {
             loge("updateSignalStrength: serviceStateTracker is null");
         }
@@ -412,6 +420,8 @@ public class SignalStrengthController extends Handler {
      */
     @VisibleForTesting
     public void updateReportingCriteria() {
+        localLog("updateReportingCriteria: isInNtnCarrierRoamingMode="
+                + isInNtnCarrierRoamingMode());
         List<SignalThresholdInfo> signalThresholdInfos = new ArrayList<>();
 
         int[] gsmRssiThresholds = mCarrierConfig.getIntArray(
@@ -438,11 +448,11 @@ public class SignalStrengthController extends Handler {
                             true));
         }
 
-        int lteMeasurementEnabled = mCarrierConfig.getInt(isUsingNonTerrestrialNetwork()
+        int lteMeasurementEnabled = mCarrierConfig.getInt(isInNtnCarrierRoamingMode()
                         ? CarrierConfigManager.KEY_PARAMETERS_USED_FOR_NTN_LTE_SIGNAL_BAR_INT
                         : CarrierConfigManager.KEY_PARAMETERS_USED_FOR_LTE_SIGNAL_BAR_INT,
                 CellSignalStrengthLte.USE_RSRP);
-        int[] lteRsrpThresholds = mCarrierConfig.getIntArray(isUsingNonTerrestrialNetwork()
+        int[] lteRsrpThresholds = mCarrierConfig.getIntArray(isInNtnCarrierRoamingMode()
                 ? CarrierConfigManager.KEY_NTN_LTE_RSRP_THRESHOLDS_INT_ARRAY
                 : CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY);
         if (lteRsrpThresholds != null) {
@@ -456,7 +466,7 @@ public class SignalStrengthController extends Handler {
         }
 
         if (mPhone.getHalVersion(HAL_SERVICE_NETWORK).greaterOrEqual(RIL.RADIO_HAL_VERSION_1_5)) {
-            int[] lteRsrqThresholds = mCarrierConfig.getIntArray(isUsingNonTerrestrialNetwork()
+            int[] lteRsrqThresholds = mCarrierConfig.getIntArray(isInNtnCarrierRoamingMode()
                     ? CarrierConfigManager.KEY_NTN_LTE_RSRQ_THRESHOLDS_INT_ARRAY :
                     CarrierConfigManager.KEY_LTE_RSRQ_THRESHOLDS_INT_ARRAY);
             if (lteRsrqThresholds != null) {
@@ -469,7 +479,7 @@ public class SignalStrengthController extends Handler {
                                 (lteMeasurementEnabled & CellSignalStrengthLte.USE_RSRQ) != 0));
             }
 
-            int[] lteRssnrThresholds = mCarrierConfig.getIntArray(isUsingNonTerrestrialNetwork()
+            int[] lteRssnrThresholds = mCarrierConfig.getIntArray(isInNtnCarrierRoamingMode()
                     ? CarrierConfigManager.KEY_NTN_LTE_RSSNR_THRESHOLDS_INT_ARRAY :
                     CarrierConfigManager.KEY_LTE_RSSNR_THRESHOLDS_INT_ARRAY);
             if (lteRssnrThresholds != null) {
@@ -482,12 +492,12 @@ public class SignalStrengthController extends Handler {
                                 (lteMeasurementEnabled & CellSignalStrengthLte.USE_RSSNR) != 0));
             }
 
-            int nrMeasurementEnabled = mCarrierConfig.getInt(isUsingNonTerrestrialNetwork()
+            int nrMeasurementEnabled = mCarrierConfig.getInt(isInNtnCarrierRoamingMode()
                     ? CarrierConfigManager.KEY_PARAMETERS_USE_FOR_NTN_5G_NR_SIGNAL_BAR_INT
                     : CarrierConfigManager.KEY_PARAMETERS_USE_FOR_5G_NR_SIGNAL_BAR_INT,
                     CellSignalStrengthNr.USE_SSRSRP);
 
-            int[] nrSsrsrpThresholds = mCarrierConfig.getIntArray(isUsingNonTerrestrialNetwork()
+            int[] nrSsrsrpThresholds = mCarrierConfig.getIntArray(isInNtnCarrierRoamingMode()
                     ? CarrierConfigManager.KEY_NTN_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY :
                     CarrierConfigManager.KEY_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY);
             if (nrSsrsrpThresholds != null) {
@@ -500,7 +510,7 @@ public class SignalStrengthController extends Handler {
                                 (nrMeasurementEnabled & CellSignalStrengthNr.USE_SSRSRP) != 0));
             }
 
-            int[] nrSsrsrqThresholds = mCarrierConfig.getIntArray(isUsingNonTerrestrialNetwork()
+            int[] nrSsrsrqThresholds = mCarrierConfig.getIntArray(isInNtnCarrierRoamingMode()
                     ? CarrierConfigManager.KEY_NTN_5G_NR_SSRSRQ_THRESHOLDS_INT_ARRAY :
                     CarrierConfigManager.KEY_5G_NR_SSRSRQ_THRESHOLDS_INT_ARRAY);
             if (nrSsrsrqThresholds != null) {
@@ -513,7 +523,7 @@ public class SignalStrengthController extends Handler {
                                 (nrMeasurementEnabled & CellSignalStrengthNr.USE_SSRSRQ) != 0));
             }
 
-            int[] nrSssinrThresholds = mCarrierConfig.getIntArray(isUsingNonTerrestrialNetwork()
+            int[] nrSssinrThresholds = mCarrierConfig.getIntArray(isInNtnCarrierRoamingMode()
                     ? CarrierConfigManager.KEY_NTN_5G_NR_SSSINR_THRESHOLDS_INT_ARRAY :
                     CarrierConfigManager.KEY_5G_NR_SSSINR_THRESHOLDS_INT_ARRAY);
             if (nrSssinrThresholds != null) {
@@ -640,11 +650,12 @@ public class SignalStrengthController extends Handler {
                             mPhone.isDeviceIdle());
             int hysteresisDb = getMinimumHysteresisDb(isEnabledForAppRequest, ran, measurementType,
                     consolidatedThresholds);
+            int hysteresisMs = getHysteresisMsFromCarrierConfig(ran, measurementType);
             consolidatedSignalThresholdInfos.add(
                     new SignalThresholdInfo.Builder()
                             .setRadioAccessNetworkType(ran)
                             .setSignalMeasurementType(measurementType)
-                            .setHysteresisMs(REPORTING_HYSTERESIS_MILLIS)
+                            .setHysteresisMs(hysteresisMs)
                             .setHysteresisDb(hysteresisDb)
                             .setThresholds(consolidatedThresholds, true /*isSystem*/)
                             .setIsEnabled(isEnabledForSystem || isEnabledForAppRequest)
@@ -707,48 +718,94 @@ public class SignalStrengthController extends Handler {
     }
 
     private int getHysteresisDbFromCarrierConfig(int ran, int measurement) {
-        int configHysteresisDb = REPORTING_HYSTERESIS_DB;
+        int defaultHysteresisDb = (Flags.newSatelliteIcon()
+                && isInNtnCarrierRoamingMode())
+                ? NTN_REPORTING_HYSTERESIS_DB : REPORTING_HYSTERESIS_DB;
         String configKey = null;
 
-        switch (ran) {
-            case AccessNetworkConstants.AccessNetworkType.GERAN:
-                if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSI) {
-                    configKey = CarrierConfigManager.KEY_GERAN_RSSI_HYSTERESIS_DB_INT;
-                }
-                break;
-            case AccessNetworkConstants.AccessNetworkType.UTRAN:
-                if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSCP) {
-                    configKey = CarrierConfigManager.KEY_UTRAN_RSCP_HYSTERESIS_DB_INT;
-                } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_ECNO) {
-                    configKey = CarrierConfigManager.KEY_UTRAN_ECNO_HYSTERESIS_DB_INT;
-                }
-                break;
-            case AccessNetworkConstants.AccessNetworkType.EUTRAN:
+        if (Flags.newSatelliteIcon()
+                && isInNtnCarrierRoamingMode()) {
+            if (ran == AccessNetworkConstants.AccessNetworkType.EUTRAN) {
                 if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRP) {
-                    configKey = CarrierConfigManager.KEY_EUTRAN_RSRP_HYSTERESIS_DB_INT;
+                    configKey = CarrierConfigManager.KEY_NTN_EUTRAN_RSRP_HYSTERESIS_DB_INT;
                 } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRQ) {
-                    configKey = CarrierConfigManager.KEY_EUTRAN_RSRQ_HYSTERESIS_DB_INT;
+                    configKey = CarrierConfigManager.KEY_NTN_EUTRAN_RSRQ_HYSTERESIS_DB_INT;
                 } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSNR) {
-                    configKey = CarrierConfigManager.KEY_EUTRAN_RSSNR_HYSTERESIS_DB_INT;
+                    configKey = CarrierConfigManager.KEY_NTN_EUTRAN_RSSNR_HYSTERESIS_DB_INT;
                 }
-                break;
-            case AccessNetworkConstants.AccessNetworkType.NGRAN:
+            } else if (ran == AccessNetworkConstants.AccessNetworkType.NGRAN) {
                 if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSRSRP) {
-                    configKey = CarrierConfigManager.KEY_NGRAN_SSRSRP_HYSTERESIS_DB_INT;
+                    configKey = CarrierConfigManager.KEY_NTN_NGRAN_SSRSRP_HYSTERESIS_DB_INT;
                 } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSRSRQ) {
-                    configKey = CarrierConfigManager.KEY_NGRAN_SSRSRQ_HYSTERESIS_DB_INT;
+                    configKey = CarrierConfigManager.KEY_NTN_NGRAN_SSRSRQ_HYSTERESIS_DB_INT;
                 } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSSINR) {
-                    configKey = CarrierConfigManager.KEY_NGRAN_SSSINR_HYSTERESIS_DB_INT;
+                    configKey = CarrierConfigManager.KEY_NTN_NGRAN_SSSINR_HYSTERESIS_DB_INT;
                 }
-                break;
-            default:
-                localLog("No matching configuration");
+            }
         }
+
+        if (configKey == null) {
+            switch (ran) {
+                case AccessNetworkConstants.AccessNetworkType.GERAN:
+                    if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSI) {
+                        configKey = CarrierConfigManager.KEY_GERAN_RSSI_HYSTERESIS_DB_INT;
+                    }
+                    break;
+                case AccessNetworkConstants.AccessNetworkType.UTRAN:
+                    if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSCP) {
+                        configKey = CarrierConfigManager.KEY_UTRAN_RSCP_HYSTERESIS_DB_INT;
+                    } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_ECNO) {
+                        configKey = CarrierConfigManager.KEY_UTRAN_ECNO_HYSTERESIS_DB_INT;
+                    }
+                    break;
+                case AccessNetworkConstants.AccessNetworkType.EUTRAN:
+                    if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRP) {
+                        configKey = CarrierConfigManager.KEY_EUTRAN_RSRP_HYSTERESIS_DB_INT;
+                    } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRQ) {
+                        configKey = CarrierConfigManager.KEY_EUTRAN_RSRQ_HYSTERESIS_DB_INT;
+                    } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSNR) {
+                        configKey = CarrierConfigManager.KEY_EUTRAN_RSSNR_HYSTERESIS_DB_INT;
+                    }
+                    break;
+                case AccessNetworkConstants.AccessNetworkType.NGRAN:
+                    if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSRSRP) {
+                        configKey = CarrierConfigManager.KEY_NGRAN_SSRSRP_HYSTERESIS_DB_INT;
+                    } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSRSRQ) {
+                        configKey = CarrierConfigManager.KEY_NGRAN_SSRSRQ_HYSTERESIS_DB_INT;
+                    } else if (measurement == SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSSINR) {
+                        configKey = CarrierConfigManager.KEY_NGRAN_SSSINR_HYSTERESIS_DB_INT;
+                    }
+                    break;
+                default:
+                    localLog("No matching configuration");
+            }
+        }
+        int configHysteresisDb = defaultHysteresisDb;
         if (configKey != null) {
-            configHysteresisDb = mCarrierConfig.getInt(configKey, REPORTING_HYSTERESIS_DB);
+            configHysteresisDb = mCarrierConfig.getInt(configKey, defaultHysteresisDb);
         }
         return configHysteresisDb >= SignalThresholdInfo.HYSTERESIS_DB_MINIMUM
-                ? configHysteresisDb : REPORTING_HYSTERESIS_DB;
+                ? configHysteresisDb : defaultHysteresisDb;
+    }
+
+    private int getHysteresisMsFromCarrierConfig(int ran, int measurement) {
+        int configHysteresisMs = REPORTING_HYSTERESIS_MILLIS;
+        String configKey = null;
+
+        if (Flags.newSatelliteIcon()
+                && isInNtnCarrierRoamingMode()) {
+            if (ran == AccessNetworkConstants.AccessNetworkType.EUTRAN) {
+                configKey = CarrierConfigManager.KEY_NTN_EUTRAN_SIGNAL_REPORTING_HYSTERESIS_MS_INT;
+            } else if (ran == AccessNetworkConstants.AccessNetworkType.NGRAN) {
+                configKey = CarrierConfigManager.KEY_NTN_NGRAN_SIGNAL_REPORTING_HYSTERESIS_MS_INT;
+            }
+        }
+
+        if (configKey != null) {
+            configHysteresisMs = mCarrierConfig.getInt(configKey, REPORTING_HYSTERESIS_MILLIS);
+        }
+
+        return Math.max(0, configHysteresisMs);
     }
 
     /**
@@ -1368,24 +1425,8 @@ public class SignalStrengthController extends Handler {
         };
     }
 
-    private void onServiceStateChanged(ServiceState state) {
-        if (state.getState() != ServiceState.STATE_IN_SERVICE) {
-            mNTNConnected.set(false);
-            return;
-        }
-
-        if (mNTNConnected.get() != state.isUsingNonTerrestrialNetwork()) {
-            log("onServiceStateChanged: update it to " + state.isUsingNonTerrestrialNetwork());
-            updateReportingCriteria();
-            mNTNConnected.set(state.isUsingNonTerrestrialNetwork());
-        }
-    }
-
-    private boolean isUsingNonTerrestrialNetwork() {
-        if (mPhone.getServiceState() == null) {
-            return false;
-        }
-        return mPhone.getServiceState().isUsingNonTerrestrialNetwork();
+    private boolean isInNtnCarrierRoamingMode() {
+        return mIsCarrierRoamingNtnModeActive.get();
     }
 
     private void log(String msg) {
@@ -1400,5 +1441,18 @@ public class SignalStrengthController extends Handler {
     private void localLog(String msg) {
         Rlog.d(mLogTag, msg);
         mLocalLog.log(mLogTag + ": " + msg);
+    }
+
+    private class CarrierRoamingNtnListener extends TelephonyCallback
+            implements TelephonyCallback.CarrierRoamingNtnListener {
+        @Override
+        public void onCarrierRoamingNtnModeChanged(boolean active) {
+            localLog("onCarrierRoamingNtnModeChanged: active=" + active);
+            mIsCarrierRoamingNtnModeActive.set(active);
+            updateReportingCriteria();
+            if (mSignalStrength != null) {
+                updateSignalStrength(mSignalStrength);
+            }
+        }
     }
 }
