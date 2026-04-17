@@ -2721,8 +2721,7 @@ public class SubscriptionManagerService extends ISub.Stub {
 
                 int subId = insertSubscriptionInfo(iccId, slotIndex, displayName, subscriptionType);
                 updateGroupDisabled();
-                if (mFeatureFlags.remoteSimSubIdSet()
-                        && subscriptionType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM) {
+                if (subscriptionType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM) {
                     mRemoteSubIds.add(subId);
                 } else {
                     mSlotIndexToSubId.put(slotIndex, subId);
@@ -2777,8 +2776,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 loge("The subscription type does not match.");
                 return false;
             }
-            if (mFeatureFlags.remoteSimSubIdSet()
-                    && subscriptionType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM) {
+            if (subscriptionType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM) {
                 mRemoteSubIds.remove(subInfo.getSubscriptionId());
             } else {
                 mSlotIndexToSubId.remove(subInfo.getSimSlotIndex());
@@ -3416,7 +3414,7 @@ public class SubscriptionManagerService extends ISub.Stub {
             subId = getDefaultSubId();
         }
 
-        if (mFeatureFlags.remoteSimSubIdSet() && mRemoteSubIds.contains(subId)) {
+        if (mRemoteSubIds.contains(subId)) {
             return SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB;
         }
 
@@ -3441,27 +3439,18 @@ public class SubscriptionManagerService extends ISub.Stub {
             slotIndex = getSlotIndex(getDefaultSubId());
         }
 
-        if (mFeatureFlags.remoteSimSubIdSet()) {
-            if (slotIndex == SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB) {
-                // The last inserted remote SIM subscription has the largest sub ID, due to the
-                // database auto-increment
-                return !mRemoteSubIds.isEmpty() ? mRemoteSubIds.getLargest()
-                        : SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-            }
-            if (!SubscriptionManager.isValidSlotIndex(slotIndex)) {
-                return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-            }
+        if (slotIndex == SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB) {
+            // The last inserted remote SIM subscription has the largest sub ID, due to the
+            // database auto-increment
+            return !mRemoteSubIds.isEmpty() ? mRemoteSubIds.getLargest()
+                    : SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+        } else if (!SubscriptionManager.isValidSlotIndex(slotIndex)) {
+            return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
         } else {
-            // Check that we have a valid slotIndex or the slotIndex is for a remote SIM (remote SIM
-            // uses special slot index that may be invalid otherwise)
-            if (slotIndex != SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB
-                    && !SubscriptionManager.isValidSlotIndex(slotIndex)) {
-                return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-            }
+            return mSlotIndexToSubId.getOrDefault(slotIndex,
+                    SubscriptionManager.INVALID_SUBSCRIPTION_ID);
         }
 
-        return mSlotIndexToSubId.getOrDefault(slotIndex,
-                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
     }
 
     /**
@@ -3477,35 +3466,21 @@ public class SubscriptionManagerService extends ISub.Stub {
             subId = getDefaultDataSubId();
         }
 
-        if (mFeatureFlags.remoteSimSubIdSet()) {
-            // Check whether the subId is active
-            if (!mSlotIndexToSubId.containsValue(subId) && !mRemoteSubIds.contains(subId)) {
-                int[] activeLocalSubIds = getActiveLocalSubIdList();
-                int[] activeRemoteSubIds = getActiveRemoteSubIdList();
-                if (activeLocalSubIds.length > 0) {
-                    // If the subId is not active, use the first active local subscription's subId.
-                    subId = activeLocalSubIds[0];
-                    log("updateDefaultSubId: First available active sub = " + subId
-                            + ", type = local");
-                } else if (activeRemoteSubIds.length > 0) {
-                    // Otherwise, use the first active remote subscription's subId.
-                    subId = activeRemoteSubIds[0];
-                    log("updateDefaultSubId: First available active sub = " + subId
-                            + ", type = remote");
-                } else {
-                    subId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-                }
-            }
-        } else {
-            // If the subId is not active, use the first active subscription's subId.
-            if (!mSlotIndexToSubId.containsValue(subId)) {
-                int[] activeSubIds = getActiveSubIdList(true);
-                if (activeSubIds.length > 0) {
-                    subId = activeSubIds[0];
-                    log("updateDefaultSubId: First available active sub = " + subId);
-                } else {
-                    subId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-                }
+        // Check whether the subId is active
+        if (!mSlotIndexToSubId.containsValue(subId) && !mRemoteSubIds.contains(subId)) {
+            int[] activeLocalSubIds = getActiveLocalSubIdList();
+            int[] activeRemoteSubIds = getActiveRemoteSubIdList();
+            if (activeLocalSubIds.length > 0) {
+                // If the subId is not active, use the first active local subscription's subId.
+                subId = activeLocalSubIds[0];
+                log("updateDefaultSubId: First available active sub = " + subId + ", type = local");
+            } else if (activeRemoteSubIds.length > 0) {
+                // Otherwise, use the first active remote subscription's subId.
+                subId = activeRemoteSubIds[0];
+                log("updateDefaultSubId: First available active sub = " + subId
+                        + ", type = remote");
+            } else {
+                subId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
             }
         }
 
@@ -3809,10 +3784,6 @@ public class SubscriptionManagerService extends ISub.Stub {
      * @return Array of the active local subscription ids.
      */
     @NonNull private int[] getActiveLocalSubIdList() {
-        if (!mFeatureFlags.remoteSimSubIdSet()) {
-            // This method was added with and is only used with mFeatureFlags.remoteSimSubIdSet()
-            return new int[]{};
-        }
         return filterSubIdStreamVisibilityAsUser(
                 mSlotIndexToSubId.values().stream(),
                 true,
@@ -3825,10 +3796,6 @@ public class SubscriptionManagerService extends ISub.Stub {
      * @return Array of the active remote subscription ids.
      */
     @NonNull private int[] getActiveRemoteSubIdList() {
-        if (!mFeatureFlags.remoteSimSubIdSet()) {
-            // This method was added with and is only used with mFeatureFlags.remoteSimSubIdSet()
-            return new int[]{};
-        }
         return filterSubIdStreamVisibilityAsUser(
                 mRemoteSubIds.stream(),
                 true,
@@ -3864,16 +3831,8 @@ public class SubscriptionManagerService extends ISub.Stub {
      */
     @NonNull private int[] getActiveSubIdListAsUser(
             boolean visibleOnly, @NonNull final UserHandle user) {
-        Stream<Integer> activeSubIdStream;
-        if (mFeatureFlags.remoteSimSubIdSet()) {
-            activeSubIdStream = Stream.concat(
-                    mSlotIndexToSubId.values().stream(),
-                    mRemoteSubIds.stream());
-        } else {
-            // Only includes the most recently inserted remote SIM, which might actually be missing
-            // due to a bug that was fixed with mFeatureFlags.remoteSimSubIdSet()
-            activeSubIdStream = mSlotIndexToSubId.values().stream();
-        }
+        Stream<Integer> activeSubIdStream = Stream.concat(
+                mSlotIndexToSubId.values().stream(), mRemoteSubIds.stream());
         return filterSubIdStreamVisibilityAsUser(activeSubIdStream, visibleOnly, user);
     }
 
@@ -6483,9 +6442,7 @@ public class SubscriptionManagerService extends ISub.Stub {
             mSlotIndexToSubId.forEach((slotIndex, subId)
                     -> pw.println("Logical SIM slot " + slotIndex + ": subId=" + subId));
             pw.decreaseIndent();
-            if (mFeatureFlags.remoteSimSubIdSet()) {
-                pw.println("Remote SIM sub IDs: " + mRemoteSubIds);
-            }
+            pw.println("Remote SIM sub IDs: " + mRemoteSubIds);
             pw.println("ICCID:");
             pw.increaseIndent();
             for (int i = 0; i < mTelephonyManager.getActiveModemCount(); i++) {

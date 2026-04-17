@@ -362,7 +362,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
             if (subInfo.getSimSlotIndex() >= 0) {
                 // Change the slot -> subId mapping
                 map.put(subInfo.getSimSlotIndex(), subId);
-            } else if (mFeatureFlags.remoteSimSubIdSet() && subInfo.getSimSlotIndex()
+            } else if (subInfo.getSimSlotIndex()
                     == SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB) {
                 // Change the remote SIM subId set
                 set.add(subId);
@@ -379,7 +379,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 field.setAccessible(true);
                 Object array = field.get(mSubscriptionManagerServiceUT);
                 Array.set(array, subInfo.getSimSlotIndex(), TelephonyManager.SIM_STATE_LOADED);
-            } else if (mFeatureFlags.remoteSimSubIdSet() && subInfo.getSimSlotIndex()
+            } else if (subInfo.getSimSlotIndex()
                     == SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB) {
                 mActiveSubs.add(subId);
             } else {
@@ -3273,8 +3273,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testSubscriptionSet() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         SubscriptionSet<Integer> set = new SubscriptionSet<>();
         assertThat(set.getLargest()).isNull();
 
@@ -4030,8 +4028,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * using {@link #setTelephonySubscriptionSimulation}.
      */
     private void verifyRemoteSimAddTwo() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -4278,8 +4274,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
             throws Exception {
         setTelephonySubscriptionSimulation(/* enableFeature= */ false, /* enableOverlay= */ true);
 
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -4342,8 +4336,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     public void testGetSubIdNoSubscriptionWithOverlay_afterRemovingFirstRemoteSim()
             throws Exception {
         setTelephonySubscriptionSimulation(/* enableFeature= */ false, /* enableOverlay= */ true);
-
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
 
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
@@ -4558,8 +4550,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * using {@link #setTelephonySubscriptionSimulation}.
      */
     private void verifyRemoteSimListedGetActiveSubscriptionInfoList_twoRemoteSims() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         // Grant MODIFY_PHONE_STATE permission for insertion.
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         insertSubscription(FAKE_REMOTE_SIM1);
@@ -4733,8 +4723,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * using {@link #setTelephonySubscriptionSimulation}.
      */
     private void verifyRemoteSimReturnedGetActiveSubscriptionInfoForIccId_twoRemoteSims() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         insertSubscription(FAKE_REMOTE_SIM1);
 
         // Should fail without READ_PRIVILEGED_PHONE_STATE
@@ -4887,8 +4875,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * using {@link #setTelephonySubscriptionSimulation}.
      */
     private void verifyRemoteSimRemovedRemoveSubInfo_twoRemoteSims() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         insertSubscription(FAKE_REMOTE_SIM1);
         insertSubscription(FAKE_REMOTE_SIM2);
 
