@@ -18,6 +18,7 @@ package com.android.internal.telephony.satellite;
 
 import static android.telephony.satellite.SatelliteManager.NT_RADIO_TECHNOLOGY_LTE_DTC;
 import static android.telephony.satellite.SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN;
+import static android.telephony.satellite.SatelliteManager.NT_RADIO_TECHNOLOGY_NR_DTC;
 import static android.telephony.satellite.SatelliteManager.NT_RADIO_TECHNOLOGY_NR_NTN;
 import static android.telephony.satellite.SatelliteManager.NT_RADIO_TECHNOLOGY_UNKNOWN;
 
@@ -25,12 +26,8 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.when;
 
 import android.telephony.AccessNetworkConstants;
-import android.telephony.SubscriptionManager;
 import android.testing.AndroidTestingRunner;
 
 import com.android.internal.telephony.TelephonyTest;
@@ -42,7 +39,9 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 @RunWith(AndroidTestingRunner.class)
 public class SatellitePlmnNetworkInfoTest extends TelephonyTest {
@@ -77,11 +76,11 @@ public class SatellitePlmnNetworkInfoTest extends TelephonyTest {
     public void testNetworkInfoBuilder() {
         SatellitePlmnNetworkInfo.NetworkInfo info =
                 new SatellitePlmnNetworkInfo.NetworkInfo.Builder(PLMN_ALLOWED_1)
-                .setArfcns(ARFCNS)
-                .setAccessNetwork(AccessNetworkConstants.AccessNetworkType.EUTRAN)
-                .setSatelliteTechnology(NT_RADIO_TECHNOLOGY_NB_IOT_NTN)
-                .setHasSamePriorityAsTn(true)
-                .build();
+                        .setArfcns(ARFCNS)
+                        .setAccessNetwork(AccessNetworkConstants.AccessNetworkType.EUTRAN)
+                        .setSatelliteTechnology(NT_RADIO_TECHNOLOGY_NB_IOT_NTN)
+                        .setHasSamePriorityAsTn(true)
+                        .build();
 
         assertEquals(PLMN_ALLOWED_1, info.getPlmn());
         assertArrayEquals(ARFCNS, info.getArfcns());
@@ -174,24 +173,169 @@ public class SatellitePlmnNetworkInfoTest extends TelephonyTest {
      */
     @Test
     public void testFromPlmn() {
-        when(mMockSatelliteController
-                .getSupportedSatelliteTechnologies(anyInt(), eq(PLMN_ALLOWED_1)))
-                .thenReturn(List.of(NT_RADIO_TECHNOLOGY_LTE_DTC, NT_RADIO_TECHNOLOGY_NR_NTN));
+        Map<String, List<Integer>> supportedTechMap = new HashMap<>();
+        supportedTechMap.put(PLMN_ALLOWED_1,
+                List.of(NT_RADIO_TECHNOLOGY_LTE_DTC, NT_RADIO_TECHNOLOGY_NR_NTN));
 
         List<String> allowedPlmns = List.of(PLMN_ALLOWED_1);
         List<String> disallowedPlmns = List.of(PLMN_DISALLOWED);
 
-        SatellitePlmnNetworkInfo info =
-                SatellitePlmnNetworkInfo.fromPlmn(SubscriptionManager.INVALID_SUBSCRIPTION_ID,
-                        allowedPlmns, disallowedPlmns);
-        assertEquals(0, info.getDisallowedPlmns().size());
-        assertEquals(0, info.getAllowedPlmns().size());
-
-        info = SatellitePlmnNetworkInfo.fromPlmn(SUB_ID, allowedPlmns, disallowedPlmns);
+        SatellitePlmnNetworkInfo info = SatellitePlmnNetworkInfo.fromPlmn(SUB_ID, allowedPlmns,
+                disallowedPlmns, supportedTechMap);
 
         assertEquals(1, info.getDisallowedPlmns().size());
         assertEquals(PLMN_DISALLOWED, info.getDisallowedPlmns().get(0).getPlmn());
         assertEquals(2, info.getAllowedPlmns().size());
         assertEquals(PLMN_ALLOWED_1, info.getAllowedPlmns().get(0).getPlmn());
+    }
+
+    /**
+     * Verifies that {@link SatellitePlmnNetworkInfo#fromPlmn} robustly handles edge cases
+     * such as null inputs, empty strings, and PLMNs missing from the technology map.
+     */
+    @Test
+    public void testFromPlmn_EdgeCases() {
+        Map<String, List<Integer>> supportedTechMap = new HashMap<>();
+        supportedTechMap.put(PLMN_ALLOWED_1, List.of(NT_RADIO_TECHNOLOGY_LTE_DTC));
+
+        SatellitePlmnNetworkInfo info = SatellitePlmnNetworkInfo.fromPlmn(SUB_ID, null, null,
+                supportedTechMap);
+        assertEquals(0, info.getAllowedPlmns().size());
+        assertEquals(0, info.getDisallowedPlmns().size());
+
+        info = SatellitePlmnNetworkInfo.fromPlmn(SUB_ID, List.of(""), List.of(""),
+                supportedTechMap);
+        assertEquals(0, info.getAllowedPlmns().size());
+        assertEquals(0, info.getDisallowedPlmns().size());
+
+        info = SatellitePlmnNetworkInfo.fromPlmn(SUB_ID, List.of("UnknownPlmn"), List.of(),
+                supportedTechMap);
+        assertEquals(0, info.getAllowedPlmns().size());
+    }
+
+    /**
+     * Verifies that framework-defined SatelliteTechnology constants correctly map to
+     * HAL-defined SatelliteTechnology constants during HAL network info conversion.
+     */
+    @Test
+    public void testToHalSatelliteTechnology_Mappings() {
+        SatellitePlmnNetworkInfo.NetworkInfo nbIotNtn =
+                new SatellitePlmnNetworkInfo.NetworkInfo.Builder("123")
+                        .setSatelliteTechnology(NT_RADIO_TECHNOLOGY_NB_IOT_NTN).build();
+        assertEquals(android.hardware.radio.network.SatelliteTechnology.SAT_TECH_NB_IOT_NTN,
+                nbIotNtn.toHalNetworkInfo().satelliteTechnology);
+
+        SatellitePlmnNetworkInfo.NetworkInfo lteDtc =
+                new SatellitePlmnNetworkInfo.NetworkInfo.Builder("123")
+                        .setSatelliteTechnology(NT_RADIO_TECHNOLOGY_LTE_DTC)
+                        .build();
+        assertEquals(android.hardware.radio.network.SatelliteTechnology.SAT_TECH_DTC,
+                lteDtc.toHalNetworkInfo().satelliteTechnology);
+
+        SatellitePlmnNetworkInfo.NetworkInfo nrDtc =
+                new SatellitePlmnNetworkInfo.NetworkInfo.Builder("123")
+                        .setSatelliteTechnology(NT_RADIO_TECHNOLOGY_NR_DTC).build();
+        assertEquals(android.hardware.radio.network.SatelliteTechnology.SAT_TECH_DTC,
+                nrDtc.toHalNetworkInfo().satelliteTechnology);
+
+        SatellitePlmnNetworkInfo.NetworkInfo nrNtn =
+                new SatellitePlmnNetworkInfo.NetworkInfo.Builder("123")
+                        .setSatelliteTechnology(NT_RADIO_TECHNOLOGY_NR_NTN).build();
+        assertEquals(android.hardware.radio.network.SatelliteTechnology.SAT_TECH_3GPP_NTN,
+                nrNtn.toHalNetworkInfo().satelliteTechnology);
+
+        SatellitePlmnNetworkInfo.NetworkInfo unknown =
+                new SatellitePlmnNetworkInfo.NetworkInfo.Builder("123")
+                        .setSatelliteTechnology(NT_RADIO_TECHNOLOGY_UNKNOWN).build();
+        assertEquals(android.hardware.radio.network.SatelliteTechnology.SAT_TECH_NONE,
+                unknown.toHalNetworkInfo().satelliteTechnology);
+    }
+
+    /**
+     * Verifies that {@link SatellitePlmnNetworkInfo#fromPlmn} correctly maps satellite
+     * technologies to their corresponding AccessNetworkType values (e.g., EUTRAN, NGRAN).
+     */
+    @Test
+    public void testFromPlmn_AccessNetworkMappings() {
+        Map<String, List<Integer>> supportedTechMap = new HashMap<>();
+        supportedTechMap.put(PLMN_ALLOWED_1,
+                List.of(NT_RADIO_TECHNOLOGY_NB_IOT_NTN, NT_RADIO_TECHNOLOGY_NR_NTN));
+
+        SatellitePlmnNetworkInfo info = SatellitePlmnNetworkInfo.fromPlmn(SUB_ID,
+                List.of(PLMN_ALLOWED_1), null, supportedTechMap);
+        assertEquals(2, info.getAllowedPlmns().size());
+
+        SatellitePlmnNetworkInfo.NetworkInfo nbIot = info.getAllowedPlmns().get(0);
+        assertEquals(NT_RADIO_TECHNOLOGY_NB_IOT_NTN, nbIot.getSatelliteTechnology());
+        assertEquals(AccessNetworkConstants.AccessNetworkType.EUTRAN, nbIot.getAccessNetwork());
+
+        SatellitePlmnNetworkInfo.NetworkInfo nrNtn = info.getAllowedPlmns().get(1);
+        assertEquals(NT_RADIO_TECHNOLOGY_NR_NTN, nrNtn.getSatelliteTechnology());
+        assertEquals(AccessNetworkConstants.AccessNetworkType.NGRAN, nrNtn.getAccessNetwork());
+    }
+
+    /**
+     * Verifies defensive programming concepts within {@link SatellitePlmnNetworkInfo},
+     * such as immutability of returned lists and enforcement of non-null parameters.
+     */
+    @Test
+    public void testImmutabilityAndValidation() {
+        SatellitePlmnNetworkInfo info = SatellitePlmnNetworkInfo.fromPlmn(SUB_ID, List.of(),
+                List.of(), new HashMap<>());
+
+        boolean threw = false;
+        try {
+            info.getAllowedPlmns().add(
+                    SatellitePlmnNetworkInfo.NetworkInfo.createWithDefaults("123"));
+        } catch (UnsupportedOperationException e) {
+            threw = true;
+        }
+        assertTrue(threw);
+
+        threw = false;
+        try {
+            new SatellitePlmnNetworkInfo(null, List.of());
+        } catch (NullPointerException e) {
+            threw = true;
+        }
+        assertTrue(threw);
+    }
+
+    /**
+     * Tests the copy constructor of the {@link SatellitePlmnNetworkInfo.NetworkInfo.Builder}
+     * to ensure all properties are properly duplicated.
+     */
+    @Test
+    public void testNetworkInfoBuilderCopyConstructor() {
+        SatellitePlmnNetworkInfo.NetworkInfo original =
+                new SatellitePlmnNetworkInfo.NetworkInfo.Builder(PLMN_ALLOWED_1)
+                        .setArfcns(ARFCNS)
+                        .setAccessNetwork(AccessNetworkConstants.AccessNetworkType.EUTRAN)
+                        .setSatelliteTechnology(NT_RADIO_TECHNOLOGY_NB_IOT_NTN)
+                        .setHasSamePriorityAsTn(true)
+                        .build();
+
+        SatellitePlmnNetworkInfo.NetworkInfo copy =
+                new SatellitePlmnNetworkInfo.NetworkInfo.Builder(original).build();
+
+        assertEquals(original.getPlmn(), copy.getPlmn());
+        assertArrayEquals(original.getArfcns(), copy.getArfcns());
+        assertEquals(original.getAccessNetwork(), copy.getAccessNetwork());
+        assertEquals(original.getSatelliteTechnology(), copy.getSatelliteTechnology());
+        assertEquals(original.hasSamePriorityAsTn(), copy.hasSamePriorityAsTn());
+    }
+
+    /**
+     * Verifies that the toString methods generate meaningful representations
+     * containing expected key properties.
+     */
+    @Test
+    public void testToString() {
+        SatellitePlmnNetworkInfo.NetworkInfo info =
+                SatellitePlmnNetworkInfo.NetworkInfo.createWithDefaults(PLMN_ALLOWED_1);
+        assertTrue(info.toString().contains(PLMN_ALLOWED_1));
+
+        SatellitePlmnNetworkInfo container = new SatellitePlmnNetworkInfo(List.of(info), List.of());
+        assertTrue(container.toString().contains("mAllowedPlmns"));
     }
 }
