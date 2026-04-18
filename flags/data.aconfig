@@ -117,16 +117,6 @@ flag {
   bug:"455450987"
 }
 
-# OWNER=rambowang TARGET=26Q2
-flag {
-  name: "ads_respect_owners_preference"
-  namespace: "telephony"
-  description: "Controls if ADSC respects owner's preferred data network instead of default one"
-  bug:"481016179"
-  metadata {
-    purpose: PURPOSE_BUGFIX
-  }
-}
 
 # OWNER=ysnam TARGET=26Q3
 flag {

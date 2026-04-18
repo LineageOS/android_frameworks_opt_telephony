@@ -2153,7 +2153,6 @@ public class PhoneSwitcherTest extends TelephonyTest {
 
     @Test
     public void testTrySetOpportunisticDataSubscription_updateOpportunisticSet() throws Exception {
-        doReturn(true).when(mFeatureFlags).adsRespectOwnersPreference();
         initialize();
 
         // Default data sub is 1
