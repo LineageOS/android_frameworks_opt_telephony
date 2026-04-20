@@ -16,8 +16,11 @@
 
 package com.android.internal.telephony.imsphone;
 
+import static com.google.common.truth.Truth.assertThat;
+
 import static junit.framework.Assert.fail;
 
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -128,6 +131,52 @@ public class ImsPhoneMmiCodeTest extends TelephonyTest {
         } catch (Exception e) {
             fail("Shouldn't crash!!!");
         }
+    }
+
+    @Test
+    public void testGetScString() throws Exception {
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiAlwaysForward,
+                "Call forwarding\nAlways forward");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiBusy,
+                "Call forwarding\nWhen busy");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiNoReply,
+                "Call forwarding\nWhen unanswered");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiNotReachable,
+                "Call forwarding\nWhen unreachable");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiConditional,
+                "Call forwarding\nConditional call forwarding");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmi,
+                "Call forwarding");
+
+        // Test SC_CFB
+        mImsPhoneMmiCode = ImsPhoneMmiCode.newFromDialString("*#67#", mImsPhoneUT, mFeatureFlags);
+        assertNotNull(mImsPhoneMmiCode);
+        assertThat(mImsPhoneMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nWhen busy");
+
+        // Test SC_CFNRy
+        mImsPhoneMmiCode = ImsPhoneMmiCode.newFromDialString("*#61#", mImsPhoneUT, mFeatureFlags);
+        assertThat(mImsPhoneMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nWhen unanswered");
+
+        // Test SC_CFNR
+        mImsPhoneMmiCode = ImsPhoneMmiCode.newFromDialString("*#62#", mImsPhoneUT, mFeatureFlags);
+        assertThat(mImsPhoneMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nWhen unreachable");
+
+        // Test SC_CF_All_Conditional
+        mImsPhoneMmiCode = ImsPhoneMmiCode.newFromDialString("*#004#", mImsPhoneUT, mFeatureFlags);
+        assertThat(mImsPhoneMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nConditional call forwarding");
+
+        // Test SC_CFU
+        mImsPhoneMmiCode = ImsPhoneMmiCode.newFromDialString("*#21#", mImsPhoneUT, mFeatureFlags);
+        assertThat(mImsPhoneMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nAlways forward");
+
+        // Test SC_CF_All (should still be generic)
+        mImsPhoneMmiCode = ImsPhoneMmiCode.newFromDialString("*#002#", mImsPhoneUT, mFeatureFlags);
+        assertThat(mImsPhoneMmiCode.getScString().toString()).isEqualTo("Call forwarding");
     }
 
     private void setCarrierSupportsCallerIdVerticalServiceCodesCarrierConfig() {

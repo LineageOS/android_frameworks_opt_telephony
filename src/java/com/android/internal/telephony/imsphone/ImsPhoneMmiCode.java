@@ -1438,12 +1438,30 @@ public final class ImsPhoneMmiCode extends Handler implements MmiCode {
     }
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    private CharSequence getScString() {
+    @VisibleForTesting
+    public CharSequence getScString() {
         if (mSc != null) {
             if (isServiceCodeCallBarring(mSc)) {
                 return mContext.getText(com.android.internal.R.string.BaMmi);
             } else if (isServiceCodeCallForwarding(mSc)) {
-                return mContext.getText(com.android.internal.R.string.CfMmi);
+                if (mSc.equals(SC_CFB)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiBusy);
+                } else if (mSc.equals(SC_CFNRy)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiNoReply);
+                } else if (mSc.equals(SC_CFNR)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiNotReachable);
+                } else if (mSc.equals(SC_CF_All_Conditional)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiConditional);
+                } else if (mSc.equals(SC_CFU)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiAlwaysForward);
+                } else {
+                    return mContext.getText(com.android.internal.R.string.CfMmi);
+                }
             } else if (mSc.equals(SC_PWD)) {
                 return mContext.getText(com.android.internal.R.string.PwdMmi);
             } else if (mSc.equals(SC_WAIT)) {

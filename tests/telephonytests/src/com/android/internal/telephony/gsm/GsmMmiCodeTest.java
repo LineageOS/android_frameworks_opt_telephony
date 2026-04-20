@@ -373,6 +373,52 @@ public class GsmMmiCodeTest extends TelephonyTest {
         assertNull(invalidFormat);
     }
 
+    @Test
+    public void testGetScString() throws Exception {
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiAlwaysForward,
+                "Call forwarding\nAlways forward");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiBusy,
+                "Call forwarding\nWhen busy");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiNoReply,
+                "Call forwarding\nWhen unanswered");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiNotReachable,
+                "Call forwarding\nWhen unreachable");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmiConditional,
+                "Call forwarding\nConditional call forwarding");
+        mContextFixture.putResource(com.android.internal.R.string.CfMmi,
+                "Call forwarding");
+
+        // Test SC_CFB
+        mGsmMmiCode = GsmMmiCode.newFromDialString("*#67#", mGsmCdmaPhoneUT, null, null);
+        assertNotNull(mGsmMmiCode);
+        assertThat(mGsmMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nWhen busy");
+
+        // Test SC_CFNRy
+        mGsmMmiCode = GsmMmiCode.newFromDialString("*#61#", mGsmCdmaPhoneUT, null, null);
+        assertThat(mGsmMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nWhen unanswered");
+
+        // Test SC_CFNR
+        mGsmMmiCode = GsmMmiCode.newFromDialString("*#62#", mGsmCdmaPhoneUT, null, null);
+        assertThat(mGsmMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nWhen unreachable");
+
+        // Test SC_CF_All_Conditional
+        mGsmMmiCode = GsmMmiCode.newFromDialString("*#004#", mGsmCdmaPhoneUT, null, null);
+        assertThat(mGsmMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nConditional call forwarding");
+
+        // Test SC_CFU
+        mGsmMmiCode = GsmMmiCode.newFromDialString("*#21#", mGsmCdmaPhoneUT, null, null);
+        assertThat(mGsmMmiCode.getScString().toString())
+                .isEqualTo("Call forwarding\nAlways forward");
+
+        // Test SC_CF_All (should still be generic)
+        mGsmMmiCode = GsmMmiCode.newFromDialString("*#002#", mGsmCdmaPhoneUT, null, null);
+        assertThat(mGsmMmiCode.getScString().toString()).isEqualTo("Call forwarding");
+    }
+
     private void setCarrierSupportsCallerIdVerticalServiceCodesCarrierConfig() {
         final PersistableBundle bundle = new PersistableBundle();
         bundle.putBoolean(CarrierConfigManager
