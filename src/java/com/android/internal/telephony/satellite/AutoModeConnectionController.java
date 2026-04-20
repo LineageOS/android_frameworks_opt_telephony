@@ -19,12 +19,14 @@ import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
 import android.os.AsyncResult;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.telephony.SubscriptionManager;
 import android.telephony.satellite.SatelliteManager;
 import android.util.Log;
 
 import com.android.internal.telephony.Phone;
+import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.Flags;
 
 import java.util.ArrayList;
@@ -52,10 +54,14 @@ import java.util.stream.Collectors;
 public class AutoModeConnectionController extends Handler {
 
     private static final String TAG = "AMConnectionController";
-    private static final int EVENT_SET_SATELLITE_PLMN_DONE = 1;
-    private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 2;
-    private static final int EVENT_SATELLITE_ENABLEMENT_DONE = 3;
+    private static final int CMD_GET_SATELLITE_ENABLED_FOR_CARRIER = 0;
+    private static final int EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE = 1;
+    private static final int EVENT_SET_SATELLITE_PLMN_DONE = 2;
+    private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 3;
+    private static final int EVENT_SATELLITE_ENABLEMENT_DONE = 4;
+
     private static AutoModeConnectionController sInstance;
+
     /**
      * Key: Subscription ID, value: the actual satellite enabled state in the modem -
      * {@code true} for enabled and {@code false} for disabled.
@@ -66,8 +72,30 @@ public class AutoModeConnectionController extends Handler {
 
     /**
      * Private constructor to enforce singleton usage.
+     * Initializes the controller and requests the initial satellite enablement status
+     * from the modem for all available phones.
+     *
+     * @param looper The looper for the handler.
      */
-    private AutoModeConnectionController() {
+    private AutoModeConnectionController(@NonNull Looper looper) {
+        super(looper);
+        Log.d(TAG,
+                "Initializing AutoModeConnectionController and pre-populating enablement cache.");
+        for (Phone phone : PhoneFactory.getPhones()) {
+            obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, phone).sendToTarget();
+        }
+    }
+
+    /**
+     * Create the AutoModeConnectionController singleton instance with a specific Looper.
+     *
+     * @param looper The looper to use for the controller.
+     */
+    public static void make(@NonNull Looper looper) {
+        if (sInstance == null) {
+            Log.d(TAG, "make: initializing AutoModeConnectionController with looper");
+            sInstance = new AutoModeConnectionController(looper);
+        }
     }
 
     /**
@@ -77,8 +105,7 @@ public class AutoModeConnectionController extends Handler {
      */
     public static AutoModeConnectionController getInstance() {
         if (sInstance == null) {
-            Log.e(TAG, "getInstance: Initializing AutoModeConnectionController.");
-            sInstance = new AutoModeConnectionController();
+            Log.e(TAG, "getInstance: AutoModeConnectionController was not yet initialized.");
         }
         return sInstance;
     }
@@ -253,16 +280,6 @@ public class AutoModeConnectionController extends Handler {
      */
     public boolean isSatelliteEnabledForCarrierAtModem(int subId) {
         return mSatelliteAttachEnabledStatusPerSub.getOrDefault(subId, false);
-    }
-
-    /**
-     * Checks if there is a cached satellite attach enablement status for a given subscription.
-     *
-     * @param subId The subscription ID.
-     * @return {@code true} if a status is cached, {@code false} otherwise.
-     */
-    public boolean hasSatelliteAttachEnabledStatusForSubId(int subId) {
-        return mSatelliteAttachEnabledStatusPerSub.containsKey(subId);
     }
 
     /**
