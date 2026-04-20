@@ -96,17 +96,6 @@ flag {
     }
 }
 
-# OWNER=pmadapurmath TARGET=26Q2
-flag {
-    name: "fix_unhold_fg_call"
-    namespace: "telephony"
-    description: "Allow the fg to be unheld if it's unheld. Normally, we should always be performing this on the bg call but it's possible for states to reach a bad state due to race conditions."
-    bug:"469349595"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
 # OWNER=grantmenke TARGET=26Q3
 flag {
     name: "support_targeted_hold_actions"

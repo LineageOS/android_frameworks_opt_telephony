@@ -3100,8 +3100,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
     @Test
     public void testUnholdForeground_HeldCall() throws Exception {
-        when(mFeatureFlags.fixUnholdFgCall()).thenReturn(true);
-
         // Mock the fg and bg calls
         ImsPhoneCall mockForegroundCall = mock(ImsPhoneCall.class);
         ImsPhoneCall mockBackgroundCall = mock(ImsPhoneCall.class);

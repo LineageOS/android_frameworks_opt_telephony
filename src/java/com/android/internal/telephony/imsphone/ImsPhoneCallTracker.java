@@ -2540,8 +2540,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         // Check for a potentially bad state where a call is held due to a new call but the latter
         // is disconnected immediately by the remote party, potentially leaving the fg call with a
         // held state. In this case, we will need to unhold this fg call accordingly to recover.
-        if (mFeatureFlags.fixUnholdFgCall() && imsCall == null
-                && mForegroundCall.getState() == ImsPhoneCall.State.HOLDING) {
+        if (imsCall == null && mForegroundCall.getState() == ImsPhoneCall.State.HOLDING) {
             logi("Held call is in foreground. Unholding to recover from bad state.");
             imsCall = fgImsCall;
         }
