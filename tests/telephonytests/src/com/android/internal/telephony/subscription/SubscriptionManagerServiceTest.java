@@ -5072,7 +5072,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         doReturn(mockTm).when(mTelephonyManager).createForSubscriptionId(eq(subId));
         doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS)
                 .when(mockTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
-        doReturn(FAKE_CARRIER_ID1).when(mockTm).getSimCarrierId();
 
         // Caller does NOT have READ_PRIVILEGED_PHONE_STATE, packageName is "self"
         String selfPackageName = mContext.getPackageName();
@@ -5145,13 +5144,11 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         doReturn(mockTm).when(mTelephonyManager).createForSubscriptionId(eq(subId));
         doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS)
                 .when(mockTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
-        doReturn(FAKE_CARRIER_ID1).when(mockTm).getSimCarrierId();
 
         TelephonyManager mockTargetTm = Mockito.mock(TelephonyManager.class);
         doReturn(mockTargetTm).when(mTelephonyManager).createForSubscriptionId(eq(targetSubId));
         doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS)
                 .when(mockTargetTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
-        doReturn(FAKE_CARRIER_ID1).when(mockTargetTm).getSimCarrierId();
 
         assertThat(
                 mSubscriptionManagerServiceUT
