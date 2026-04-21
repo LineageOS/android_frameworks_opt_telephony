@@ -3851,7 +3851,7 @@ public class SubscriptionManagerService extends ISub.Stub {
             return subInfo != null && (!visibleOnly || subInfo.isVisible())
                             && isSubscriptionAssociatedWithUserInternal(
                             subInfo, user.getIdentifier());
-        }).mapToInt(x -> x).toArray();
+        }).mapToInt(x -> x).sorted().toArray();
     }
 
     /**
