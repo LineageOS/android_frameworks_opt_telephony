@@ -6338,6 +6338,9 @@ public class SubscriptionManagerService extends ISub.Stub {
                 subIdsForCurrentUser.length, subIdsForNullUser.length);
 
         for (int subId : activeSubIds) {
+            SubscriptionInfo activeSubInfo = getSubscriptionInfo(subId);
+            if (activeSubInfo == null) continue;
+
             TelephonyManager tm = mTelephonyManager.createForSubscriptionId(subId);
 
             final boolean hasCarrierPrivilegesOnSub =
@@ -6351,7 +6354,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 // Package is currently carrier privileged on a different sub owned by the same
                 // Carrier as the target subscription
                 if (subInfo.getCarrierId() != TelephonyManager.UNKNOWN_CARRIER_ID
-                        && tm.getSimCarrierId() == subInfo.getCarrierId()) {
+                        && activeSubInfo.getCarrierId() == subInfo.getCarrierId()) {
                     return true;
                 }
             }
