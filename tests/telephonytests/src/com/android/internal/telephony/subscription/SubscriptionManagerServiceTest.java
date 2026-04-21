@@ -5169,6 +5169,48 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testCanManageSubscription_CarrierIdMismatch() throws Exception {
+        // This test requires the CarrierId matching to be supported
+        Mockito.reset(mFeatureFlags);
+        doReturn(true).when(mFeatureFlags)
+                .downloadableSubscriptionIncludeCarrierIdentifierInternal();
+
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        int subId = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        SubscriptionInfo subInfo = FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo();
+
+        // Create a target subscription that has a DIFFERENT CarrierId
+        SubscriptionInfoInternal targetSubscriptionInfoInternal = new SubscriptionInfoInternal
+                .Builder(FAKE_SUBSCRIPTION_INFO2)
+                .setCarrierId(subInfo.getCarrierId() + 1).build();
+        int targetSubId = insertSubscription(targetSubscriptionInfoInternal);
+        SubscriptionInfo targetSubInfo = targetSubscriptionInfoInternal.toSubscriptionInfo();
+
+        TelephonyManager mockTm = Mockito.mock(TelephonyManager.class);
+        doReturn(mockTm).when(mTelephonyManager).createForSubscriptionId(eq(subId));
+        // Caller has carrier privileges on the first subscription
+        doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS)
+                .when(mockTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
+
+        TelephonyManager mockTargetTm = Mockito.mock(TelephonyManager.class);
+        doReturn(mockTargetTm).when(mTelephonyManager).createForSubscriptionId(eq(targetSubId));
+        doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS)
+                .when(mockTargetTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
+
+        // The caller shouldn't be able to manage the target subscription because the Carrier IDs
+        // don't match
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo, CALLING_PACKAGE, FAKE_USER_HANDLE))
+                                        .isFalse();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testCanManageSubscription_NativeRulesMatch() throws Exception {
         Mockito.reset(mFeatureFlags);
         doReturn(true).when(mFeatureFlags)
