@@ -347,6 +347,20 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testStartListeningForCalls_IllegalStateException() throws Exception {
+        doThrow(new IllegalStateException("subId mismatch")).when(mImsManager)
+                .addEmergencyRegistrationCallbackForSubscription(any(), anyInt());
+
+        try {
+            // Should not throw exception
+            mCTUT.startListeningForCalls(SUB_0);
+        } catch (Exception e) {
+            fail("Exception not expected: " + e.getMessage());
+        }
+    }
+
+    @Test
+    @SmallTest
     public void testVowifiDisabledOnLte() {
         // LTE is registered.
         doReturn(ImsRegistrationImplBase.REGISTRATION_TECH_LTE).when(
