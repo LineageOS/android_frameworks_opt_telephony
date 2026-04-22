@@ -144,6 +144,7 @@ import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.SrvccConnection;
+import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.d2d.RtpTransport;
 import com.android.internal.telephony.data.DataSettingsManager;
 import com.android.internal.telephony.domainselection.DomainSelectionResolver;
@@ -598,6 +599,29 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
             if (TelecomManager.ACTION_DEFAULT_DIALER_CHANGED.equals(intent.getAction())) {
                 mDefaultDialerUid.set(getPackageUid(context, intent.getStringExtra(
                         TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME)));
+            } else if (TelephonyIntents.ACTION_EMERGENCY_CALLBACK_MODE_CHANGED.equals(
+                    intent.getAction())) {
+                boolean isInEcm = intent.getBooleanExtra(
+                        TelephonyManager.EXTRA_PHONE_IN_ECM_STATE, false);
+                log("Received ACTION_EMERGENCY_CALLBACK_MODE_CHANGED isInEcm = " + isInEcm);
+
+                // If we exit ECM mode, notify all connections.
+                if (!isInEcm) {
+                    List<Connection> toNotify = new ArrayList<>();
+                    toNotify.addAll(mRingingCall.getConnections());
+                    toNotify.addAll(mForegroundCall.getConnections());
+                    toNotify.addAll(mBackgroundCall.getConnections());
+                    toNotify.addAll(mHandoverCall.getConnections());
+                    if (mPendingMO != null) {
+                        toNotify.add(mPendingMO);
+                    }
+
+                    for (Connection connection : toNotify) {
+                        if (connection != null) {
+                            connection.onExitedEcmMode();
+                        }
+                    }
+                }
             }
         }
     };
@@ -1279,6 +1303,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
 
         IntentFilter intentfilter = new IntentFilter();
         intentfilter.addAction(TelecomManager.ACTION_DEFAULT_DIALER_CHANGED);
+        intentfilter.addAction(TelephonyIntents.ACTION_EMERGENCY_CALLBACK_MODE_CHANGED);
         mPhone.getContext().registerReceiver(mReceiver, intentfilter);
 
         CarrierConfigManager ccm = mPhone.getContext().getSystemService(CarrierConfigManager.class);
