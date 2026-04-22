@@ -207,6 +207,15 @@ public class AutoDataSwitchController extends Handler {
             KEY_OPP_AUTO_DATA_SWITCH_VALIDATION_MAX_RETRIES_INT
     };
 
+    /**
+     * Defines the priority of transports for auto data switch evaluation.
+     * A higher priority transport (like Wi-Fi) will suspend cellular
+     * auto switch evaluations.
+     */
+    private static final int TRANSPORT_PRIORITY_SATELLITE = 0;
+    private static final int TRANSPORT_PRIORITY_CELLULAR = 1;
+    private static final int TRANSPORT_PRIORITY_NON_CELLULAR = 2; // Wi-Fi, etc.
+
     @NonNull
     private final LocalLog mLocalLog = new LocalLog(128);
     @NonNull
@@ -1381,6 +1390,21 @@ public class AutoDataSwitchController extends Handler {
     }
 
     /**
+     * Determines the priority of the transport for auto data switch evaluation.
+     */
+    private int getTransportPriority(@NonNull NetworkCapabilities nc) {
+        if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+            return TRANSPORT_PRIORITY_CELLULAR;
+        }
+        if (nc.hasTransport(NetworkCapabilities.TRANSPORT_SATELLITE)) {
+            return TRANSPORT_PRIORITY_SATELLITE;
+        }
+        // Treat all other non-cellular transports as high priority
+        // to save power and avoid unnecessary cellular evaluations.
+        return TRANSPORT_PRIORITY_NON_CELLULAR;
+    }
+
+    /**
      * Called when default network capabilities changed. If default network is active on
      * non-cellular, switch back to the default data phone. If default network is lost, try to find
      * another sub to switch to.
@@ -1390,7 +1414,11 @@ public class AutoDataSwitchController extends Handler {
             @Nullable NetworkCapabilities networkCapabilities) {
         if (networkCapabilities != null) {
             // Exists default network
-            mDefaultNetworkIsOnNonCellular = !networkCapabilities.hasTransport(TRANSPORT_CELLULAR);
+            // A network is "preferred non-cellular" if its transport priority is higher
+            // than cellular.
+            mDefaultNetworkIsOnNonCellular =
+                    getTransportPriority(networkCapabilities) > TRANSPORT_PRIORITY_CELLULAR;
+
             if (mDefaultNetworkIsOnNonCellular
                     && isActiveSubId(mPhoneSwitcher.getAutoSelectedDataSubId())) {
                 logl("default network is active on non cellular, switch back to default");
