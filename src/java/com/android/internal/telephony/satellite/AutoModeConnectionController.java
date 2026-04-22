@@ -118,20 +118,63 @@ public class AutoModeConnectionController extends Handler {
      */
     @Override
     public void handleMessage(Message msg) {
-        AsyncResult ar = (AsyncResult) msg.obj;
-        AutoModeConnectionControllerRequest request =
-                (AutoModeConnectionControllerRequest) ar.userObj;
-        if (request == null) {
-            Log.e(TAG, "handleMessage: request is null for msg.what=" + msg.what
-                    + ". Aborting processing.");
-            return;
-        }
-
-        int subId = request.mSubId;
+        AsyncResult ar;
+        int subId;
         int error;
 
         switch (msg.what) {
-            case EVENT_SET_SATELLITE_PLMN_DONE:
+            case CMD_GET_SATELLITE_ENABLED_FOR_CARRIER: {
+                Phone phone = (Phone) msg.obj;
+                subId = phone.getSubId();
+                int simSlot = SubscriptionManager.getSlotIndex(subId);
+                Log.d(TAG, "handleMessage: event=CMD_GET_SATELLITE_ENABLED_FOR_CARRIER"
+                        + ", subId=" + subId
+                        + ", simSlot=" + simSlot);
+                Message onCompleted = obtainMessage(EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE,
+                        subId);
+                phone.isSatelliteEnabledForCarrier(simSlot, onCompleted);
+                break;
+            }
+
+            case EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE: {
+                ar = (AsyncResult) msg.obj;
+
+                if (ar.result == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
+                            + ", result=" + null);
+                } else {
+                    subId = (int) ar.userObj;
+                    error = SatelliteServiceUtils.getSatelliteError(
+                            ar, "isSatelliteEnabledForCarrier");
+                    boolean isEnabled = (Boolean) ar.result;
+                    if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
+                        Log.d(TAG, "handleMessage:"
+                                + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
+                                + ", subId=" + subId
+                                + ", isEnabled=" + isEnabled);
+                        updateSatelliteAttachEnabledStatusForSubId(subId, isEnabled);
+                    } else {
+                        Log.e(TAG, "handleMessage:"
+                                + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
+                                + ", subId=" + subId
+                                + ", error=" + error);
+                    }
+                }
+                break;
+            }
+
+            case EVENT_SET_SATELLITE_PLMN_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_SATELLITE_PLMN_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
                 Log.d(TAG, "handleMessage: subId=" + subId
                         + ", Received EVENT_SET_SATELLITE_PLMN_DONE");
                 request.plmnDone = true;
@@ -147,8 +190,19 @@ public class AutoModeConnectionController extends Handler {
                 }
                 evaluateIfPLMNConfigurationComplete(request);
                 break;
+            }
 
-            case EVENT_SET_SATELLITE_NETWORK_INFO_DONE:
+            case EVENT_SET_SATELLITE_NETWORK_INFO_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
                 Log.d(TAG, "handleMessage: subId=" + subId
                         + ", Received EVENT_SET_SATELLITE_NETWORK_INFO_DONE");
                 request.networkInfoDone = true;
@@ -164,8 +218,19 @@ public class AutoModeConnectionController extends Handler {
                 }
                 evaluateIfPLMNConfigurationComplete(request);
                 break;
+            }
 
-            case EVENT_SATELLITE_ENABLEMENT_DONE:
+            case EVENT_SATELLITE_ENABLEMENT_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
                 Log.d(TAG, "handleMessage: subId=" + subId
                         + ", Received EVENT_SATELLITE_ENABLEMENT_DONE");
                 // Determine the satellite error code from the final enablement step
@@ -186,6 +251,7 @@ public class AutoModeConnectionController extends Handler {
                 // Invoke the callback with the resulting error code to finalize the request
                 request.mCallback.accept(error);
                 break;
+            }
 
             default:
                 Log.w(TAG, "handleMessage: Unexpected message code=" + msg.what);
