@@ -83,3 +83,11 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=kimjiny TARGET=26Q3
+flag {
+    name: "use_emergency_over_ims_supported_3gpp_network_types_for_emergency_sms_on_nr"
+    namespace: "telephony"
+    description: "Controls whether to trigger a fallback to LTE for sending an emergency SMS when the device is on an NR network that supports emergency services, but does not explicitly support emergency over IMS via carrier configuration."
+    bug: "464151633"
+}
