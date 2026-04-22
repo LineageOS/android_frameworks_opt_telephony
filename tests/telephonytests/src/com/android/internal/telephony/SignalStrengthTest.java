@@ -317,7 +317,7 @@ public class SignalStrengthTest {
                 .setIsNonTerrestrialNetwork(isNTN)
                 .build();
         serviceState.addNetworkRegistrationInfo(nri);
-        signalStrength.updateLevel(bundle, serviceState);
+        signalStrength.updateLevel(bundle, serviceState, isNTN);
         return signalStrength;
     }
 

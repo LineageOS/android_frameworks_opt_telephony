@@ -20,8 +20,11 @@ import static android.telephony.ServiceState.STATE_IN_SERVICE;
 import static android.telephony.ServiceState.STATE_OUT_OF_SERVICE;
 import static android.telephony.ServiceState.STATE_POWER_OFF;
 import static android.telephony.SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRP;
+import static android.telephony.SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSRQ;
 import static android.telephony.SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSI;
+import static android.telephony.SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_RSSNR;
 import static android.telephony.SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSRSRP;
+import static android.telephony.SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSRSRQ;
 import static android.telephony.SignalThresholdInfo.SIGNAL_MEASUREMENT_TYPE_SSSINR;
 import static android.telephony.TelephonyManager.HAL_SERVICE_NETWORK;
 
@@ -46,6 +49,7 @@ import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Message;
 import android.os.PersistableBundle;
+import android.platform.test.annotations.EnableFlags;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellSignalStrength;
@@ -58,6 +62,7 @@ import android.telephony.CellSignalStrengthWcdma;
 import android.telephony.SignalStrength;
 import android.telephony.SignalStrengthUpdateRequest;
 import android.telephony.SignalThresholdInfo;
+import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyManager;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
@@ -114,6 +119,11 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         // Config a fixed supported RAN/MeasurementTypes to make the test more stable
         mBundle = mContextFixture.getCarrierConfigBundle();
+
+        mTelephonyManager = Mockito.mock(TelephonyManager.class);
+        mContextFixture.setSystemService(Context.TELEPHONY_SERVICE, mTelephonyManager);
+        doReturn(mTelephonyManager).when(mTelephonyManager).createForSubscriptionId(anyInt());
+
         // Support GERAN with RSSI
         mBundle.putIntArray(CarrierConfigManager.KEY_GSM_RSSI_THRESHOLDS_INT_ARRAY,
                 new int[] {
@@ -134,6 +144,22 @@ public class SignalStrengthControllerTest extends TelephonyTest {
                         -85,  /* SIGNAL_STRENGTH_GREAT */
                 });
         mBundle.putInt(CarrierConfigManager.KEY_EUTRAN_RSRP_HYSTERESIS_DB_INT, 3);
+        mBundle.putInt(CarrierConfigManager.KEY_PARAMETERS_USED_FOR_NTN_LTE_SIGNAL_BAR_INT,
+                1 /* USE_RSRP */);
+        // NTN defaults
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_LTE_RSRP_THRESHOLDS_INT_ARRAY,
+                new int[] {
+                        -115, /* SIGNAL_STRENGTH_POOR */
+                        -105, /* SIGNAL_STRENGTH_MODERATE */
+                        -95, /* SIGNAL_STRENGTH_GOOD */
+                        -85,  /* SIGNAL_STRENGTH_GREAT */
+                });
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_EUTRAN_RSRP_HYSTERESIS_DB_INT, 4);
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_EUTRAN_RSRQ_HYSTERESIS_DB_INT, 4);
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_EUTRAN_RSSNR_HYSTERESIS_DB_INT, 4);
+        mBundle.putInt(
+                CarrierConfigManager.KEY_NTN_EUTRAN_SIGNAL_REPORTING_HYSTERESIS_MS_INT, 3000);
+
         // Support NR with SSRSRP
         mBundle.putInt(CarrierConfigManager.KEY_PARAMETERS_USE_FOR_5G_NR_SIGNAL_BAR_INT,
                 1 /* USE_SSRSRP */);
@@ -145,6 +171,22 @@ public class SignalStrengthControllerTest extends TelephonyTest {
                         -64,  /* SIGNAL_STRENGTH_GREAT */
                 });
         mBundle.putInt(CarrierConfigManager.KEY_NGRAN_SSRSRP_HYSTERESIS_DB_INT, 1);
+        mBundle.putInt(CarrierConfigManager.KEY_PARAMETERS_USE_FOR_NTN_5G_NR_SIGNAL_BAR_INT,
+                1 /* USE_SSRSRP */);
+        // NTN NR defaults
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY,
+                new int[] {
+                        -110, /* SIGNAL_STRENGTH_POOR */
+                        -90, /* SIGNAL_STRENGTH_MODERATE */
+                        -80, /* SIGNAL_STRENGTH_GOOD */
+                        -64,  /* SIGNAL_STRENGTH_GREAT */
+                });
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_NGRAN_SSRSRP_HYSTERESIS_DB_INT, 4);
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_NGRAN_SSRSRQ_HYSTERESIS_DB_INT, 4);
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_NGRAN_SSSINR_HYSTERESIS_DB_INT, 4);
+        mBundle.putInt(
+                CarrierConfigManager.KEY_NTN_NGRAN_SIGNAL_REPORTING_HYSTERESIS_MS_INT, 3000);
+
         // By default, NR with SSRSRQ and SSSINR is not supported
         mBundle.putIntArray(CarrierConfigManager.KEY_5G_NR_SSRSRQ_THRESHOLDS_INT_ARRAY,
                 new int[] {
@@ -154,6 +196,20 @@ public class SignalStrengthControllerTest extends TelephonyTest {
                         6  /* SIGNAL_STRENGTH_GREAT */
                 });
         mBundle.putIntArray(CarrierConfigManager.KEY_5G_NR_SSSINR_THRESHOLDS_INT_ARRAY,
+                new int[] {
+                        -5, /* SIGNAL_STRENGTH_POOR */
+                        5, /* SIGNAL_STRENGTH_MODERATE */
+                        15, /* SIGNAL_STRENGTH_GOOD */
+                        30  /* SIGNAL_STRENGTH_GREAT */
+                });
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_5G_NR_SSRSRQ_THRESHOLDS_INT_ARRAY,
+                new int[] {
+                        -31, /* SIGNAL_STRENGTH_POOR */
+                        -19, /* SIGNAL_STRENGTH_MODERATE */
+                        -7, /* SIGNAL_STRENGTH_GOOD */
+                        6  /* SIGNAL_STRENGTH_GREAT */
+                });
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_5G_NR_SSSINR_THRESHOLDS_INT_ARRAY,
                 new int[] {
                         -5, /* SIGNAL_STRENGTH_POOR */
                         5, /* SIGNAL_STRENGTH_MODERATE */
@@ -174,6 +230,19 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         processAllMessages();
         reset(mSimulatedCommandsVerifier);
+    }
+
+    private void setCarrierRoamingNtnMode(boolean active) {
+        try {
+            TelephonyCallback.CarrierRoamingNtnListener listener =
+                    (TelephonyCallback.CarrierRoamingNtnListener) getPrivateField(mSsc,
+                            "mCarrierRoamingNtnListener", Object.class);
+            listener.onCarrierRoamingNtnModeChanged(active);
+            doReturn(active).when(mServiceState).isUsingNonTerrestrialNetwork();
+            processAllMessages();
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
     }
 
     @After
@@ -1404,9 +1473,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // When NTN is connected, check the signal strength is GOOD
         AsyncResult asyncResult = mock(AsyncResult.class);
         asyncResult.result = mServiceState;
-        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
-        processAllMessages();
+        setCarrierRoamingNtnMode(true);
 
         mSimulatedCommands.setSignalStrength(ss);
         mSimulatedCommands.notifySignalStrength();
@@ -1414,9 +1481,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         assertEquals(CellSignalStrength.SIGNAL_STRENGTH_GOOD, mSsc.getSignalStrength().getLevel());
 
         // When TN connected, check the signal strength is POOR
-        doReturn(false).when(mServiceState).isUsingNonTerrestrialNetwork();
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
-        processAllMessages();
+        setCarrierRoamingNtnMode(false);
 
         mSimulatedCommands.setSignalStrength(ss);
         mSimulatedCommands.notifySignalStrength();
@@ -1428,8 +1493,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         mBundle.putIntArray(CarrierConfigManager.KEY_NTN_LTE_RSRP_THRESHOLDS_INT_ARRAY,
                 new int[]{-130 /* SIGNAL_STRENGTH_POOR */, -120 /* SIGNAL_STRENGTH_MODERATE */,
                         -110 /* SIGNAL_STRENGTH_GOOD */, -100/* SIGNAL_STRENGTH_GREAT */});
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
-        processAllMessages();
+        sendCarrierConfigUpdate();
 
         mSimulatedCommands.setSignalStrength(ss);
         mSimulatedCommands.notifySignalStrength();
@@ -1440,7 +1504,6 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // SignalStrengthReportingCriteria.
         reset(mSimulatedCommandsVerifier);
         doReturn(STATE_OUT_OF_SERVICE).when(mServiceState).getState();
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
         processAllMessages();
 
         mSimulatedCommands.setSignalStrength(ss);
@@ -1453,7 +1516,6 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // Service State Changed with POWER_OFF, then no update SignalStrengthReportingCriteria.
         reset(mSimulatedCommandsVerifier);
         doReturn(STATE_POWER_OFF).when(mServiceState).getState();
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
         processAllMessages();
 
         mSimulatedCommands.setSignalStrength(ss);
@@ -1466,10 +1528,8 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // Service State Changed with IN_SERVICE, then update SignalStrengthReportingCriteria.
         // When NTN is connected, check the signal strength is MODERATE
         reset(mSimulatedCommandsVerifier);
-        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
         doReturn(STATE_IN_SERVICE).when(mServiceState).getState();
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
-        processAllMessages();
+        setCarrierRoamingNtnMode(true);
 
         mSimulatedCommands.setSignalStrength(ss);
         mSimulatedCommands.notifySignalStrength();
@@ -1481,7 +1541,6 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // Service State Changed with IN_SERVICE and still NTN is connected,
         // verify not update SignalStrengthReportingCriteria and the signal strength is MODERATE.
         reset(mSimulatedCommandsVerifier);
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
         processAllMessages();
 
         mSimulatedCommands.setSignalStrength(ss);
@@ -1495,9 +1554,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // Service State Changed with IN_SERVICE, then update SignalStrengthReportingCriteria.
         // When TN is connected, check the signal strength is POOR.
         reset(mSimulatedCommandsVerifier);
-        doReturn(false).when(mServiceState).isUsingNonTerrestrialNetwork();
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
-        processAllMessages();
+        setCarrierRoamingNtnMode(false);
 
         mSimulatedCommands.setSignalStrength(ss);
         mSimulatedCommands.notifySignalStrength();
@@ -1509,7 +1566,6 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // Service State Changed with IN_SERVICE and still TN is connected,
         // verify not update SignalStrengthReportingCriteria and the signal strength is POOR.
         reset(mSimulatedCommandsVerifier);
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
         processAllMessages();
 
         mSimulatedCommands.setSignalStrength(ss);
@@ -1643,12 +1699,8 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         logd("Set ServiceState to NTN=true, IN_SERVICE");
         AsyncResult asyncResult = mock(AsyncResult.class);
         asyncResult.result = mServiceState;
-        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
         doReturn(STATE_IN_SERVICE).when(mServiceState).getState();
-
-        logd("Send the service state change event");
-        mSsc.handleMessage(mSsc.obtainMessage(10 /* EVENT_SERVICE_STATE_CHANGED */, asyncResult));
-        processAllMessages();
+        setCarrierRoamingNtnMode(true);
 
         logd("updateReportingCriteria is called, which will use the NTN configs");
         mBundle.putIntArray(CarrierConfigManager.KEY_NTN_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY,
@@ -1663,11 +1715,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
                 CellSignalStrength.SIGNAL_STRENGTH_GOOD, mSsc.getSignalStrength().getLevel());
 
         logd("Change ServiceState to TN");
-        doReturn(false).when(mServiceState).isUsingNonTerrestrialNetwork();
-
-        logd("Send the service state change event again to switch to TN mode");
-        mSsc.handleMessage(mSsc.obtainMessage(10 /* EVENT_SERVICE_STATE_CHANGED */, asyncResult));
-        processAllMessages();
+        setCarrierRoamingNtnMode(false);
 
         logd("Send the signal strength and verify the level");
         mSimulatedCommands.setSignalStrength(ss);
@@ -1711,9 +1759,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // When NTN is connected, check the signal strength is GOOD
         AsyncResult asyncResult = mock(AsyncResult.class);
         asyncResult.result = mServiceState;
-        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
-        processAllMessages();
+        setCarrierRoamingNtnMode(true);
 
         mSimulatedCommands.setSignalStrength(ss);
         mSimulatedCommands.notifySignalStrength();
@@ -1722,7 +1768,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         // APM ON -> APM OFF triggers EVENT_ON_DEVICE_IDLE_STATE_CHANGED
         // Thresholds are updated to LTE, check the signal strength is poor.
-        doReturn(false).when(mServiceState).isUsingNonTerrestrialNetwork();
+        setCarrierRoamingNtnMode(false);
         mSsc.onDeviceIdleStateChanged(false);
         processAllMessages();
         mSimulatedCommands.setSignalStrength(ss);
@@ -1731,9 +1777,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         assertEquals(CellSignalStrength.SIGNAL_STRENGTH_POOR, mSsc.getSignalStrength().getLevel());
 
         // Again When NTN is connected, thresholds are updated to NTN LTE
-        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
-        mSsc.handleMessage(mSsc.obtainMessage(10/*EVENT_SERVICE_STATE_CHANGED*/, asyncResult));
-        processAllMessages();
+        setCarrierRoamingNtnMode(true);
 
         mSimulatedCommands.setSignalStrength(ss);
         mSimulatedCommands.notifySignalStrength();
@@ -1804,5 +1848,291 @@ public class SignalStrengthControllerTest extends TelephonyTest {
             builder.setSystemThresholdReportingRequestedWhileIdle(true);
         }
         return builder.build();
+    }
+
+    @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_NEW_SATELLITE_ICON)
+    public void updateReportingCriteria_ntnThresholds_oosPersistence() {
+        // Register on NTN
+        setCarrierRoamingNtnMode(true);
+
+        // Verify NTN thresholds are used
+        ArgumentCaptor<List<SignalThresholdInfo>> signalThresholdInfoCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+        List<SignalThresholdInfo> capturedInfos = signalThresholdInfoCaptor.getValue();
+        int[] ntnLteRsrpThresholds = mBundle.getIntArray(
+                CarrierConfigManager.KEY_NTN_LTE_RSRP_THRESHOLDS_INT_ARRAY);
+        SignalThresholdInfo lteRsrpInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst().orElse(null);
+        assertThat(lteRsrpInfo.getThresholds()).isEqualTo(ntnLteRsrpThresholds);
+
+        // Transition to OOS. Note: EVENT_SERVICE_STATE_CHANGED was removed, so OOS itself
+        // doesn't trigger updateReportingCriteria. We manually trigger it to simulate
+        // another event occurring while OOS (like a carrier config refresh or idle state change).
+        doReturn(STATE_OUT_OF_SERVICE).when(mServiceState).getState();
+        sendCarrierConfigUpdate();
+
+        // Verify NTN thresholds still used despite being OOS
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+        capturedInfos = signalThresholdInfoCaptor.getValue();
+        lteRsrpInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst().orElse(null);
+        assertThat(lteRsrpInfo.getThresholds()).isEqualTo(ntnLteRsrpThresholds);
+
+        // Turn off NTN roaming mode
+        setCarrierRoamingNtnMode(false);
+
+        // Verify TN thresholds now used
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+        capturedInfos = signalThresholdInfoCaptor.getValue();
+        int[] tnLteRsrpThresholds = mBundle.getIntArray(
+                CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY);
+        lteRsrpInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst().orElse(null);
+        assertThat(lteRsrpInfo.getThresholds()).isEqualTo(tnLteRsrpThresholds);
+    }
+
+    @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_NEW_SATELLITE_ICON)
+    public void updateReportingCriteria_ntnThresholds_selection() {
+        setCarrierRoamingNtnMode(true);
+
+        // Enable NTN thresholds in carrier config
+        mBundle.putInt(CarrierConfigManager.KEY_PARAMETERS_USED_FOR_NTN_LTE_SIGNAL_BAR_INT,
+                CellSignalStrengthLte.USE_RSRP);
+        int[] ntnLteRsrpThresholds = {-125, -120, -115, -110};
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_LTE_RSRP_THRESHOLDS_INT_ARRAY,
+                ntnLteRsrpThresholds);
+
+        mBundle.putInt(CarrierConfigManager.KEY_PARAMETERS_USE_FOR_NTN_5G_NR_SIGNAL_BAR_INT,
+                CellSignalStrengthNr.USE_SSRSRP);
+        int[] ntnNrSsrsrpThresholds = {-125, -120, -115, -110};
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY,
+                ntnNrSsrsrpThresholds);
+
+        sendCarrierConfigUpdate();
+
+        // Verify HAL call uses NTN thresholds
+        ArgumentCaptor<List<SignalThresholdInfo>> signalThresholdInfoCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+
+        List<SignalThresholdInfo> capturedInfos = signalThresholdInfoCaptor.getValue();
+
+        // Check EUTRAN RSRP
+        SignalThresholdInfo lteRsrpInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst().orElse(null);
+        assertThat(lteRsrpInfo).isNotNull();
+        assertThat(lteRsrpInfo.getThresholds()).isEqualTo(ntnLteRsrpThresholds);
+
+        // Check NGRAN SSRSRP
+        SignalThresholdInfo nrSsrsrpInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.NGRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_SSRSRP)
+                .findFirst().orElse(null);
+        assertThat(nrSsrsrpInfo).isNotNull();
+        assertThat(nrSsrsrpInfo.getThresholds()).isEqualTo(ntnNrSsrsrpThresholds);
+
+        // Revert to TN
+        setCarrierRoamingNtnMode(false);
+        sendCarrierConfigUpdate();
+
+        // Verify HAL call reverts to TN thresholds
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+        capturedInfos = signalThresholdInfoCaptor.getValue();
+
+        int[] tnLteRsrpThresholds = mBundle.getIntArray(
+                CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY);
+        lteRsrpInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst().orElse(null);
+        assertThat(lteRsrpInfo).isNotNull();
+        assertThat(lteRsrpInfo.getThresholds()).isEqualTo(tnLteRsrpThresholds);
+    }
+
+        @Test
+        @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_NEW_SATELLITE_ICON)
+        public void updateReportingCriteria_ntnHysteresis_systemDefault() {
+        setCarrierRoamingNtnMode(true);
+
+        // Carrier config uses 4 dB for NTN
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_EUTRAN_RSRP_HYSTERESIS_DB_INT, 4);
+        sendCarrierConfigUpdate();
+
+        // Verify HAL call uses 4 dB
+        ArgumentCaptor<List<SignalThresholdInfo>> signalThresholdInfoCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+
+        List<SignalThresholdInfo> capturedInfos = signalThresholdInfoCaptor.getValue();
+        SignalThresholdInfo rsrpInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst().orElse(null);
+        assertThat(rsrpInfo).isNotNull();
+        assertThat(rsrpInfo.getHysteresisDb()).isEqualTo(4);
+        }
+
+        @Test
+        @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_NEW_SATELLITE_ICON)
+        public void updateReportingCriteria_ntnHysteresis_consolidation() {
+        // Carrier config: 5 dB / 5000 ms
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_EUTRAN_RSRP_HYSTERESIS_DB_INT, 5);
+        mBundle.putInt(
+            CarrierConfigManager.KEY_NTN_EUTRAN_SIGNAL_REPORTING_HYSTERESIS_MS_INT, 5000);
+        sendCarrierConfigUpdate();
+
+        // Register on NTN
+        setCarrierRoamingNtnMode(true);
+
+        // Application Request: 1 dB
+        SignalThresholdInfo info = new SignalThresholdInfo.Builder()
+                .setRadioAccessNetworkType(AccessNetworkConstants.AccessNetworkType.EUTRAN)
+                .setSignalMeasurementType(SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .setHysteresisDb(1)
+                .setThresholds(new int[]{-110}, true)
+                .build();
+        SignalStrengthUpdateRequest request = createTestSignalStrengthUpdateRequest(
+                info,
+                false /* shouldReportWhileIdle*/,
+                false /* shouldReportSystemWhileIdle */
+        );
+        mSsc.setSignalStrengthUpdateRequest(ACTIVE_SUB_ID, CALLING_UID,
+                request, Message.obtain(mHandler));
+        processAllMessages();
+
+        // Verify HAL call uses 1 dB (min of 5 and 1)
+        ArgumentCaptor<List<SignalThresholdInfo>> signalThresholdInfoCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+
+        List<SignalThresholdInfo> capturedInfos = signalThresholdInfoCaptor.getValue();
+        SignalThresholdInfo rsrpInfo = capturedInfos.stream()
+                .filter(i -> i.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && i.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst().orElse(null);
+        assertThat(rsrpInfo).isNotNull();
+        assertThat(rsrpInfo.getHysteresisDb()).isEqualTo(1);
+        assertThat(rsrpInfo.getHysteresisMs()).isEqualTo(5000);
+        }
+
+        @Test
+        @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_NEW_SATELLITE_ICON)
+        public void updateReportingCriteria_ntnHysteresis_eutranRsrqRssnr() {
+        // Enable RSRQ and RSSNR for NTN EUTRAN
+        mBundle.putInt(CarrierConfigManager.KEY_PARAMETERS_USED_FOR_NTN_LTE_SIGNAL_BAR_INT,
+                CellSignalStrengthLte.USE_RSRP | CellSignalStrengthLte.USE_RSRQ
+                        | CellSignalStrengthLte.USE_RSSNR);
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_LTE_RSRQ_THRESHOLDS_INT_ARRAY,
+                new int[] {-19, -17, -14, -12});
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_LTE_RSSNR_THRESHOLDS_INT_ARRAY,
+                new int[] {-3, 1, 5, 13});
+
+        // Set NTN-specific configurations
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_EUTRAN_RSRQ_HYSTERESIS_DB_INT, 6);
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_EUTRAN_RSSNR_HYSTERESIS_DB_INT, 7);
+        mBundle.putInt(
+            CarrierConfigManager.KEY_NTN_EUTRAN_SIGNAL_REPORTING_HYSTERESIS_MS_INT, 6000);
+        // Register on NTN
+        setCarrierRoamingNtnMode(true);
+
+        sendCarrierConfigUpdate();
+
+        // Verify HAL call with NTN-specific values
+        ArgumentCaptor<List<SignalThresholdInfo>> signalThresholdInfoCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+
+        List<SignalThresholdInfo> capturedInfos = signalThresholdInfoCaptor.getValue();
+        SignalThresholdInfo rsrqInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRQ)
+                .findFirst().orElse(null);
+        assertThat(rsrqInfo).isNotNull();
+        assertThat(rsrqInfo.getHysteresisDb()).isEqualTo(6);
+        assertThat(rsrqInfo.getHysteresisMs()).isEqualTo(6000);
+
+        SignalThresholdInfo rssnrInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSSNR)
+                .findFirst().orElse(null);
+        assertThat(rssnrInfo).isNotNull();
+        assertThat(rssnrInfo.getHysteresisDb()).isEqualTo(7);
+        assertThat(rssnrInfo.getHysteresisMs()).isEqualTo(6000);
+        }
+
+        @Test
+        @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_NEW_SATELLITE_ICON)
+        public void updateReportingCriteria_ntnHysteresis_ngranSsrsrqSssinr() {
+        // Enable SSRSRQ and SSSINR for NTN NR
+        mBundle.putInt(CarrierConfigManager.KEY_PARAMETERS_USE_FOR_NTN_5G_NR_SIGNAL_BAR_INT,
+                CellSignalStrengthNr.USE_SSRSRP | CellSignalStrengthNr.USE_SSRSRQ
+                        | CellSignalStrengthNr.USE_SSSINR);
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_5G_NR_SSRSRQ_THRESHOLDS_INT_ARRAY,
+                new int[] {-31, -19, -7, 6});
+        mBundle.putIntArray(CarrierConfigManager.KEY_NTN_5G_NR_SSSINR_THRESHOLDS_INT_ARRAY,
+                new int[] {-5, 5, 15, 30});
+
+        // Set NTN-specific configurations
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_NGRAN_SSRSRQ_HYSTERESIS_DB_INT, 6);
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_NGRAN_SSSINR_HYSTERESIS_DB_INT, 7);
+        mBundle.putInt(CarrierConfigManager.KEY_NTN_NGRAN_SIGNAL_REPORTING_HYSTERESIS_MS_INT, 6000);
+        // Register on NTN
+        setCarrierRoamingNtnMode(true);
+
+        sendCarrierConfigUpdate();
+
+        // Verify HAL call with NTN-specific values
+        ArgumentCaptor<List<SignalThresholdInfo>> signalThresholdInfoCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                signalThresholdInfoCaptor.capture(), isNull());
+
+        List<SignalThresholdInfo> capturedInfos = signalThresholdInfoCaptor.getValue();
+        SignalThresholdInfo ssrsrqInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.NGRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_SSRSRQ)
+                .findFirst().orElse(null);
+        assertThat(ssrsrqInfo).isNotNull();
+        assertThat(ssrsrqInfo.getHysteresisDb()).isEqualTo(6);
+        assertThat(ssrsrqInfo.getHysteresisMs()).isEqualTo(6000);
+
+        SignalThresholdInfo sssinrInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                        == AccessNetworkConstants.AccessNetworkType.NGRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_SSSINR)
+                .findFirst().orElse(null);
+        assertThat(sssinrInfo).isNotNull();
+        assertThat(sssinrInfo.getHysteresisDb()).isEqualTo(7);
+        assertThat(sssinrInfo.getHysteresisMs()).isEqualTo(6000);
     }
 }

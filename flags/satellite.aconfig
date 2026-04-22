@@ -236,7 +236,7 @@ flag {
   }
 }
 
-# OWNER=tnd TARGET=26Q2
+# OWNER=tnd TARGET=26Q3
 flag {
   name: "new_satellite_icon"
   namespace: "telephony"
@@ -312,4 +312,16 @@ flag {
   metadata {
     purpose: PURPOSE_FEATURE
   }
+}
+
+# OWNER=tnd TARGET=26Q4
+flag {
+  name: "satellite_signal_hysteresis_thresholds"
+  namespace: "telephony"
+  description: "This flag controls the changes for the new satellite APIs for signal hysteresis thresholds"
+  bug: "502965159"
+  metadata {
+    purpose: PURPOSE_FEATURE
+  }
+  is_exported: true
 }
