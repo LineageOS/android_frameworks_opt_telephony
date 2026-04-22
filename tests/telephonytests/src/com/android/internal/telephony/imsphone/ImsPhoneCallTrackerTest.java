@@ -70,6 +70,7 @@ import static org.mockito.Mockito.when;
 import android.annotation.Nullable;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.NetworkStats;
@@ -125,6 +126,7 @@ import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.SrvccConnection;
+import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.d2d.RtpTransport;
 import com.android.internal.telephony.imsphone.ImsPhoneCallTracker.VtDataUsageProvider;
@@ -511,6 +513,22 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         mConnectorListener.connectionReady(mImsManager, SUB_0);
         processAllMessages();
         verify(mImsManager, times(2)).updateImsServiceConfig();
+    }
+
+    @Test
+    @SmallTest
+    public void testEcbmExitNotifiesConnections() throws Exception {
+        // Create a mock connection
+        ImsPhoneConnection mockConnection = mock(ImsPhoneConnection.class);
+        mCTUT.mForegroundCall.addConnection(mockConnection);
+
+        // Send ECBM exit intent
+        Intent intent = new Intent(TelephonyIntents.ACTION_EMERGENCY_CALLBACK_MODE_CHANGED);
+        intent.putExtra(TelephonyManager.EXTRA_PHONE_IN_ECM_STATE, false);
+        mBroadcastReceiver.onReceive(mContext, intent);
+
+        // Verify connection is notified
+        verify(mockConnection).onExitedEcmMode();
     }
 
     @Test
