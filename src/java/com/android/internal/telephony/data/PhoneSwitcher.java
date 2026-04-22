@@ -1560,9 +1560,7 @@ public class PhoneSwitcher extends Handler {
         removeMessages(EVENT_NETWORK_AVAILABLE);
 
         mPendingSwitchSubId = INVALID_SUBSCRIPTION_ID;
-
-        if (mFlags.adsRespectOwnersPreference()
-                && switchReason == DataSwitch.Reason.DATA_SWITCH_REASON_CBRS) {
+        if (switchReason == DataSwitch.Reason.DATA_SWITCH_REASON_CBRS) {
             logl("mOpportunisticSetDataSubId updated to " + subId);
             // When setOpportunisticDataSubscription is called, update the persistent preference.
             mOpportunisticSetDataSubId = subId;
@@ -1844,10 +1842,7 @@ public class PhoneSwitcher extends Handler {
     /**
      * @return The opportunistic data subscription id that carrier/system set preferred.
      */
-    public int getOpportunisticSetDataSubId() {
-        return mFlags.adsRespectOwnersPreference() ? mOpportunisticSetDataSubId :
-                SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
-    }
+    public int getOpportunisticSetDataSubId() { return mOpportunisticSetDataSubId; }
 
     public void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
         final IndentingPrintWriter pw = new IndentingPrintWriter(writer, "  ");
