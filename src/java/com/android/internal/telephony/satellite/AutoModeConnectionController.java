@@ -19,12 +19,14 @@ import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
 import android.os.AsyncResult;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.telephony.SubscriptionManager;
 import android.telephony.satellite.SatelliteManager;
 import android.util.Log;
 
 import com.android.internal.telephony.Phone;
+import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.Flags;
 
 import java.util.ArrayList;
@@ -52,10 +54,14 @@ import java.util.stream.Collectors;
 public class AutoModeConnectionController extends Handler {
 
     private static final String TAG = "AMConnectionController";
-    private static final int EVENT_SET_SATELLITE_PLMN_DONE = 1;
-    private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 2;
-    private static final int EVENT_SATELLITE_ENABLEMENT_DONE = 3;
+    private static final int CMD_GET_SATELLITE_ENABLED_FOR_CARRIER = 0;
+    private static final int EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE = 1;
+    private static final int EVENT_SET_SATELLITE_PLMN_DONE = 2;
+    private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 3;
+    private static final int EVENT_SATELLITE_ENABLEMENT_DONE = 4;
+
     private static AutoModeConnectionController sInstance;
+
     /**
      * Key: Subscription ID, value: the actual satellite enabled state in the modem -
      * {@code true} for enabled and {@code false} for disabled.
@@ -66,8 +72,30 @@ public class AutoModeConnectionController extends Handler {
 
     /**
      * Private constructor to enforce singleton usage.
+     * Initializes the controller and requests the initial satellite enablement status
+     * from the modem for all available phones.
+     *
+     * @param looper The looper for the handler.
      */
-    private AutoModeConnectionController() {
+    private AutoModeConnectionController(@NonNull Looper looper) {
+        super(looper);
+        Log.d(TAG,
+                "Initializing AutoModeConnectionController and pre-populating enablement cache.");
+        for (Phone phone : PhoneFactory.getPhones()) {
+            obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, phone).sendToTarget();
+        }
+    }
+
+    /**
+     * Create the AutoModeConnectionController singleton instance with a specific Looper.
+     *
+     * @param looper The looper to use for the controller.
+     */
+    public static void make(@NonNull Looper looper) {
+        if (sInstance == null) {
+            Log.d(TAG, "make: initializing AutoModeConnectionController with looper");
+            sInstance = new AutoModeConnectionController(looper);
+        }
     }
 
     /**
@@ -77,8 +105,7 @@ public class AutoModeConnectionController extends Handler {
      */
     public static AutoModeConnectionController getInstance() {
         if (sInstance == null) {
-            Log.e(TAG, "getInstance: Initializing AutoModeConnectionController.");
-            sInstance = new AutoModeConnectionController();
+            Log.e(TAG, "getInstance: AutoModeConnectionController was not yet initialized.");
         }
         return sInstance;
     }
@@ -91,77 +118,159 @@ public class AutoModeConnectionController extends Handler {
      */
     @Override
     public void handleMessage(Message msg) {
-        AsyncResult ar = (AsyncResult) msg.obj;
-        AutoModeConnectionControllerRequest request =
-                (AutoModeConnectionControllerRequest) ar.userObj;
-        if (request == null) {
-            Log.e(TAG, "handleMessage: request is null for msg.what=" + msg.what
-                    + ". Aborting processing.");
-            return;
-        }
-
-        int subId = request.mSubId;
+        AsyncResult ar;
+        int subId;
         int error;
 
         switch (msg.what) {
-            case EVENT_SET_SATELLITE_PLMN_DONE:
-                Log.d(TAG, "handleMessage: subId=" + subId
-                        + ", Received EVENT_SET_SATELLITE_PLMN_DONE");
-                request.plmnDone = true;
+            case CMD_GET_SATELLITE_ENABLED_FOR_CARRIER: {
+                Phone phone = (Phone) msg.obj;
+                subId = phone.getSubId();
+                int simSlot = SubscriptionManager.getSlotIndex(subId);
+                Log.d(TAG, "handleMessage: event=CMD_GET_SATELLITE_ENABLED_FOR_CARRIER"
+                        + ", subId=" + subId
+                        + ", simSlot=" + simSlot);
+                Message onCompleted = obtainMessage(EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE,
+                        subId);
+                phone.isSatelliteEnabledForCarrier(simSlot, onCompleted);
+                break;
+            }
+
+            case EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE: {
+                ar = (AsyncResult) msg.obj;
+
+                if (ar.result == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
+                            + ", result=" + null);
+                } else {
+                    subId = (int) ar.userObj;
+                    error = SatelliteServiceUtils.getSatelliteError(
+                            ar, "isSatelliteEnabledForCarrier");
+                    boolean isEnabled = (Boolean) ar.result;
+                    if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
+                        Log.d(TAG, "handleMessage:"
+                                + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
+                                + ", subId=" + subId
+                                + ", isEnabled=" + isEnabled);
+                        updateSatelliteAttachEnabledStatusForSubId(subId, isEnabled);
+                    } else {
+                        Log.e(TAG, "handleMessage:"
+                                + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
+                                + ", subId=" + subId
+                                + ", error=" + error);
+                    }
+                }
+                break;
+            }
+
+            case EVENT_SET_SATELLITE_PLMN_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_SATELLITE_PLMN_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_SET_SATELLITE_PLMN_DONE"
+                        + ", subId=" + subId);
                 error = SatelliteServiceUtils.getSatelliteError(ar, "setSatellitePlmnInfo");
 
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
-                    Log.d(TAG, "EVENT_SET_SATELLITE_PLMN_DONE: subId=" + subId
-                            + ", Success");
-                    request.plmnSuccess = true;
+                    Log.d(TAG, "handleMessage:"
+                            + " event=EVENT_SET_SATELLITE_PLMN_DONE"
+                            + ", subId=" + subId
+                            + ", result=Success");
+                    request.onPlmnConfigurationDone(true);
                 } else {
-                    Log.e(TAG, "EVENT_SET_SATELLITE_PLMN_DONE: subId=" + subId
-                            + ", Failed with error=" + error);
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_SATELLITE_PLMN_DONE"
+                            + ", subId=" + subId
+                            + ", error=" + error);
+                    request.onPlmnConfigurationDone(false);
                 }
                 evaluateIfPLMNConfigurationComplete(request);
                 break;
+            }
 
-            case EVENT_SET_SATELLITE_NETWORK_INFO_DONE:
-                Log.d(TAG, "handleMessage: subId=" + subId
-                        + ", Received EVENT_SET_SATELLITE_NETWORK_INFO_DONE");
-                request.networkInfoDone = true;
+            case EVENT_SET_SATELLITE_NETWORK_INFO_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
+                        + ", subId=" + subId);
                 error = SatelliteServiceUtils.getSatelliteError(ar, "setSatelliteNetworkInfo");
 
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
-                    Log.d(TAG, "EVENT_SET_SATELLITE_NETWORK_INFO_DONE: subId=" + subId
-                            + ", Success");
-                    request.networkInfoSuccess = true;
+                    Log.d(TAG, "handleMessage:"
+                            + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
+                            + ", subId=" + subId
+                            + ", result=Success");
+                    request.onNetworkInfoConfigurationDone(true);
                 } else {
-                    Log.e(TAG, "EVENT_SET_SATELLITE_NETWORK_INFO_DONE: subId=" + subId
-                            + ", Failed with error=" + error);
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
+                            + ", subId=" + subId
+                            + ", error=" + error);
+                    request.onNetworkInfoConfigurationDone(false);
                 }
                 evaluateIfPLMNConfigurationComplete(request);
                 break;
+            }
 
-            case EVENT_SATELLITE_ENABLEMENT_DONE:
-                Log.d(TAG, "handleMessage: subId=" + subId
-                        + ", Received EVENT_SATELLITE_ENABLEMENT_DONE");
+            case EVENT_SATELLITE_ENABLEMENT_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
+                        + ", subId=" + subId);
                 // Determine the satellite error code from the final enablement step
                 error = SatelliteServiceUtils.getSatelliteError(ar,
                         "setSatelliteEnabledForCarrier");
 
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
-                    Log.d(TAG, "EVENT_SATELLITE_ENABLEMENT_DONE: subId=" + subId
-                            + ", Orchestration successful.");
+                    Log.d(TAG, "handleMessage:"
+                            + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
+                            + ", subId=" + subId
+                            + ", result=success");
                     updateSatelliteAttachEnabledStatusForSubId(subId,
                             request.mIsSatelliteExpectedToBeEnabled);
                 } else {
-                    Log.e(TAG, "EVENT_SATELLITE_ENABLEMENT_DONE: subId=" + subId
-                            + ", Failed with error=" + error);
-                    removeSatelliteAttachEnabledStatusForSubId(subId);
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
+                            + ", subId=" + subId
+                            + ", error=" + error);
                 }
+                obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
+                        .sendToTarget();
 
                 // Invoke the callback with the resulting error code to finalize the request
                 request.mCallback.accept(error);
                 break;
+            }
 
             default:
-                Log.w(TAG, "handleMessage: Unexpected message code=" + msg.what);
+                Log.w(TAG, "handleMessage: Unknown event=" + msg.what);
                 break;
         }
     }
@@ -218,30 +327,11 @@ public class AutoModeConnectionController extends Handler {
                 subId, allPlmnList, allowedPlmnList,
                 isSatelliteExpectedToBeEnabled, supportedTechMap, phone, callback);
 
-        // Step 1: Configure the satellite PLMNs and Network Info for the carrier.
+        // Configure the satellite PLMNs and Network Info for the carrier.
         // Both commands are dispatched asynchronously.
         Log.d(TAG, "setupSatelliteConnection: subId=" + subId
                 + ", Initiating PLMN configuration for carrier.");
         configureSatellitePlmnForCarrier(request);
-    }
-
-    /**
-     * Updates the local cached status of satellite attach enablement for a given subscription.
-     *
-     * @param subId     The subscription ID.
-     * @param isEnabled The enablement status to cache.
-     */
-    private void updateSatelliteAttachEnabledStatusForSubId(int subId, boolean isEnabled) {
-        mSatelliteAttachEnabledStatusPerSub.put(subId, isEnabled);
-    }
-
-    /**
-     * Removes the cached satellite attach enablement status for a given subscription.
-     *
-     * @param subId The subscription ID to remove from the cache.
-     */
-    private void removeSatelliteAttachEnabledStatusForSubId(int subId) {
-        mSatelliteAttachEnabledStatusPerSub.remove(subId);
     }
 
     /**
@@ -256,18 +346,18 @@ public class AutoModeConnectionController extends Handler {
     }
 
     /**
-     * Checks if there is a cached satellite attach enablement status for a given subscription.
+     * Updates the local cached status of satellite attach enablement for a given subscription.
      *
-     * @param subId The subscription ID.
-     * @return {@code true} if a status is cached, {@code false} otherwise.
+     * @param subId     The subscription ID.
+     * @param isEnabled The enablement status to cache.
      */
-    public boolean hasSatelliteAttachEnabledStatusForSubId(int subId) {
-        return mSatelliteAttachEnabledStatusPerSub.containsKey(subId);
+    private void updateSatelliteAttachEnabledStatusForSubId(int subId, boolean isEnabled) {
+        mSatelliteAttachEnabledStatusPerSub.put(subId, isEnabled);
     }
 
     /**
      * Configures the satellite PLMN and network info for the given carrier.
-     * If NR-NTN is enabled, this also dispatches the setSatelliteNetworkInfo command.
+     * Both setSatellitePlmn and setSatelliteNetworkInfo commands are dispatched to the modem.
      *
      * @param request The AutoModeConnectionControllerRequest holding the state of the operation.
      */
@@ -284,7 +374,7 @@ public class AutoModeConnectionController extends Handler {
                     obtainMessage(EVENT_SET_SATELLITE_PLMN_DONE, request));
 
             Log.d(TAG, "configureSatellitePlmnForCarrier: subId=" + subId
-                    + ", NR NTN is enabled. Configuring SatelliteNetworkInfo.");
+                    + ", Configuring SatelliteNetworkInfo.");
 
             // If satellite is being disabled, we clear the allowed PLMN list in the NetworkInfo
             List<String> actualAllowedPlmnList =
@@ -329,33 +419,23 @@ public class AutoModeConnectionController extends Handler {
     private void evaluateIfPLMNConfigurationComplete(AutoModeConnectionControllerRequest request) {
         int subId = request.mSubId;
 
-        boolean isSetPlmnSuccess;
-        boolean isSetPlmnCompleted;
-
-        // We consider the entire configuration phase successful if AT LEAST ONE
-        // of the configuration commands (PLMN or NetworkInfo) succeeded.
-        // This provides robustness against modems that might not support the newer NetworkInfo API.
-        isSetPlmnSuccess = request.plmnSuccess || request.networkInfoSuccess;
-        isSetPlmnCompleted = request.plmnDone && request.networkInfoDone;
-
-        // 1. Wait for both async operations to report back (success or failure).
-        if (!isSetPlmnCompleted) {
+        // Wait for both async operations to report back (success or failure).
+        if (!request.isSatellitePlmnConfigurationComplete()) {
             Log.d(TAG, "evaluateIfPLMNConfigurationComplete: subId=" + subId
-                    + ", Configurations pending: setSatellitePlmnDone=" + request.plmnDone
-                    + ", setSatelliteNetworkInfoDone=" + request.networkInfoDone);
+                    + ", Configurations pending.");
             return;
         }
 
-        // 2. Both configuration steps are done. If either succeeded, we can proceed
+        // Both configuration steps are done. If either succeeded, we can proceed
         // to actually enabling/disabling the satellite attach state in the modem.
-        if (isSetPlmnSuccess) {
+        if (request.isSatellitePlmnConfigurationSuccessful()) {
             Log.d(TAG, "evaluateIfPLMNConfigurationComplete: subId=" + subId
                     + ", Required configurations set successfully."
                     + " Proceeding to modem enablement.");
             setSatelliteEnabledForCarrier(request);
         } else {
-            // 3. Both completed, but NEITHER succeeded. This is a fatal modem error for the
-            // request.
+            // Both completed, but NEITHER succeeded (or failed prematurely).
+            // This is a fatal modem error for the request.
             Log.e(TAG, "evaluateIfPLMNConfigurationComplete: subId=" + subId
                     + ", All configurations failed. Aborting orchestration.");
             request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_MODEM_ERROR);
@@ -410,10 +490,10 @@ public class AutoModeConnectionController extends Handler {
         private final Consumer<Integer> mCallback;
 
         // State tracking variables for asynchronous responses
-        public boolean plmnDone = false;
-        public boolean networkInfoDone = false;
-        public boolean plmnSuccess = false;
-        public boolean networkInfoSuccess = false;
+        private boolean mPlmnDone = false;
+        private boolean mNetworkInfoDone = false;
+        private boolean mPlmnSuccess = false;
+        private boolean mNetworkInfoSuccess = false;
 
         AutoModeConnectionControllerRequest(
                 int subId,
@@ -433,6 +513,24 @@ public class AutoModeConnectionController extends Handler {
             this.mCallback = callback;
         }
 
+        public void onPlmnConfigurationDone(boolean success) {
+            mPlmnDone = true;
+            mPlmnSuccess = success;
+        }
+
+        public void onNetworkInfoConfigurationDone(boolean success) {
+            mNetworkInfoDone = true;
+            mNetworkInfoSuccess = success;
+        }
+
+        public boolean isSatellitePlmnConfigurationComplete() {
+            return mPlmnDone && mNetworkInfoDone;
+        }
+
+        public boolean isSatellitePlmnConfigurationSuccessful() {
+            return mPlmnSuccess || mNetworkInfoSuccess;
+        }
+
         @Override
         public String toString() {
             return "AutoModeConnectionControllerRequest{"
@@ -442,10 +540,10 @@ public class AutoModeConnectionController extends Handler {
                     + ", mIsSatelliteExpectedToBeEnabled=" + mIsSatelliteExpectedToBeEnabled
                     + ", mSupportedTechMap=" + mSupportedTechMap
                     + ", mPhone=" + mPhone.getPhoneId()
-                    + ", plmnDone=" + plmnDone
-                    + ", networkInfoDone=" + networkInfoDone
-                    + ", plmnSuccess=" + plmnSuccess
-                    + ", networkInfoSuccess=" + networkInfoSuccess
+                    + ", mPlmnDone=" + mPlmnDone
+                    + ", mNetworkInfoDone=" + mNetworkInfoDone
+                    + ", mPlmnSuccess=" + mPlmnSuccess
+                    + ", mNetworkInfoSuccess=" + mNetworkInfoSuccess
                     + '}';
         }
     }
