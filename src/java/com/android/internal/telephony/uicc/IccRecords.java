@@ -340,8 +340,17 @@ public abstract class IccRecords extends Handler implements IccConstants {
     public void setCarrierTestOverride(String mccmnc, String imsi, String iccid, String gid1,
             String gid2, String pnn, String spn)  {
         mCarrierTestOverride.override(mccmnc, imsi, iccid, gid1, gid2, pnn, spn);
-        mTelephonyManager.setSimOperatorNameForPhone(mParentApp.getPhoneId(), spn);
-        mTelephonyManager.setSimOperatorNumericForPhone(mParentApp.getPhoneId(), mccmnc);
+        if (CarrierTestOverride.isClearOverride(mccmnc, imsi, iccid, gid1, gid2, pnn, spn)) {
+            // Restore real values from SIM records
+            mTelephonyManager.setSimOperatorNameForPhone(mParentApp.getPhoneId(),
+                    getServiceProviderName());
+            mTelephonyManager.setSimOperatorNumericForPhone(mParentApp.getPhoneId(),
+                    getOperatorNumeric());
+        } else {
+            mTelephonyManager.setSimOperatorNameForPhone(mParentApp.getPhoneId(), spn);
+            mTelephonyManager.setSimOperatorNumericForPhone(mParentApp.getPhoneId(), mccmnc);
+        }
+
         mRecordsOverrideRegistrants.notifyRegistrants();
     }
 

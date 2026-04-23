@@ -157,9 +157,21 @@ public class CarrierTestOverride {
         }
     }
 
+    /**
+     * Returns true if all override parameters are null, indicating override clear operation.
+     */
+    static boolean isClearOverride(String mccmnc, String imsi, String iccid, String gid1,
+            String gid2, String pnn, String spn) {
+        return mccmnc == null && imsi == null && iccid == null && gid1 == null
+                && gid2 == null && pnn == null && spn == null;
+    }
+
     void override(String mccmnc, String imsi, String iccid, String gid1, String gid2, String pnn,
             String spn) {
-        mCarrierTestParamMap.put(CARRIER_TEST_XML_ITEM_KEY_STRING_ISINTESTMODE, "true");
+
+        boolean isClear = isClearOverride(mccmnc, imsi, iccid, gid1, gid2, pnn, spn);
+        mCarrierTestParamMap.put(CARRIER_TEST_XML_ITEM_KEY_STRING_ISINTESTMODE,
+                isClear ? "false" : "true");
         mCarrierTestParamMap.put(CARRIER_TEST_XML_ITEM_KEY_STRING_MCCMNC, mccmnc);
         mCarrierTestParamMap.put(CARRIER_TEST_XML_ITEM_KEY_STRING_IMSI, imsi);
         mCarrierTestParamMap.put(CARRIER_TEST_XML_ITEM_KEY_STRING_ICCID, iccid);
