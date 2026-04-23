@@ -82,10 +82,10 @@ public class UpsellNotificationController extends Handler {
     private static final int EVENT_ACTION_UPSELL_CLICKED = 4;
     private static final int EVENT_ACTION_UPSELL_DISMISSED = 5;
     private static final int EVENT_ACTION_UPSELL_SUPPRESSED = 6;
-    private static final int EVENT_HYSTERESIS_TIMER_EXPIRED = 7;
+    private static final int EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED = 7;
     private static final int EVENT_SCAN_RETRY_TIMER_EXPIRED = 8;
-    private static final int EVENT_TN_NETWORK_RESTORED = 9;
-    private static final int EVENT_UPSELL_NOTI_INIT = 10;
+    private static final int EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED = 9;
+    private static final int EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT = 10;
 
     /** Notification constants */
     private static final int NOTIFICATION_ID = SatelliteController.NOTIFICATION_ID;
@@ -97,6 +97,19 @@ public class UpsellNotificationController extends Handler {
     @Nullable
     private PersistentLogger mPersistentLogger;
 
+    private enum SatelliteUpsellNotificationEligibility {
+        ELIGIBLE,
+        INELIGIBLE_AIRPLANE_MODE,
+        INELIGIBLE_CARRIER_NOT_SUPPORTED,
+        INELIGIBLE_NOT_ACTIVE_DATA_SUB,
+        INELIGIBLE_NOT_ENTITLED,
+        INELIGIBLE_ALREADY_HAS_PLAN,
+        INELIGIBLE_NO_ENROLLABLE_PLANS,
+        INELIGIBLE_TN_RESTORED,
+        INELIGIBLE_USER_SUPPRESSED,
+        INELIGIBLE_THROTTLED
+    }
+
     /** Intent Actions */
     private static final String ACTION_UPSELL_CLICKED =
             "com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED";
@@ -107,7 +120,6 @@ public class UpsellNotificationController extends Handler {
 
     /** Map for holding carrier configs per subscription, Key: subId, Value: PersistableBundle. */
     private final Map<Integer, PersistableBundle> mCarrierConfigMap = new ConcurrentHashMap<>();
-
 
     @VisibleForTesting
     public UpsellNotificationController(Context context, Looper looper, FeatureFlags featureFlags) {
@@ -129,7 +141,8 @@ public class UpsellNotificationController extends Handler {
                     context,
                     WorkerThread.get().getLooper(),
                     featureFlags);
-            sInstance.sendMessage(sInstance.obtainMessage(EVENT_UPSELL_NOTI_INIT));
+            sInstance.sendMessage(
+                    sInstance.obtainMessage(EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT));
         }
         return sInstance;
     }
@@ -152,12 +165,23 @@ public class UpsellNotificationController extends Handler {
     @Override
     public void handleMessage(Message msg) {
         switch (msg.what) {
-            case EVENT_UPSELL_NOTI_INIT -> {
-                logd("EVENT_UPSELL_NOTI_INIT");
+            case EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT -> {
+                logd("EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT");
                 init();
             }
-            case EVENT_SERVICE_STATE_CHANGED -> logd("EVENT_SERVICE_STATE_CHANGED");
-            case EVENT_ACTIVE_DATA_SUB_CHANGED -> logd("EVENT_ACTIVE_DATA_SUB_CHANGED");
+
+            case EVENT_SERVICE_STATE_CHANGED -> {
+                logd("EVENT_SERVICE_STATE_CHANGED");
+                evaluateSatelliteUpsellNotification(mActiveDataSubId.get());
+            }
+
+            case EVENT_ACTIVE_DATA_SUB_CHANGED -> {
+                logd("EVENT_ACTIVE_DATA_SUB_CHANGED");
+                int subId = msg.arg1;
+                mActiveDataSubId.set(subId);
+                evaluateSatelliteUpsellNotification(subId);
+            }
+
             case EVENT_CARRIER_CONFIG_CHANGED -> {
                 logd("EVENT_CARRIER_CONFIG_CHANGED");
                 SomeArgs args = (SomeArgs) msg.obj;
@@ -171,16 +195,30 @@ public class UpsellNotificationController extends Handler {
                     args.recycle();
                 }
             }
+
             case EVENT_ACTION_UPSELL_CLICKED -> logd("EVENT_ACTION_UPSELL_CLICKED");
             case EVENT_ACTION_UPSELL_DISMISSED -> logd("EVENT_ACTION_UPSELL_DISMISSED");
             case EVENT_ACTION_UPSELL_SUPPRESSED -> logd("EVENT_ACTION_UPSELL_SUPPRESSED");
-            case EVENT_HYSTERESIS_TIMER_EXPIRED -> logd("EVENT_HYSTERESIS_TIMER_EXPIRED");
-            case EVENT_TN_NETWORK_RESTORED -> {
-                logd("EVENT_TN_NETWORK_RESTORED");
-                if (msg.arg1 == mActiveDataSubId.get()) {
-                    updateNotificationVisibility(msg.arg1, false);
+
+            case EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED -> {
+                int subId = msg.arg1;
+                logd("EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED: subId=" + subId);
+                handleEventSatelliteUpsellOosHysteresisTimerExpired(subId);
+            }
+
+            case EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED -> {
+                logd("EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED");
+                int subId = msg.arg1;
+                if (subId == mActiveDataSubId.get()) {
+                    updateSatelliteUpsellNotificationVisibility(subId, false);
+                } else {
+                    plogd("EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED: "
+                            + "subId mismatch (subId=" + subId
+                            + ", mActiveDataSubId=" + mActiveDataSubId + "). "
+                            + "Ignoring timer expiration.");
                 }
             }
+
             case EVENT_SCAN_RETRY_TIMER_EXPIRED -> logd("EVENT_SCAN_RETRY_TIMER_EXPIRED");
             default -> loge("Unexpected message: " + msg.what);
         }
@@ -213,7 +251,7 @@ public class UpsellNotificationController extends Handler {
                 });
     }
 
-    /* Registers a listener to detect and handle changes in carrier configuration for the subId */
+    /** Registers a listener to detect and handle changes in carrier configuration for the subId */
     private void registerCarrierConfigChangeListener() {
         if (mCarrierConfigManager != null) {
             mCarrierConfigManager.registerCarrierConfigChangeListener(mExecutor,
@@ -230,7 +268,7 @@ public class UpsellNotificationController extends Handler {
         }
     }
 
-    /*  A broadcast receiver that handles user interactions with the upsell notification */
+    /**  A broadcast receiver that handles user interactions with the upsell notification */
     private final BroadcastReceiver mNotificationInteractionBroadcastReceiver =
             new BroadcastReceiver() {
                 @Override
@@ -254,11 +292,11 @@ public class UpsellNotificationController extends Handler {
                         case ACTION_UPSELL_CLICKED ->
                                 sendMessageAsync(EVENT_ACTION_UPSELL_CLICKED, subId);
                         case ACTION_UPSELL_DISMISSED ->
-                            sendMessageAsync(EVENT_ACTION_UPSELL_DISMISSED, subId);
+                                sendMessageAsync(EVENT_ACTION_UPSELL_DISMISSED, subId);
                         case ACTION_UPSELL_SUPPRESSED ->
-                            sendMessageAsync(EVENT_ACTION_UPSELL_SUPPRESSED, subId);
+                                sendMessageAsync(EVENT_ACTION_UPSELL_SUPPRESSED, subId);
                         default ->
-                            plogd("Unknown notification action: " + intentAction);
+                                plogd("Unknown notification action: " + intentAction);
                     }
                 }
             };
@@ -274,7 +312,7 @@ public class UpsellNotificationController extends Handler {
         logd("registerNotificationInteractionReceiver registered.");
     }
 
-    /* Loads and caches the upsell-related carrier configuration values for a specific sub id */
+    /** Loads and caches the upsell-related carrier configuration values for a specific sub id */
     private void loadCarrierConfigsForSubId(int subId) {
         if (mCarrierConfigManager == null) {
             loge("loadCarrierConfigsForSubId: mCarrierConfigManager is null return");
@@ -312,34 +350,29 @@ public class UpsellNotificationController extends Handler {
         loadCarrierConfigsForSubId(subId);
     }
 
-    private boolean isUpsellEligible(int subId) {
-        logd("isUpsellEligible: subId=" + subId);
-        // TODO: Implement CarrierConfig and Eligibility checks in subsequent CLs.
-        return false;
-    }
-
     /**
      * Updates the visibility of the upsell notification for a specific subscription ID.
      *
-     * @param subId   The subscription ID for which to update notification visibility.
-     * @param visible {@code true} to display the notification, {@code false} to cancel it.
+     * @param subId The subscription ID for which to update notification visibility.
+     * @param shouldShowNotification {@code true} to display the notification, {@code false} to
+     *                               cancel it.
      */
-    public void updateNotificationVisibility(int subId, boolean visible) {
-        logd("updateNotificationVisibility: " + visible);
-        if (visible) {
-            if (!isUpsellEligible(subId)) {
+    public void updateSatelliteUpsellNotificationVisibility(
+            int subId, boolean shouldShowNotification) {
+        logd("updateSatelliteUpsellNotificationVisibility: " + shouldShowNotification);
+        if (shouldShowNotification) {
+            if (!isSatelliteUpsellNotificationEligible(subId)) {
                 logd("Not allowed for subId: " + subId);
                 return;
             }
-            displayUpsellNotification(subId);
+            displaySatelliteUpsellNotification(subId);
         } else {
-            cancelUpsellNotification(subId);
+            cancelSatelliteUpsellNotification(subId);
         }
     }
 
-    private void createNotificationChannel() {
-        logd("createNotificationChannel");
-
+    private void createSatelliteUpsellNotificationChannel() {
+        logd("createSatelliteUpsellNotificationChannel");
         if (mNotificationManager == null) {
             logd("mNotificationManager is null");
             return;
@@ -352,12 +385,12 @@ public class UpsellNotificationController extends Handler {
         channel.setSound(null, null);
         channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         mNotificationManager.createNotificationChannel(channel);
-        logd("createNotificationChannel: success");
+        logd("createSatelliteUpsellNotificationChannel: success");
     }
 
-    private void displayUpsellNotification(int subId) {
-        logd("displayUpsellNotification: " + subId);
-        createNotificationChannel();
+    private void displaySatelliteUpsellNotification(int subId) {
+        logd("displaySatelliteUpsellNotification: " + subId);
+        createSatelliteUpsellNotificationChannel();
         Notification.Builder builder = new Notification.Builder(mContext, NOTIFICATION_CHANNEL_ID)
                 // TODO (b/473657577): Update with final strings once available.
                 .setContentTitle(mContext.getString(R.string.satellite_upsell_notification_title))
@@ -367,18 +400,43 @@ public class UpsellNotificationController extends Handler {
                 .setColor(mContext.getColor(
                         com.android.internal.R.color.system_notification_accent_color))
                 .setVisibility(Notification.VISIBILITY_PUBLIC);
-
-        // TODO : Action 1: 'Learn More'
-        // TODO : Action 2: 'Don't show again'
-        // TODO : Action 3: Dismissing/swiping out
-
+        // TODO (b/473922125) :
+        //  Action 1: 'Learn More', Action 2: 'Don't show again', Action 3: Dismissing/swiping out
         mNotificationManager.notifyAsUser(
                 NOTIFICATION_TAG, NOTIFICATION_ID, builder.build(), UserHandle.ALL);
         mIsNotificationShowing.set(true);
     }
 
-    private void cancelUpsellNotification(int subId) {
-        logd("cancelUpsellNotification: " + subId);
+    /**
+     * Evaluates satellite upsell notification eligibility and
+     * triggers an event on status transition
+     */
+    private void evaluateSatelliteUpsellNotification(int subId) {
+        plogd("evaluateSatelliteUpsellNotification: subId=" + subId);
+        // TODO :: implement on next CL.
+    }
+
+    /**
+     * Processes the expiration of the hysteresis timer by validating eligibility and
+     * triggering either an immediate notification or a satellite network scan
+     */
+    private void handleEventSatelliteUpsellOosHysteresisTimerExpired(int subId) {
+        logd("handleEventSatelliteUpsellOosHysteresisTimerExpired: subId=" + subId);
+        // TODO b/473922118 : Notification throttle and NtnLimitedService or trigger network scan.
+    }
+
+    /**
+     * Verifies overall eligibility for displaying a satellite upsell notification by validating
+     * carrier support, entitlement status, network conditions, and user preferences.
+     */
+    private boolean isSatelliteUpsellNotificationEligible(int subId) {
+        logd("isSatelliteUpsellNotificationEligible: subId=" + subId);
+        // TODO :: implement on next CL.
+        return false;
+    }
+
+    private void cancelSatelliteUpsellNotification(int subId) {
+        logd("cancelSatelliteUpsellNotification: " + subId);
         if (mNotificationManager != null) {
             mNotificationManager.cancelAsUser(NOTIFICATION_TAG, NOTIFICATION_ID, UserHandle.ALL);
         }
