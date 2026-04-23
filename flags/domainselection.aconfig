@@ -75,6 +75,17 @@ flag {
 
 #OWNER=hwangoo TARGET=26Q3
 flag {
+    name: "disconnect_other_domain_calls_on_emergency_redial"
+    namespace: "telephony"
+    description: "Ensures that active calls on a different domain are disconnected when an emergency call is redialed following domain reselection."
+    bug:"502363778"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+#OWNER=hwangoo TARGET=26Q3
+flag {
     name: "enforce_emergency_exit_multi_call"
     namespace: "telephony"
     description: "Ensures emergency mode exit even when an emergency connection is not properly managed due to a second emergency call."
