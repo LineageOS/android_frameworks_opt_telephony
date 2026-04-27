@@ -1513,6 +1513,7 @@ public class NetworkTypeController extends StateMachine {
             mRatchetedNrBandwidths = nrBandwidths;
             mRatchetedNrBands = nrBands;
             if (mDoesPccListIndicateIdle
+                    && isPccListDormant(physicalChannelConfigs)
                     && anchorNrCellId != mLastAnchorNrCellId
                     && isUsingPhysicalChannelConfigForRrcDetection()
                     && !mPrimaryCellChangedWhileIdle
@@ -1950,6 +1951,23 @@ public class NetworkTypeController extends StateMachine {
 
     private boolean isUsingPhysicalChannelConfigForRrcDetection() {
         return mIsPhysicalChannelConfig16Supported && !mIsUsingUserDataForRrcDetection;
+    }
+
+    private boolean isPccListDormant(List<PhysicalChannelConfig> physicalChannelConfigs) {
+        if (physicalChannelConfigs == null || physicalChannelConfigs.isEmpty()) {
+            return true;
+        }
+
+        for (PhysicalChannelConfig config : physicalChannelConfigs) {
+            if (config.getContextIds().length > 0) {
+                if (DBG) {
+                    log("isPccListDormant: found active context IDs "
+                                    + Arrays.toString(config.getContextIds()));
+                }
+                return false;
+            }
+        }
+        return true;
     }
 
     protected void log(String s) {

@@ -2619,4 +2619,57 @@ public class NetworkTypeControllerTest extends TelephonyTest {
         assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
                 mNetworkTypeController.getOverrideNetworkType());
     }
+
+    @Test
+    public void testEventPhysicalChannelConfigChangedDuringEpsfb() throws Exception {
+        // Start in 5G NR connected state
+        testTransitionToCurrentStateNrConnected();
+
+        // 1. Enter RRC Idle on 5G NR
+        List<PhysicalChannelConfig> pccList = new ArrayList<>();
+        doReturn(pccList).when(mSST).getPhysicalChannelConfigList();
+        mNetworkTypeController.sendMessage(
+                11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, pccList, null));
+        processAllMessages();
+
+        // Verify we are in NrIdleState (Dormant)
+        assertEquals("connected_rrc_idle", getCurrentState().getName());
+        assertFalse(mNetworkTypeController.areAnyTimersActive());
+
+        // 2. Trigger EPS Fallback: Move to LTE with active context IDs and a new PCI
+        // Update ServiceState to LTE
+        mNetworkRegistrationInfo =
+                new NetworkRegistrationInfo.Builder()
+                        .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                        .build();
+        doReturn(mNetworkRegistrationInfo)
+                .when(mServiceState)
+                .getNetworkRegistrationInfo(anyInt(), anyInt());
+        doReturn(NetworkRegistrationInfo.NR_STATE_NOT_RESTRICTED).when(mServiceState).getNrState();
+
+        // The new PCC indicates an active link (context IDs present)
+        PhysicalChannelConfig lteActivePcc =
+                new PhysicalChannelConfig.Builder()
+                        .setPhysicalCellId(218) // New PCI
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setCellConnectionStatus(CellInfo.CONNECTION_PRIMARY_SERVING)
+                        .setContextIds(new int[] {1}) // Active Context ID
+                        .build();
+        pccList.add(lteActivePcc);
+        doReturn(pccList).when(mSST).getPhysicalChannelConfigList();
+
+        // Inject the new PCC
+        mNetworkTypeController.sendMessage(
+                11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, pccList, null));
+        // Inject ServiceState change
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // EXPECTED: Should transition to LteConnectedState (not restricted RRC connected)
+        // because the link is active. If the fix failed, it would stay in an idle state.
+        assertEquals("not_restricted_rrc_con", getCurrentState().getName());
+    }
 }
