@@ -42,6 +42,7 @@ import android.os.PersistableBundle;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
 import android.telephony.PersistentLogger;
+import android.telephony.ServiceState;
 import android.telephony.SubscriptionManager;
 import android.telephony.SubscriptionPlan;
 import android.telephony.TelephonyManager;
@@ -73,6 +74,7 @@ public class UpsellNotificationController extends Handler {
     private final CarrierConfigManager mCarrierConfigManager;
     private final SubscriptionManager mSubscriptionManager;
     private final NotificationManager mNotificationManager;
+    private final SatelliteController mSatelliteController;
     private final FeatureFlags mFeatureFlags;
     private final AtomicInteger mActiveDataSubId = new AtomicInteger(INVALID_SUBSCRIPTION_ID);
     private final AtomicBoolean mIsNotificationShowing = new AtomicBoolean(false);
@@ -109,10 +111,9 @@ public class UpsellNotificationController extends Handler {
         INELIGIBLE_NOT_ACTIVE_DATA_SUB,
         INELIGIBLE_ALREADY_HAS_PLAN,
         INELIGIBLE_NO_ENROLLABLE_PLANS,
-        INELIGIBLE_TN_RESTORED,
+        INELIGIBLE_NETWORK_CONDITION,
         INELIGIBLE_USER_SUPPRESSED,
-        INELIGIBLE_THROTTLED,
-        INELIGIBLE_NONE
+        INELIGIBLE_THROTTLED
     }
 
     private final java.util.concurrent.atomic
@@ -140,6 +141,7 @@ public class UpsellNotificationController extends Handler {
         mCarrierConfigManager = context.getSystemService(CarrierConfigManager.class);
         mSubscriptionManager = context.getSystemService(SubscriptionManager.class);
         mNotificationManager = context.getSystemService(NotificationManager.class);
+        mSatelliteController = SatelliteController.getInstance();
         mFeatureFlags = featureFlags;
         mPersistentLogger = SatelliteServiceUtils.getPersistentLogger(context);
     }
@@ -360,63 +362,85 @@ public class UpsellNotificationController extends Handler {
         loadCarrierConfigsForSubId(subId);
     }
 
-    /**
-     * Verifies the specific reason for eligibility or ineligibility based on current device state,
-     * network conditions, and carrier configuration.
-     * @return {@link SatelliteUpsellNotificationEligibility} representing the current status.
-     */
-    private SatelliteUpsellNotificationEligibility getSatelliteUpsellNotificationEligibility(
-            int subId) {
-        // Check ineligibility reasons for dismissal the upsell notification
-        SatelliteUpsellNotificationEligibility ineligibleReason =
-                getUpsellIneligibilityReason(subId);
-        if (ineligibleReason != SatelliteUpsellNotificationEligibility.INELIGIBLE_NONE) {
-            return ineligibleReason;
+    /** Verifies if all active subscriptions are in OOS or Limited service state. */
+    private boolean isDeviceNetworkConditionEligibleForUpsellNotification() {
+        if (mSubscriptionManager == null) {
+            loge("isDeviceNetworkConditionEligibleForUpsellNotification: "
+                    + "mSubscriptionManager is null");
+            return false;
         }
+        // Check each phone network state
+        for (Phone phone : PhoneFactory.getPhones()) {
+            ServiceState ss = phone.getServiceState();
+            if (ss != null && !isServiceStateEligibleForSatelliteUpsellNotification(ss)) {
+                logd("isDeviceNetworkConditionEligibleForUpsellNotification: slot "
+                        + phone.getPhoneId() + " is not OOS");
+                return false;
+            }
+        }
+        logd("isDeviceNetworkConditionEligibleForUpsellNotification: return true");
+        return true;
+    }
 
-        // TODO : Network condition eligibility check on following cl.
+    /** Checks if the current network conditions is eligible for satellite upsell notification */
+    private boolean isServiceStateEligibleForSatelliteUpsellNotification(
+            @NonNull ServiceState serviceState) {
+        int voiceState = serviceState.getState();
+        int dataState = serviceState.getDataRegistrationState();
+        logd("isServiceStateEligibleForSatelliteUpsellNotification: voiceState=" + voiceState
+                + ", dataState=" + dataState);
 
-        // If all checks pass, the device is eligible to display the notification.
-        return SatelliteUpsellNotificationEligibility.ELIGIBLE;
+        boolean isNetworkEligible =
+                (voiceState != ServiceState.STATE_IN_SERVICE
+                        && voiceState != ServiceState.STATE_POWER_OFF)
+                && (dataState != ServiceState.STATE_IN_SERVICE
+                        && dataState != ServiceState.STATE_POWER_OFF);
+        plogd("isServiceStateEligibleForSatelliteUpsellNotification return " + isNetworkEligible);
+        return isNetworkEligible;
     }
 
     /** cases for the satellite upsell notification should be removed immediately */
-    private SatelliteUpsellNotificationEligibility getUpsellIneligibilityReason(int subId) {
+    private SatelliteUpsellNotificationEligibility getUpsellEligibilityStatus(int subId) {
         if (!isSatelliteUpsellSupportedByCarrier(subId)) {
-            logd("getUpsellIneligibilityReason: INELIGIBLE_CARRIER_NOT_SUPPORTED");
+            logd("getUpsellEligibilityStatus: INELIGIBLE_CARRIER_NOT_SUPPORTED");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_CARRIER_NOT_SUPPORTED;
         }
         if (isAirplaneModeOn()) {
-            logd("getUpsellIneligibilityReason: INELIGIBLE_AIRPLANE_MODE");
+            logd("getUpsellEligibilityStatus: INELIGIBLE_AIRPLANE_MODE");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_AIRPLANE_MODE;
         }
         if (subId != mActiveDataSubId.get()) {
-            logd("getUpsellIneligibilityReason: INELIGIBLE_NOT_ACTIVE_DATA_SUB");
+            logd("getUpsellEligibilityStatus: INELIGIBLE_NOT_ACTIVE_DATA_SUB");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_NOT_ACTIVE_DATA_SUB;
         }
         if (hasActiveSatellitePlan(subId)) {
-            logd("getUpsellIneligibilityReason: INELIGIBLE_ALREADY_HAS_PLAN");
+            logd("getUpsellEligibilityStatus: INELIGIBLE_ALREADY_HAS_PLAN");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_ALREADY_HAS_PLAN;
         }
         if (!hasEnrollableSatellitePlan(subId)) {
-            logd("getUpsellIneligibilityReason: INELIGIBLE_NO_ENROLLABLE_PLANS");
+            logd("getUpsellEligibilityStatus: INELIGIBLE_NO_ENROLLABLE_PLANS");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_NO_ENROLLABLE_PLANS;
         }
         // Checks if the user has permanently suppressed satellite upsell notifications by
         // selecting the 'Don't show again' option at previous satellite upsell notification.
         if (isSatelliteUpsellNotificationSuppressedByUser(subId)) {
-            logd("getUpsellIneligibilityReason: INELIGIBLE_USER_SUPPRESSED");
+            logd("getUpsellEligibilityStatus: INELIGIBLE_USER_SUPPRESSED");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_USER_SUPPRESSED;
         }
         // Checks if the notification should be throttled based on frequency caps
         // and cooldown periods (hours, daily, monthly) defined in the carrier configuration.
         if (isSatelliteUpsellNotificationThrottled(subId)) {
-            logd("getUpsellIneligibilityReason: INELIGIBLE_THROTTLED");
+            logd("getUpsellEligibilityStatus: INELIGIBLE_THROTTLED");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_THROTTLED;
         }
+        // Checks if the network is in NTN limited service / TN OOS / TN limited service
+        if (!isDeviceNetworkConditionEligibleForUpsellNotification()) {
+            logd("getUpsellEligibilityStatus: INELIGIBLE_NETWORK_CONDITION");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_NETWORK_CONDITION;
+        }
 
-        logd("getUpsellIneligibilityReason: INELIGIBLE_NONE, let's check network condition");
-        return SatelliteUpsellNotificationEligibility.INELIGIBLE_NONE;
+        logd("getUpsellEligibilityStatus: ELIGIBLE");
+        return SatelliteUpsellNotificationEligibility.ELIGIBLE;
     }
 
     /**
@@ -578,7 +602,6 @@ public class UpsellNotificationController extends Handler {
                 NOTIFICATION_CHANNEL_ID,
                 NOTIFICATION_CHANNEL,
                 NotificationManager.IMPORTANCE_DEFAULT);
-        mNotificationManager.createNotificationChannel(channel);
         channel.setSound(null, null);
         channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
         mNotificationManager.createNotificationChannel(channel);
@@ -617,7 +640,7 @@ public class UpsellNotificationController extends Handler {
 
         // Trigger event only when the eligibility status actually changes.
         SatelliteUpsellNotificationEligibility currentEligibilityStatus =
-                getSatelliteUpsellNotificationEligibility(subId);
+                getUpsellEligibilityStatus(subId);
         SatelliteUpsellNotificationEligibility previousEligibilityStatus =
                 mLastEligibilityStatus.getAndSet(currentEligibilityStatus);
         plogd("evaluateSatelliteUpsellNotification: "
