@@ -370,8 +370,30 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 reason.toString().contains("NOT_ACTIVE_DATA_SUB"));
         setActiveDataSubId(SUB_ID);
 
-        // TODO : handle INELIGIBLE_ALREADY_HAS_PLAN and INELIGIBLE_NO_ENROLLABLE_PLANS
-        // TODO : INELIGIBLE_USER_SUPPRESSED and INELIGIBLE_THROTTLED on following CLs.
+        // Test INELIGIBLE_ALREADY_HAS_PLAN
+        SubscriptionPlan activePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(activePlan));
+        reason = method.invoke(spyController, SUB_ID);
+        assertTrue("Should be ALREADY_HAS_PLAN",
+                reason.toString().contains("ALREADY_HAS_PLAN"));
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(Collections.emptyList());
+
+        // Test INELIGIBLE_NO_ENROLLABLE_PLANS
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.emptyList());
+        reason = method.invoke(spyController, SUB_ID);
+        assertTrue("Should be NO_ENROLLABLE_PLANS",
+                reason.toString().contains("NO_ENROLLABLE_PLANS"));
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(true);
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertNotNull("Should return an ineligibility reason", reason);
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        // TODO : handle INELIGIBLE_USER_SUPPRESSED and INELIGIBLE_THROTTLED on following CLs.
 
         reason = method.invoke(spyController, SUB_ID);
         assertTrue("Should be INELIGIBLE_NONE",

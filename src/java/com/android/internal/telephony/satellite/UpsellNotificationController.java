@@ -43,6 +43,7 @@ import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
 import android.telephony.PersistentLogger;
 import android.telephony.SubscriptionManager;
+import android.telephony.SubscriptionPlan;
 import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.util.Log;
@@ -55,6 +56,7 @@ import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.util.WorkerThread;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -97,12 +99,14 @@ public class UpsellNotificationController extends Handler {
     @Nullable
     private PersistentLogger mPersistentLogger;
 
+    private static final String PREF_KEY_SATELLITE_UPSELL_NOTIFICATION_SUPPRESSED_BY_USER_PREFIX =
+            "satellite_upsell_notification_suppressed_by_user_";
+
     private enum SatelliteUpsellNotificationEligibility {
         ELIGIBLE,
         INELIGIBLE_AIRPLANE_MODE,
         INELIGIBLE_CARRIER_NOT_SUPPORTED,
         INELIGIBLE_NOT_ACTIVE_DATA_SUB,
-        INELIGIBLE_NOT_ENTITLED,
         INELIGIBLE_ALREADY_HAS_PLAN,
         INELIGIBLE_NO_ENROLLABLE_PLANS,
         INELIGIBLE_TN_RESTORED,
@@ -390,12 +394,119 @@ public class UpsellNotificationController extends Handler {
             logd("getUpsellIneligibilityReason: INELIGIBLE_NOT_ACTIVE_DATA_SUB");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_NOT_ACTIVE_DATA_SUB;
         }
-
-        // TODO : eligibility for satellite active plan and enrollerable plan, user suppressed,
-        //  throttling checks will be on following cl.
+        if (hasActiveSatellitePlan(subId)) {
+            logd("getUpsellIneligibilityReason: INELIGIBLE_ALREADY_HAS_PLAN");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_ALREADY_HAS_PLAN;
+        }
+        if (!hasEnrollableSatellitePlan(subId)) {
+            logd("getUpsellIneligibilityReason: INELIGIBLE_NO_ENROLLABLE_PLANS");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_NO_ENROLLABLE_PLANS;
+        }
+        // Checks if the user has permanently suppressed satellite upsell notifications by
+        // selecting the 'Don't show again' option at previous satellite upsell notification.
+        if (isSatelliteUpsellNotificationSuppressedByUser(subId)) {
+            logd("getUpsellIneligibilityReason: INELIGIBLE_USER_SUPPRESSED");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_USER_SUPPRESSED;
+        }
+        // Checks if the notification should be throttled based on frequency caps
+        // and cooldown periods (hours, daily, monthly) defined in the carrier configuration.
+        if (isSatelliteUpsellNotificationThrottled(subId)) {
+            logd("getUpsellIneligibilityReason: INELIGIBLE_THROTTLED");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_THROTTLED;
+        }
 
         logd("getUpsellIneligibilityReason: INELIGIBLE_NONE, let's check network condition");
         return SatelliteUpsellNotificationEligibility.INELIGIBLE_NONE;
+    }
+
+    /**
+     * Determines if the upsell notification should be suppressed due to frequency caps
+     * or cooldown periods defined in the carrier configuration.
+     *
+     * <p>Throttling duration is determined by
+     * {@link KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT},
+     * and frequency is limited by
+     * {@link KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_DAILY_COUNT_INT}
+     * and {@link KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT}.
+     */
+    private boolean isSatelliteUpsellNotificationThrottled(int subId) {
+        logd("isSatelliteUpsellNotificationThrottled, subId=" + subId);
+        // TODO b/473922118: Throttling and Frequency Caps
+        return false;
+    }
+
+    /**
+     * Persistently saves the user's preference to restrict satellite upsell notifications for
+     * a given subscription ID in SharedPreferences.
+     */
+    private void setSatelliteUpsellNotificationSuppressedByUser(int subId, boolean suppressed) {
+        try {
+            if (mContext == null) {
+                loge("setSatelliteUpsellNotificationSuppressedByUser: Context is null");
+                return;
+            }
+            mContext.getSharedPreferences(SatelliteController.SATELLITE_SHARED_PREF,
+                            Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(PREF_KEY_SATELLITE_UPSELL_NOTIFICATION_SUPPRESSED_BY_USER_PREFIX
+                            + subId, suppressed)
+                    .apply();
+            plogd("setSatelliteUpsellNotificationSuppressedByUser: Successfully saved. subId="
+                    + subId + ", suppressed=" + suppressed);
+        } catch (Exception e) {
+            loge("setSatelliteUpsellNotificationSuppressedByUser: Failed to save for subId="
+                    + subId + ". Exception: " + e);
+        }
+    }
+
+    /**
+     * Checks if the user has permanently suppressed satellite upsell notifications
+     * by selecting the 'Don't show again' option.
+     */
+    private boolean isSatelliteUpsellNotificationSuppressedByUser(int subId) {
+        return mContext.getSharedPreferences(SatelliteController.SATELLITE_SHARED_PREF,
+                        Context.MODE_PRIVATE)
+                .getBoolean(PREF_KEY_SATELLITE_UPSELL_NOTIFICATION_SUPPRESSED_BY_USER_PREFIX
+                        + subId, false);
+    }
+
+    /** Checks if there are any satellite plans available for the user to enroll in or purchase */
+    private boolean hasEnrollableSatellitePlan(int subId) {
+        List<SubscriptionPlan> plans = mSubscriptionManager.getEnrollableSubscriptionPlans(subId);
+        for (SubscriptionPlan plan : plans) {
+            if (plan.getTypes().contains(SubscriptionPlan.PLAN_TYPE_SATELLITE)) {
+                logd("hasEnrollableSatellitePlan: found enrollable satellte plan");
+                return true;
+            }
+        }
+
+        logd("hasEnrollableSatellitePlan: not found enrollable satellte plan");
+        return false;
+    }
+
+
+    /** Checks if the subscription already has a satellite plan that is currently active */
+    private boolean hasActiveSatellitePlan(int subId) {
+        List<SubscriptionPlan> plans = mSubscriptionManager.getSubscriptionPlans(subId);
+        if (plans == null) {
+            logd("hasActiveSatellitePlan: plans is null");
+            return false;
+        }
+        for (SubscriptionPlan plan : plans) {
+            boolean isSatPlan = plan.getTypes().contains(SubscriptionPlan.PLAN_TYPE_SATELLITE);
+            boolean isSatPlanActive =
+                    (plan.getSubscriptionStatus() == SubscriptionPlan.SUBSCRIPTION_STATUS_ACTIVE);
+            logd("hasActiveSatellitePlan: isSatPlan=" + isSatPlan
+                    + ", isSatPlanActive=" + isSatPlanActive);
+
+            if (isSatPlan && isSatPlanActive) {
+                logd("hasActiveSatellitePlan: Found an active satellite plan");
+                return true;
+            }
+        }
+
+        logd("hasActiveSatellitePlan: No active satellite plan found");
+        return false;
     }
 
     /** Checks if the carrier supports satellite upsell for the given subscription. */
