@@ -319,8 +319,7 @@ public class UiccController extends Handler {
         PhoneConfigurationManager.registerForMultiSimConfigChange(
                 this, EVENT_MULTI_SIM_CONFIG_CHANGED, null);
 
-        mPinStorage = new PinStorage(mContext, WorkerThread.getHandler().getLooper(),
-                mFeatureFlags);
+        mPinStorage = new PinStorage(mContext, WorkerThread.getHandler().getLooper());
 
         if (!TelephonyUtils.IS_USER) {
             mUseRemovableEsimAsDefault = PreferenceManager.getDefaultSharedPreferences(mContext)

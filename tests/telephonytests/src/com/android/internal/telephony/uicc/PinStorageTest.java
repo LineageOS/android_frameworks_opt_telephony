@@ -119,7 +119,7 @@ public class PinStorageTest extends TelephonyTest {
         // Capture listener to emulate the carrier config change notification used later
         ArgumentCaptor<CarrierConfigManager.CarrierConfigChangeListener> listenerArgumentCaptor =
                 ArgumentCaptor.forClass(CarrierConfigManager.CarrierConfigChangeListener.class);
-        mPinStorage = new PinStorage(mContext, Looper.myLooper(), mFeatureFlags);
+        mPinStorage = new PinStorage(mContext, Looper.myLooper());
         processAllMessages();
         mPinStorage.mShortTermSecretKeyDurationMinutes = 0;
         verify(mCarrierConfigManager, atLeastOnce()).registerCarrierConfigChangeListener(any(),
@@ -198,7 +198,7 @@ public class PinStorageTest extends TelephonyTest {
         mPinStorage.storePin("1234", 0);
 
         // Simulate crash
-        mPinStorage = new PinStorage(mContext, Looper.myLooper(), mFeatureFlags);
+        mPinStorage = new PinStorage(mContext, Looper.myLooper());
         processAllMessages();
         mPinStorage.mShortTermSecretKeyDurationMinutes = 0;
 

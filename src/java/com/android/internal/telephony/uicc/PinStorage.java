@@ -71,7 +71,6 @@ import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.TelephonyStatsLog;
-import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.nano.StoredPinProto;
 import com.android.internal.telephony.nano.StoredPinProto.EncryptedPin;
 import com.android.internal.telephony.nano.StoredPinProto.EncryptedPlatformManagedPins;
@@ -202,7 +201,6 @@ public class PinStorage extends Handler {
 
     /** RAM storage is used on secure devices before the device is unlocked. */
     private SparseArray<byte[]> mRamStorage;
-    private FeatureFlags mFeatureFlags;
 
     /**
      * Cache of SIM card identities whose PINs are platform-managed. Needed since the actual
@@ -246,10 +244,9 @@ public class PinStorage extends Handler {
             };
     private boolean mRegisteredKeyguardListener = false;
 
-    public PinStorage(Context context, @NonNull Looper looper, @NonNull FeatureFlags featureFlags) {
+    public PinStorage(Context context, @NonNull Looper looper) {
         super(looper);
         mContext = context;
-        mFeatureFlags = featureFlags;
         mBootCount = getBootCount();
         mShortTermSecretKeyDurationMinutes = SHORT_TERM_KEY_DURATION_MINUTES;
 
@@ -741,17 +738,10 @@ public class PinStorage extends Handler {
 
             // At this point the module is fully initialized. Execute the start logic.
             onDeviceReady();
-
-            // Verify any pending PIN for SIM cards that need it.
-            if (!mFeatureFlags.fixPinStorageDeadlock()) {
-                verifyPendingPins();
-            }
         }
 
         // Verify any pending PIN for SIM cards that need it.
-        if (mFeatureFlags.fixPinStorageDeadlock()) {
-            verifyPendingPins();
-        }
+        verifyPendingPins();
     }
 
     // Post first device unlock: Put platform-managed in an available state so they can
