@@ -161,3 +161,14 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=sangyun TARGET=26Q3
+flag {
+  name: "fix_ims_pdn_disconnect_upon_sim_removal"
+  namespace: "telephony"
+  description: "Delay IMS callback unregistration and network teardown upon SIM removal."
+  bug: "467840246"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
