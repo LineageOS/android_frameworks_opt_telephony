@@ -19,21 +19,28 @@ package com.android.internal.telephony.satellite;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.os.Looper;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
+import android.util.Log;
 
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.flags.FeatureFlags;
@@ -54,40 +61,52 @@ import java.util.concurrent.Executor;
 public class UpsellNotificationControllerTest extends TelephonyTest {
     private static final String TAG = "UpsellNotificationControllerTest";
     private static final int SUB_ID = 1;
-    private static final int NOTIFICATION_ID = SatelliteController.NOTIFICATION_ID;
-    private static final String NOTIFICATION_TAG = SatelliteController.NOTIFICATION_TAG;
 
     private NotificationManager mMockNotificationManager;
+    private SharedPreferences mMockSharedPreferences;
     private UpsellNotificationController mUpsellNotificationController;
 
     @Before
     public void setUp() throws Exception {
         super.setUp(getClass().getSimpleName());
-        logd("UpsellNotificationControllerTest: setUp()");
 
-        mMockNotificationManager = mContext.getSystemService(NotificationManager.class);
+        mMockNotificationManager = mock(NotificationManager.class);
+        mMockSharedPreferences = mock(SharedPreferences.class);
 
-        logd("Use reflection to access the private constructor for testing purposes.");
-        try {
-            Constructor<UpsellNotificationController> constructor =
-                    UpsellNotificationController.class.getDeclaredConstructor(
-                            android.content.Context.class, Looper.class, FeatureFlags.class);
-            constructor.setAccessible(true);
-            mUpsellNotificationController = constructor.newInstance(
-                    mContext, mTestableLooper.getLooper(), mFeatureFlags);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        doReturn(mMockNotificationManager).when(mContext)
+                .getSystemService(Context.NOTIFICATION_SERVICE);
+        when(mContext.getSharedPreferences(anyString(), anyInt()))
+                .thenReturn(mMockSharedPreferences);
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false)))
+                .thenReturn(false);
 
-        logd("Replace the singleton instance with the test instance");
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+
+        Constructor<UpsellNotificationController> constructor =
+                UpsellNotificationController.class.getDeclaredConstructor(
+                        Context.class, Looper.class, FeatureFlags.class);
+        constructor.setAccessible(true);
+        mUpsellNotificationController = constructor.newInstance(
+                mContext, mTestableLooper.getLooper(), mFeatureFlags);
+
+        syncInternalFields();
+
         Field instance = UpsellNotificationController.class.getDeclaredField("sInstance");
         instance.setAccessible(true);
         instance.set(null, mUpsellNotificationController);
     }
 
+    private void syncInternalFields() throws Exception {
+        setPrivateField(mUpsellNotificationController, "mNotificationManager",
+                mMockNotificationManager);
+        setPrivateField(mUpsellNotificationController, "mSubscriptionManager",
+                mSubscriptionManager);
+        setPrivateField(mUpsellNotificationController, "mTelephonyManager",
+                mTelephonyManager);
+    }
+
     @After
     public void tearDown() throws Exception {
-        logd("Reset sInstance to null for clean state");
         Field instance = UpsellNotificationController.class.getDeclaredField("sInstance");
         instance.setAccessible(true);
         instance.set(null, null);
@@ -117,8 +136,9 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         logd("invoke make");
         UpsellNotificationController controller =
                 UpsellNotificationController.make(mContext, mFeatureFlags);
-        assertTrue("EVENT_UPSELL_NOTI_INIT(10) must be queued after calling make()",
-                controller.hasMessages(10 /* EVENT_UPSELL_NOTI_INIT */));
+        assertTrue("EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT(10)"
+                        + "must be queued after calling make()",
+                controller.hasMessages(10 /* EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT */));
         processAllMessages();
 
         verify(mPhone, times(1)).registerForServiceStateChanged(
@@ -152,7 +172,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     @Test
     public void testDisplayUpsellNotification() {
         logd("Request to show the notification.");
-        mUpsellNotificationController.updateNotificationVisibility(SUB_ID, true);
+        mUpsellNotificationController.updateSatelliteUpsellNotificationVisibility(SUB_ID, true);
 
         logd("Check if the notification channel is created.");
         verify(mMockNotificationManager, never()).createNotificationChannel(any());
@@ -164,12 +184,35 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     @Test
     public void testCancelUpsellNotification() {
         logd("Request to hide/cancel the notification.");
-        mUpsellNotificationController.updateNotificationVisibility(SUB_ID, false);
+        mUpsellNotificationController.updateSatelliteUpsellNotificationVisibility(SUB_ID, false);
 
         logd("Confirm that the notification cancellation API is called");
         verify(mMockNotificationManager).cancelAsUser(
-                eq(NOTIFICATION_TAG),
-                eq(NOTIFICATION_ID),
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
                 eq(UserHandle.ALL));
+    }
+
+    private void setPrivateField(Object target, String fieldName, Object value) throws Exception {
+        Field field = getFieldInHierarchy(target.getClass(), fieldName);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    private Field getFieldInHierarchy(Class<?> clazz, String fieldName)
+            throws NoSuchFieldException {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredField(fieldName);
+            } catch (NoSuchFieldException e) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException("Field " + fieldName + " not found in " + clazz.getName());
+    }
+
+    protected static void logd(String s) {
+        Log.d(TAG, s);
     }
 }
