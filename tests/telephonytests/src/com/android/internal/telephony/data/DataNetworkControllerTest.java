@@ -904,6 +904,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
                 .when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());
         doReturn(true).when(mFeatureFlags).incallHandoverPolicy();
         doReturn(true).when(mFeatureFlags).keepWfcOnApm();
+        doReturn(true).when(mFeatureFlags).fixImsPdnDisconnectUponSimRemoval();
 
         when(mContext.getPackageManager()).thenReturn(mMockPackageManager);
         doReturn(true).when(mMockPackageManager).hasSystemFeature(anyString());
@@ -1206,6 +1207,31 @@ public class DataNetworkControllerTest extends TelephonyTest {
         serviceStateChanged(TelephonyManager.NETWORK_TYPE_LTE,
                 NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
         logd("DataNetworkControllerTest -Setup!");
+    }
+
+    private @NonNull TelephonyNetworkRequest createImsNetworkRequest() {
+        return createNetworkRequestWithPackage(FAKE_MMTEL_PACKAGE,
+                NetworkCapabilities.NET_CAPABILITY_IMS);
+    }
+
+    private @NonNull TelephonyNetworkRequest createNetworkRequestWithPackage(String packageName,
+            Integer... capabilities) {
+        NetworkCapabilities netCaps = new NetworkCapabilities();
+        for (int networkCapability : capabilities) {
+            netCaps.addCapability(networkCapability);
+        }
+        netCaps.maybeMarkCapabilitiesRestricted();
+        netCaps.setRequestorPackageName(packageName);
+
+        NetworkRequest nativeNetworkRequest = new NetworkRequest(netCaps,
+                ConnectivityManager.TYPE_MOBILE, ++mNetworkRequestId, NetworkRequest.Type.REQUEST);
+        return new TelephonyNetworkRequest(nativeNetworkRequest, mPhone, mFeatureFlags);
+    }
+
+    private void verifyNetworkHasCapabilities(int capability) throws Exception {
+        List<DataNetwork> networks = getDataNetworks();
+        assertThat(networks).isNotEmpty();
+        assertThat(networks.get(0).getNetworkCapabilities().hasCapability(capability)).isTrue();
     }
 
     @After
@@ -6897,5 +6923,171 @@ public class DataNetworkControllerTest extends TelephonyTest {
         assertThat(currentNetworks).hasSize(1);
         assertThat(currentNetworks.get(0).isConnected()).isTrue();
         assertThat(currentNetworks.get(0)).isNotEqualTo(initialNetwork);
+    }
+
+    @Test
+    public void testGracefulTearDown_SimRemoval_ImsRegistered() throws Exception {
+        // Setup IMS network
+        TelephonyNetworkRequest imsRequest = createImsNetworkRequest();
+        mDataNetworkControllerUT.addNetworkRequest(imsRequest);
+        processAllMessages();
+
+        verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        // IMS registered
+        setImsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // 1. SIM removed (Subscription changed)
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+        mDataNetworkControllerUT.obtainMessage(15/*EVENT_SUBSCRIPTION_CHANGED*/).sendToTarget();
+        processAllMessages();
+
+        // 2. Sim state changed to ABSENT. This triggers re-evaluation and graceful teardown.
+        mDataNetworkControllerUT.obtainMessage(9/*EVENT_SIM_STATE_CHANGED*/,
+                TelephonyManager.SIM_STATE_ABSENT, 0).sendToTarget();
+        processAllMessages();
+        processAllMessages();
+
+        // Network should enter DisconnectingState (waiting for dereg)
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // IMS deregistered (both MMTEL and RCS)
+        setImsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // Now network should be torn down
+        verifyAllDataDisconnected();
+    }
+
+    @Test
+    public void testGracefulTearDown_SimRemoval_MultiImsFeatures() throws Exception {
+        // Setup IMS network with MMTEL and RCS
+        TelephonyNetworkRequest imsRequest = createImsNetworkRequest();
+        TelephonyNetworkRequest rcsRequest = createNetworkRequestWithPackage(FAKE_RCS_PACKAGE,
+                NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        mDataNetworkControllerUT.addNetworkRequest(imsRequest);
+        mDataNetworkControllerUT.addNetworkRequest(rcsRequest);
+        processAllMessages();
+
+        verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        // IMS registered (both MMTEL and RCS)
+        setImsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // 1. SIM removed
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+        mDataNetworkControllerUT.obtainMessage(15/*EVENT_SUBSCRIPTION_CHANGED*/).sendToTarget();
+        processAllMessages();
+
+        // 2. Sim state changed
+        mDataNetworkControllerUT.obtainMessage(9/*EVENT_SIM_STATE_CHANGED*/,
+                TelephonyManager.SIM_STATE_ABSENT, 0).sendToTarget();
+        processAllMessages();
+        processAllMessages();
+        processAllMessages();
+
+        // Network should enter DisconnectingState
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // MMTEL deregistered
+        setImsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+        processAllMessages();
+
+        // Network should still be there because RCS is still registered
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // RCS deregistered
+        setRcsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+        processAllMessages();
+
+        // Now network should be torn down
+        verifyAllDataDisconnected();
+    }
+
+    @Test
+    public void testGracefulTearDown_SimRemoval_Timeout() throws Exception {
+        // Setup IMS network
+        mDataNetworkControllerUT.addNetworkRequest(createImsNetworkRequest());
+        processAllMessages();
+
+        verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        // IMS registered
+        setImsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // 1. SIM removed
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+        mDataNetworkControllerUT.obtainMessage(15/*EVENT_SUBSCRIPTION_CHANGED*/).sendToTarget();
+        processAllMessages();
+
+        // 2. Sim state changed
+        mDataNetworkControllerUT.obtainMessage(9/*EVENT_SIM_STATE_CHANGED*/,
+                TelephonyManager.SIM_STATE_ABSENT, 0).sendToTarget();
+        processAllMessages();
+        processAllMessages();
+        processAllMessages();
+
+        // Network should enter DisconnectingState
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // Wait for timeout (default 3 seconds)
+        moveTimeForward(5000);
+        processAllMessages();
+        processAllMessages();
+
+        // Network should be torn down after timeout
+        verifyAllDataDisconnected();
+    }
+
+    @Test
+    public void testSimSwap_WaitDeregistration_Cleanup() throws Exception {
+        // Setup IMS network with sub 1
+        mDataNetworkControllerUT.addNetworkRequest(createImsNetworkRequest());
+        processAllMessages();
+        verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        // IMS registered
+        setImsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // 1. SIM swapped: sub 1 -> sub 2
+        doReturn(2).when(mPhone).getSubId();
+        mDataNetworkControllerUT.obtainMessage(15/*EVENT_SUBSCRIPTION_CHANGED*/).sendToTarget();
+        processAllMessages();
+
+        // 2. Sim state changed (Triggers evaluation)
+        mDataNetworkControllerUT.obtainMessage(9/*EVENT_SIM_STATE_CHANGED*/,
+                TelephonyManager.SIM_STATE_ABSENT, 0).sendToTarget();
+        processAllMessages();
+        processAllMessages();
+        processAllMessages();
+
+        // Should still be waiting for sub 1 deregistration, network entering disconnecting
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // Sub 1 deregistered
+        setImsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+        processAllMessages();
+
+        // Now it should be torn down
+        verifyAllDataDisconnected();
     }
 }

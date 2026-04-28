@@ -221,6 +221,12 @@ public class DataNetworkController extends Handler {
     /** Event for tracking area code changed. */
     private static final int EVENT_TAC_CHANGED = 25;
 
+    /** Event for delayed unregister IMS state callbacks. */
+    private static final int EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS = 26;
+
+    /** Event for clearing pending tear down IMS network. */
+    private static final int EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK = 27;
+
     /** The supported IMS features. This is for IMS graceful tear down support. */
     private static final Collection<Integer> SUPPORTED_IMS_FEATURES =
             List.of(ImsFeature.FEATURE_MMTEL, ImsFeature.FEATURE_RCS);
@@ -326,6 +332,22 @@ public class DataNetworkController extends Handler {
      */
     @NonNull
     private final NetworkRequestList mAllNetworkRequestList = new NetworkRequestList();
+
+    /**
+     * The subscription ID for which the unregistration of IMS state callbacks is currently delayed.
+     *
+     * When a SIM is removed or deactivated, delay calling unregisterImsStateCallbacks() if there
+     * are still active IMS featured data networks. This keeps the connection active for a short
+     * while so that can successfully perform deregistration, allowing for a graceful teardown.
+     */
+    private int mPendingUnregisterImsCallbacksSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+
+    /**
+     * Tracks specific DataNetworks that need a graceful teardown delay.
+     * Added when an IMS featured request is removed, and cleared by TTL or disconnection.
+     */
+    @NonNull
+    private final Set<DataNetwork> mPendingTearDownImsNetworks = new ArraySet<>();
 
     /**
      * The current data network list, including the ones that are connected, connecting, or
@@ -1213,6 +1235,18 @@ public class DataNetworkController extends Handler {
                 sendMessageDelayed(obtainMessage(EVENT_REEVALUATE_UNSATISFIED_NETWORK_REQUESTS,
                         DataEvaluationReason.TAC_CHANGED),
                         REEVALUATE_UNSATISFIED_NETWORK_REQUESTS_TAC_CHANGED_DELAY_MILLIS);
+                break;
+            case EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS:
+                // Unregisters delayed IMS state callbacks that have expired.
+                log("Timeout: Executing delayed unregisterImsStateCallbacks.");
+                executePendingUnregisterImsStateCallbacks();
+                break;
+            case EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK:
+                // Removes a DataNetwork that requires a graceful teardown from
+                // PendingTearDownImsNetworks.
+                DataNetwork networkToClear = (DataNetwork) msg.obj;
+                log("Clearing pending teardown mark for " + networkToClear.name());
+                mPendingTearDownImsNetworks.remove(networkToClear);
                 break;
             case EVENT_DATA_SERVICE_BINDING_CHANGED:
                 ar = (AsyncResult) msg.obj;
@@ -2762,6 +2796,42 @@ public class DataNetworkController extends Handler {
         sendMessage(obtainMessage(EVENT_REMOVE_NETWORK_REQUEST, networkRequest));
     }
 
+    /**
+     * Mark the IMS featured network that is pending for tear down.
+     *
+     * This is used when the IMS network request is removed, but the network should not be torn
+     * down immediately to allow de-registration.
+     *
+     * @param request The network request that was removed.
+     */
+    private void markPendingTearDownImsNetwork(@NonNull TelephonyNetworkRequest request) {
+        DataNetwork targetNetwork = request.getAttachedNetwork();
+
+        // If the network does not exist, or if the device/carrier configuration does not
+        // support IMS graceful teardown, skip the marking process and return immediately.
+        if (!mFeatureFlags.fixImsPdnDisconnectUponSimRemoval()
+                || targetNetwork == null
+                || !isImsGracefulTearDownSupported()) {
+            return;
+        }
+
+        // Verify if the DataNetwork is currently registered and actively used for an IMS feature
+        // (e.g., MMTEL, RCS).
+        if (isDataNetworkRegisteredWithImsFeature(targetNetwork)) {
+            log("Marking " + targetNetwork + " for pending teardown.");
+
+            // Add the DataNetwork to the pending teardown tracking set.
+            // Networks in this set are protected from immediate disconnection during teardown.
+            mPendingTearDownImsNetworks.add(targetNetwork);
+
+            // Clear the marking after deregDelay (TTL) to handle normal release scenarios.
+            removeMessages(EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK, targetNetwork);
+            long deregDelay = mDataConfigManager.getImsDeregistrationDelay();
+            sendMessageDelayed(obtainMessage(
+                    EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK, targetNetwork), deregDelay);
+        }
+    }
+
     private void onRemoveNetworkRequest(@NonNull TelephonyNetworkRequest request) {
         if (!mAllNetworkRequestList.remove(request)) {
             loge("onRemoveNetworkRequest: Network request does not exist. " + request);
@@ -2775,6 +2845,9 @@ public class DataNetworkController extends Handler {
         }
 
         if (request.getAttachedNetwork() != null) {
+            // Perform marking right before the request is detached.
+            markPendingTearDownImsNetwork(request);
+
             request.getAttachedNetwork().detachNetworkRequest(
                     request, false /* shouldRetry */);
         }
@@ -2867,6 +2940,14 @@ public class DataNetworkController extends Handler {
                                 + " deregistered. Info=" + info);
                         mRegisteredImsFeaturesTransport.delete(imsFeature);
                         evaluatePendingImsDeregDataNetworks();
+
+                        // Execute listener unregistration if all IMS features are deregistered
+                        // and it's during delay.
+                        if (mPendingUnregisterImsCallbacksSubId
+                                != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                                && !isAnyImsFeatureRegistered()) {
+                            executePendingUnregisterImsStateCallbacks();
+                        }
                     }
                 };
 
@@ -2993,6 +3074,37 @@ public class DataNetworkController extends Handler {
         }
     }
 
+    /** Executes the delayed unregistration and clears the timeout timer and tracking sets. */
+    private void executePendingUnregisterImsStateCallbacks() {
+        if (!mFeatureFlags.fixImsPdnDisconnectUponSimRemoval()
+                || mPendingUnregisterImsCallbacksSubId
+                        == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            return;
+        }
+
+        log("Execute delayed unregisterImsStateCallbacks for subId "
+                + mPendingUnregisterImsCallbacksSubId);
+        unregisterImsStateCallbacks(mPendingUnregisterImsCallbacksSubId);
+        mPendingUnregisterImsCallbacksSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+
+        removeMessages(EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS);
+        mPendingTearDownImsNetworks.clear();
+    }
+
+    /**
+     * @return {@code true} if any supported IMS feature is currently registered.
+     */
+    private boolean isAnyImsFeatureRegistered() {
+        for (int imsFeature : SUPPORTED_IMS_FEATURES) {
+            if (mRegisteredImsFeaturesTransport.get(imsFeature,
+                    AccessNetworkConstants.TRANSPORT_TYPE_INVALID)
+                    != AccessNetworkConstants.TRANSPORT_TYPE_INVALID) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * called to check if FEATURE_TELEPHONY_IMS feature is available
      */
@@ -3004,16 +3116,31 @@ public class DataNetworkController extends Handler {
     /** Called when subscription info changed. */
     private void onSubscriptionChanged() {
         if (mSubId != mPhone.getSubId()) {
-            log("onDataConfigUpdated: mSubId changed from " + mSubId + " to "
-                    + mPhone.getSubId());
+            int newSubId = mPhone.getSubId();
+            log("onDataConfigUpdated: mSubId changed from " + mSubId + " to " + newSubId);
+
             if (isImsGracefulTearDownSupported()) {
-                if (SubscriptionManager.isValidSubscriptionId(mPhone.getSubId())) {
-                    registerImsStateCallback(mPhone.getSubId());
+                if (SubscriptionManager.isValidSubscriptionId(newSubId)) {
+                    // [New SIM] Immediately cancel and clear the previous delay timer.
+                    executePendingUnregisterImsStateCallbacks();
+                    registerImsStateCallback(newSubId);
                 } else {
-                    unregisterImsStateCallbacks(mSubId);
+                    // [SIM Removal] Delay the unregistration if any IMS featured network exists.
+                    if (mFeatureFlags.fixImsPdnDisconnectUponSimRemoval()
+                                && isAnyImsFeatureRegistered()) {
+                        log("Delaying unregisterImsStateCallbacks for subId " + mSubId);
+                        mPendingUnregisterImsCallbacksSubId = mSubId;
+
+                        removeMessages(EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS);
+                        long deregDelay = mDataConfigManager.getImsDeregistrationDelay();
+                        sendMessageDelayed(obtainMessage(
+                                EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS), deregDelay);
+                    } else {
+                        unregisterImsStateCallbacks(mSubId);
+                    }
                 }
             }
-            mSubId = mPhone.getSubId();
+            mSubId = newSubId;
             updateSubscriptionPlans();
         }
     }
@@ -3654,6 +3781,16 @@ public class DataNetworkController extends Handler {
                 + DataNetwork.tearDownReasonToString(tearDownReason));
         mDataNetworkList.remove(dataNetwork);
         mPendingImsDeregDataNetworks.remove(dataNetwork);
+        mPendingTearDownImsNetworks.remove(dataNetwork);
+        removeMessages(EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK, dataNetwork);
+
+        // Execute listener unregistration if all IMS features are deregistered
+        // and it's during delay.
+        if (mPendingUnregisterImsCallbacksSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                && !isAnyImsFeatureRegistered()) {
+            executePendingUnregisterImsStateCallbacks();
+        }
+
         mDataRetryManager.cancelPendingHandoverRetry(dataNetwork);
         if (dataNetwork.isInternetSupported()) updateOverallInternetDataState();
         onPcoDataChanged(dataNetwork);
@@ -4479,6 +4616,32 @@ public class DataNetworkController extends Handler {
                 log("Still not safe to tear down " + entry.getKey() + ".");
             }
         }
+
+        // Execute listener unregistration if all IMS features are deregistered
+        // and it's during delay.
+        if (mPendingUnregisterImsCallbacksSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                && !isAnyImsFeatureRegistered()) {
+            executePendingUnregisterImsStateCallbacks();
+        }
+    }
+
+    /**
+     * @return {@code true} if the data network is currently in use as registered in IMS feature.
+     */
+    private boolean isDataNetworkRegisteredWithImsFeature(@NonNull DataNetwork dataNetwork) {
+        for (int imsFeature : SUPPORTED_IMS_FEATURES) {
+            int registeredOnTransport = mRegisteredImsFeaturesTransport.get(imsFeature,
+                    AccessNetworkConstants.TRANSPORT_TYPE_INVALID);
+
+            if (dataNetwork.getTransport() == registeredOnTransport) {
+                String imsFeaturePackage = mImsFeaturePackageName.get(imsFeature);
+                if (imsFeaturePackage != null && dataNetwork.getAttachedNetworkRequestList()
+                        .hasNetworkRequestsFromPackage(imsFeaturePackage)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -4495,19 +4658,21 @@ public class DataNetworkController extends Handler {
             // FWK currently doesn't track emergency registration state for graceful tear down.
             return true;
         }
-        for (int imsFeature : SUPPORTED_IMS_FEATURES) {
-            int registeredOnTransport = mRegisteredImsFeaturesTransport.get(imsFeature,
-                    AccessNetworkConstants.TRANSPORT_TYPE_INVALID);
-            if (dataNetwork.getTransport() == registeredOnTransport) {
-                String imsFeaturePackage = mImsFeaturePackageName.get(imsFeature);
-                if (imsFeaturePackage != null && dataNetwork.getAttachedNetworkRequestList()
-                        .hasNetworkRequestsFromPackage(imsFeaturePackage)) {
-                    return false;
-                }
+
+        // Case where there is an IMS feature request in the attaached requests for given
+        // data network
+        if (isDataNetworkRegisteredWithImsFeature(dataNetwork)) {
+            return false;
+        }
+
+        // Case where there is no request for a while such as SIM removal work
+        // (Check if it's a marked target network during unregister delay)
+        if (mPendingUnregisterImsCallbacksSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            if (mPendingTearDownImsNetworks.contains(dataNetwork)) {
+                return false;
             }
         }
-        // All IMS features are de-registered (or this data network has no requests from IMS feature
-        // packages.
+
         return true;
     }
 
