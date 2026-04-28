@@ -3406,6 +3406,12 @@ public class DataNetworkController extends Handler {
                                 callback -> callback.invokeFromExecutor(() ->
                                         callback.onQosSessionsChanged(qosBearerSessions)));
                     }
+
+                    @Override
+                    public void onTearDownRequested(@NonNull DataNetwork dataNetwork,
+                            @TearDownReason int reason) {
+                        DataNetworkController.this.tearDownGracefully(dataNetwork, reason);
+                    }
                 }
         ));
         if (mFeatureFlags.keepWfcOnApm()) {

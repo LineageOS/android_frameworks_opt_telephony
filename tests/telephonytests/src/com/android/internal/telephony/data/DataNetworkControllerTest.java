@@ -7090,4 +7090,37 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // Now it should be torn down
         verifyAllDataDisconnected();
     }
+
+    @Test
+    public void testDataNetworkTearDownRequested_DdsSwitch() throws Exception {
+        ServiceState ss = new ServiceState();
+        ss.addNetworkRegistrationInfo(new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                .build());
+        doReturn(ss).when(mSST).getServiceState();
+        doReturn(0).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        mDataNetworkControllerUT.addNetworkRequest(createNetworkRequest(
+                NetworkCapabilities.NET_CAPABILITY_INTERNET));
+        processAllMessages();
+
+        DataNetwork dataNetwork = getDataNetworks().get(0);
+        assertThat(dataNetwork.getAttachedNetworkRequestList()).hasSize(1);
+
+        // Switch DDS
+        doReturn(mPhone.getPhoneId() + 1).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // This should trigger detach and then onTearDownRequested callback
+        mDataNetworkControllerUT.removeNetworkRequest(
+                dataNetwork.getAttachedNetworkRequestList().get(0));
+        processAllMessages();
+
+        // Verify that tearDownGracefully was called (which eventually leads to deactivating
+        // data call)
+        verify(mMockedWwanDataServiceManager).deactivateDataCall(anyInt(),
+                eq(DataService.REQUEST_REASON_NORMAL), any(Message.class));
+    }
 }
