@@ -106,3 +106,13 @@ flag {
     bug:"477378293"
 }
 
+# OWNER=arunvoddu TARGET=26Q3
+flag {
+    name: "refactor_uicc_profile_to_use_correct_card_state"
+    namespace: "telephony"
+    description: "Refactor UiccProfile to use correct card state from UiccPort."
+    bug: "419229802"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}

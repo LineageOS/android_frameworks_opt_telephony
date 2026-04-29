@@ -149,6 +149,44 @@ public class UiccStateChangedLauncherTest extends TelephonyTest {
                 intentArgumentCaptor.getValue().getAction());
     }
 
+    @Test
+    @SmallTest
+    public void testMepIsolation() {
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(true);
+        when(mResources.getString(eq(R.string.config_deviceProvisioningPackage)))
+                .thenReturn(PROVISIONING_PACKAGE_NAME);
+
+        if (Looper.myLooper() == null) {
+            Looper.prepare();
+        }
+
+        UiccStateChangedLauncher uiccLauncher =
+                new UiccStateChangedLauncher(mContext, UiccController.getInstance(), mFeatureFlags);
+        ArgumentCaptor<Integer> integerArgumentCaptor = ArgumentCaptor.forClass(Integer.class);
+        verify(UiccController.getInstance(), times(1)).registerForIccChanged(eq(uiccLauncher),
+                integerArgumentCaptor.capture(),
+                any());
+        Message msg = Message.obtain();
+        msg.what = integerArgumentCaptor.getValue();
+
+        // Scenario: Port 0 is restricted, but the Card (UiccCard) state might be something else.
+        UiccPort mockedPort = mock(UiccPort.class);
+        when(UiccController.getInstance().getUiccPortForPhone(0)).thenReturn(mockedPort);
+        when(mockedPort.getCardState()).thenReturn(CardState.CARDSTATE_RESTRICTED);
+
+        uiccLauncher.handleMessage(msg);
+
+        // Verify broadcast sent because Port 0 is restricted
+        verify(mContext, times(1)).sendBroadcastAsUser(any(Intent.class), eq(UserHandle.ALL));
+
+        // Scenario: Port 0 changes to PRESENT
+        when(mockedPort.getCardState()).thenReturn(CardState.CARDSTATE_PRESENT);
+        uiccLauncher.handleMessage(msg);
+
+        // Verify broadcast sent again because restricted state changed
+        verify(mContext, times(2)).sendBroadcastAsUser(any(Intent.class), eq(UserHandle.ALL));
+    }
+
     @Test @SmallTest
     public void testProvisioningPackageUnset() {
         // deviceProvisionigPackage is not set.

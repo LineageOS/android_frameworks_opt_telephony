@@ -581,4 +581,115 @@ public class UiccProfileTest extends TelephonyTest {
         // As we are sending invalid slot index it fails to set the carrierName
         assertTrue(carrierFound);
     }
+
+    @Test
+    public void testUpdateExternalStateWithMepIsolation() throws Exception {
+        // Enable the feature flag
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(true);
+
+        // Mock UiccPort for phone 0
+        UiccPort mockedPort = mock(UiccPort.class);
+        doReturn(mockedPort).when(mUiccCard).getUiccPortForPhone(0);
+
+        // Scenario 1: Port state is RESTRICTED, Card state is PRESENT
+        // This ensures the port state is preferred over card state.
+        doReturn(IccCardStatus.CardState.CARDSTATE_RESTRICTED).when(mockedPort).getCardState();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccCard).getCardState();
+
+        mUiccProfile.updateExternalState();
+
+        // Verify state is RESTRICTED (isolated to the port)
+        assertEquals(State.CARD_RESTRICTED, mUiccProfile.getState());
+
+        // Scenario 2: Port state is PRESENT, Card state is RESTRICTED
+        // This simulates MEP where another port is restricted, but THIS port is not.
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mockedPort).getCardState();
+        doReturn(IccCardStatus.CardState.CARDSTATE_RESTRICTED).when(mUiccCard).getCardState();
+
+        // Mock UiccApplication as READY
+        UiccCardApplication mockedApp = mock(UiccCardApplication.class);
+        doReturn(AppState.APPSTATE_READY).when(mockedApp).getState();
+        doReturn(IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED).when(mockedApp).getPin1State();
+        doReturn(true).when(mockedApp).isReady();
+        doReturn(false).when(mockedApp).isAppIgnored();
+
+        IccRecords mockedRecords = mock(IccRecords.class);
+        doReturn(mockedRecords).when(mockedApp).getIccRecords();
+        doReturn(false).when(mockedRecords).getRecordsLoaded();
+
+        UiccCarrierPrivilegeRules mockedRules = mock(UiccCarrierPrivilegeRules.class);
+        doReturn(false).when(mockedRules).areCarrierPriviligeRulesLoaded();
+        replaceInstance(UiccProfile.class, "mCarrierPrivilegeRules", mUiccProfile, mockedRules);
+
+        replaceInstance(UiccProfile.class, "mUiccApplication", mUiccProfile, mockedApp);
+        UiccCardApplication[] mockedApps = new UiccCardApplication[]{mockedApp};
+        replaceInstance(UiccProfile.class, "mUiccApplications", mUiccProfile, mockedApps);
+
+        mUiccProfile.updateExternalState();
+
+        // Verify state is NOT restricted (isolation successful)
+        assertNotEquals(State.CARD_RESTRICTED, mUiccProfile.getState());
+        assertEquals(State.READY, mUiccProfile.getState());
+
+        // Scenario 3: getUiccPortForPhone returns null
+        doReturn(null).when(mUiccCard).getUiccPortForPhone(0);
+        mUiccProfile.updateExternalState();
+        // Fallback to ABSENT, should not crash and should maintain state based on apps
+        assertEquals(State.READY, mUiccProfile.getState());
+    }
+
+    @Test
+    public void testUpdateExternalStateWithoutMepIsolation() {
+        // Disable the feature flag
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(false);
+
+        // Mock UiccPort for phone 0
+        UiccPort mockedPort = mock(UiccPort.class);
+        doReturn(mockedPort).when(mUiccCard).getUiccPortForPhone(0);
+
+        // Scenario: Port state is PRESENT, Card state is RESTRICTED
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mockedPort).getCardState();
+        doReturn(IccCardStatus.CardState.CARDSTATE_RESTRICTED).when(mUiccCard).getCardState();
+
+        mUiccProfile.updateExternalState();
+
+        // Verify state IS restricted (old behavior: leakage occurs)
+        assertEquals(State.CARD_RESTRICTED, mUiccProfile.getState());
+    }
+
+    @Test
+    public void testHasIccCardWithMepIsolation() {
+        // Enable the feature flag
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(true);
+
+        // Mock UiccPort for phone 0
+        UiccPort mockedPort = mock(UiccPort.class);
+        doReturn(mockedPort).when(mUiccCard).getUiccPortForPhone(0);
+
+        // Scenario 1: Port is present
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mockedPort).getCardState();
+        assertTrue(mUiccProfile.hasIccCard());
+
+        // Scenario 2: Port is absent, but Card is present
+        // hasIccCard should reflect the PORT state (absent)
+        doReturn(IccCardStatus.CardState.CARDSTATE_ABSENT).when(mockedPort).getCardState();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccCard).getCardState();
+        assertFalse(mUiccProfile.hasIccCard());
+
+        // Scenario 3: getUiccPortForPhone returns null
+        doReturn(null).when(mUiccCard).getUiccPortForPhone(0);
+        assertFalse(mUiccProfile.hasIccCard());
+    }
+
+    @Test
+    public void testHasIccCardWithoutMepIsolation() {
+        // Disable the feature flag
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(false);
+
+        // Scenario: Port is absent, but Card is present
+        // hasIccCard should reflect the CARD state (present)
+        doReturn(null).when(mUiccCard).getUiccPortForPhone(0);
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccCard).getCardState();
+        assertTrue(mUiccProfile.hasIccCard());
+    }
 }

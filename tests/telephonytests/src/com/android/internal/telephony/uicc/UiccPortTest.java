@@ -105,6 +105,16 @@ public class UiccPortTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testGetCardState() {
+        assertEquals(IccCardStatus.CardState.CARDSTATE_PRESENT, mUiccPort.getCardState());
+
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_ABSENT;
+        mUiccPort.update(mContext, mSimulatedCommands, mIccCardStatus, mUiccCard);
+        assertEquals(IccCardStatus.CardState.CARDSTATE_ABSENT, mUiccPort.getCardState());
+    }
+
+    @Test
+    @SmallTest
     public void testGetOpenLogicalChannelRecord_noChannelOpened_shouldReturnNull() {
         assertThat(mUiccPort.getOpenLogicalChannelRecord(CHANNEL_ID)).isNull();
     }

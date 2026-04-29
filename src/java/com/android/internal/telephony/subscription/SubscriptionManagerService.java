@@ -5087,6 +5087,11 @@ public class SubscriptionManagerService extends ISub.Stub {
                     updateSubscription(slotIndex);
                     break;
                 case TelephonyManager.SIM_STATE_CARD_RESTRICTED:
+                    if (mFeatureFlags.refactorUiccProfileToUseCorrectCardState()) {
+                        // Disable the SIM in case the card is restricted.
+                        markSubscriptionsInactive(slotIndex);
+                        break;
+                    }
                 default:
                     // No specific things needed to be done. Just return and broadcast the SIM
                     // states.

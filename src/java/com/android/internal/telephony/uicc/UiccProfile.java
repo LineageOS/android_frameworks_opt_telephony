@@ -602,16 +602,25 @@ public class UiccProfile extends IccCard {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     public void updateExternalState() {
+        CardState cardState;
+        if (mFlags.refactorUiccProfileToUseCorrectCardState()) {
+            UiccPort port = mUiccCard.getUiccPortForPhone(mPhoneId);
+            cardState =
+                    (port != null) ? port.getCardState() : IccCardStatus.CardState.CARDSTATE_ABSENT;
+        } else {
+            cardState = mUiccCard.getCardState();
+        }
+
         if (DBG) {
-            log("updateExternalState: mUiccCard.getCardState() = " + mUiccCard.getCardState());
+            log("updateExternalState: cardState = " + cardState);
         }
         // First check if card state is IO_ERROR or RESTRICTED
-        if (mUiccCard.getCardState() == IccCardStatus.CardState.CARDSTATE_ERROR) {
+        if (cardState == IccCardStatus.CardState.CARDSTATE_ERROR) {
             setExternalState(IccCardConstants.State.CARD_IO_ERROR);
             return;
         }
 
-        if (mUiccCard.getCardState() == IccCardStatus.CardState.CARDSTATE_RESTRICTED) {
+        if (cardState == IccCardStatus.CardState.CARDSTATE_RESTRICTED) {
             setExternalState(IccCardConstants.State.CARD_RESTRICTED);
             return;
         }
@@ -1095,13 +1104,21 @@ public class UiccProfile extends IccCard {
 
     @Override
     public boolean hasIccCard() {
-        // mUiccCard is initialized in constructor, so won't be null
-        if (mUiccCard.getCardState()
-                != IccCardStatus.CardState.CARDSTATE_ABSENT) {
+        CardState cardState;
+        if (mFlags.refactorUiccProfileToUseCorrectCardState()) {
+            UiccPort port = mUiccCard.getUiccPortForPhone(mPhoneId);
+            cardState =
+                    (port != null) ? port.getCardState() : IccCardStatus.CardState.CARDSTATE_ABSENT;
+        } else {
+            cardState = mUiccCard.getCardState();
+        }
+
+        if (cardState != IccCardStatus.CardState.CARDSTATE_ABSENT) {
             return true;
         }
-        loge("hasIccCard: UiccProfile is not null but UiccCard is null or card state is "
-                + "ABSENT");
+        loge(
+                "hasIccCard: UiccProfile is not null but UiccCard/UiccPort is null or card state is"
+                        + " ABSENT");
         return false;
     }
 

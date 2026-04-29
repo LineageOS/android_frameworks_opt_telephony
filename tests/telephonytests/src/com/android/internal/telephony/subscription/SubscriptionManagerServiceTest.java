@@ -290,6 +290,9 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         }).when(mMockedSubscriptionManagerServiceCallback).invokeFromExecutor(any(Runnable.class));
 
         mSubscriptionManagerServiceUT.registerCallback(mMockedSubscriptionManagerServiceCallback);
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.LOG_COMPAT_CHANGE);
+        mContextFixture.addCallingOrSelfPermission(
+                android.Manifest.permission.READ_COMPAT_CHANGE_CONFIG);
         processAllFutureMessages();
 
         // Revoke all permissions.
@@ -1962,6 +1965,42 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mSubscriptionManagerServiceUT.setImsNumberUpdateStatus(subId, true);
         assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(
                 subId, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(phoneNumberFromIms);
+    }
+
+    @Test
+    public void testUpdateSimStateCardRestricted() {
+        doReturn(true).when(mFeatureFlags).refactorUiccProfileToUseCorrectCardState();
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+
+        // Verify sub 1 is active
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).getSimSlotIndex())
+                .isEqualTo(0);
+
+        mSubscriptionManagerServiceUT.updateSimState(0, TelephonyManager.SIM_STATE_CARD_RESTRICTED,
+                null, null);
+        processAllMessages();
+
+        // Verify sub 1 is marked inactive
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).getSimSlotIndex())
+                .isEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+    }
+
+    @Test
+    public void testUpdateSimStateCardRestrictedFlagDisabled() {
+        doReturn(false).when(mFeatureFlags).refactorUiccProfileToUseCorrectCardState();
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+
+        // Verify sub 1 is active
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).getSimSlotIndex())
+                .isEqualTo(0);
+
+        mSubscriptionManagerServiceUT.updateSimState(0, TelephonyManager.SIM_STATE_CARD_RESTRICTED,
+                null, null);
+        processAllMessages();
+
+        // Verify sub 1 remains active
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).getSimSlotIndex())
+                .isEqualTo(0);
     }
 
     @Test
