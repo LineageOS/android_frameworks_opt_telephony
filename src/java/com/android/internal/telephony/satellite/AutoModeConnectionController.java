@@ -180,11 +180,7 @@ public class AutoModeConnectionController extends Handler {
                     return;
                 }
                 subId = request.mSubId;
-                Log.d(TAG, "handleMessage:"
-                        + " event=EVENT_SET_SATELLITE_PLMN_DONE"
-                        + ", subId=" + subId);
                 error = SatelliteServiceUtils.getSatelliteError(ar, "setSatellitePlmnInfo");
-
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
                     Log.d(TAG, "handleMessage:"
                             + " event=EVENT_SET_SATELLITE_PLMN_DONE"
@@ -213,11 +209,7 @@ public class AutoModeConnectionController extends Handler {
                     return;
                 }
                 subId = request.mSubId;
-                Log.d(TAG, "handleMessage:"
-                        + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
-                        + ", subId=" + subId);
                 error = SatelliteServiceUtils.getSatelliteError(ar, "setSatelliteNetworkInfo");
-
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
                     Log.d(TAG, "handleMessage:"
                             + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
@@ -246,13 +238,9 @@ public class AutoModeConnectionController extends Handler {
                     return;
                 }
                 subId = request.mSubId;
-                Log.d(TAG, "handleMessage:"
-                        + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
-                        + ", subId=" + subId);
                 // Determine the satellite error code from the final enablement step
                 error = SatelliteServiceUtils.getSatelliteError(ar,
                         "setSatelliteEnabledForCarrier");
-
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
                     Log.d(TAG, "handleMessage:"
                             + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
@@ -277,6 +265,36 @@ public class AutoModeConnectionController extends Handler {
 
                 // Invoke the callback with the resulting error code to finalize the request
                 request.mCallback.accept(error);
+                break;
+            }
+
+            case EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                error = SatelliteServiceUtils.getSatelliteError(ar,
+                        "setPrioritizedNetworkScan");
+                if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
+                    Log.d(TAG, "handleMessage:"
+                            + " event=EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE"
+                            + ", subId=" + subId
+                            + ", result=success");
+                } else {
+                    Log.d(TAG, "handleMessage:"
+                            + " event=EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE"
+                            + ", subId=" + subId
+                            + ", error=" + error
+                            + ". Treating overall orchestration as success.");
+                }
+                // TODO(b/507866193): introduce a new result code for prioritized scan failure
+                request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
                 break;
             }
 
