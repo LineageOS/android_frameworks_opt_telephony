@@ -465,6 +465,7 @@ public class GsmCdmaConnection extends Connection {
             case CallFailCause.LOCAL_NETWORK_NO_SERVICE:
                 // fallthrough
             case CallFailCause.LOCAL_SERVICE_UNAVAILABLE:
+            case CallFailCause.SERVICE_OR_OPTION_NOT_AVAILABLE:
                 return DisconnectCause.OUT_OF_SERVICE;
 
             case CallFailCause.ACCESS_CLASS_BLOCKED:
