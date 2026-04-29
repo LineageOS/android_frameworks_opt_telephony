@@ -19,6 +19,7 @@ import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.hardware.radio.network.NetworkInfo;
+import android.hardware.radio.network.PrioritizedNetworkScanRequest;
 import android.hardware.radio.network.SatelliteNetworkInfo;
 import android.os.AsyncResult;
 import android.os.Handler;
@@ -259,14 +260,20 @@ public class AutoModeConnectionController extends Handler {
                             + ", result=success");
                     updateSatelliteAttachEnabledStatusForSubId(subId,
                             request.mIsSatelliteExpectedToBeEnabled);
+                    obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
+                            .sendToTarget();
+                    if (request.mIsPrioritized) {
+                        setPrioritizedNetworkScan(request);
+                        return;
+                    }
                 } else {
                     Log.e(TAG, "handleMessage:"
                             + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
                             + ", subId=" + subId
                             + ", error=" + error);
+                    obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
+                            .sendToTarget();
                 }
-                obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
-                        .sendToTarget();
 
                 // Invoke the callback with the resulting error code to finalize the request
                 request.mCallback.accept(error);
@@ -481,6 +488,50 @@ public class AutoModeConnectionController extends Handler {
             Log.e(TAG, "setSatelliteEnabledForCarrier: subId=" + subId
                     + ", Failed to dispatch satellite enablement request: " + e.getMessage(), e);
             request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_MODEM_ERROR);
+        }
+    }
+
+    /**
+     * Triggers the prioritized network scan HAL API.
+     *
+     * @param request The current orchestration request state.
+     */
+    private void setPrioritizedNetworkScan(AutoModeConnectionControllerRequest request) {
+        int subId = request.mSubId;
+        Phone phone = request.mPhone;
+        int simSlot = SubscriptionManager.getSlotIndex(subId);
+        Message onCompleted = obtainMessage(EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE, request);
+
+        try {
+            if (request.mIsSatelliteExpectedToBeEnabled) {
+                NetworkInfo[] allowedNetworkInfoList = request.mAllowedNetworkInfoList;
+                if (allowedNetworkInfoList == null || allowedNetworkInfoList.length == 0) {
+                    Log.e(TAG, "setPrioritizedNetworkScan: No allowed network infos available."
+                            + " Skipping scan.");
+                    AsyncResult.forMessage(onCompleted, null, null);
+                    onCompleted.sendToTarget();
+                    return;
+                }
+
+                Log.d(TAG, "setPrioritizedNetworkScan: Enabling prioritized scan for subId="
+                        + subId);
+                PrioritizedNetworkScanRequest scanRequest = new PrioritizedNetworkScanRequest();
+                scanRequest.networkInfos = request.mAllowedNetworkInfoList;
+                // TODO(b/507864486): set searchIntervalMs and validDurationSec
+                phone.enablePrioritizedNetworkScan(simSlot, scanRequest, onCompleted);
+            } else {
+                Log.d(TAG, "setPrioritizedNetworkScan: Disabling prioritized scan for subId="
+                        + subId);
+                phone.disablePrioritizedNetworkScan(simSlot, onCompleted);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "setPrioritizedNetworkScan: Failed to dispatch prioritized scan request: "
+                    + e.getMessage(), e);
+            // Even if prioritized scan fails, we treat the overall orchestration as success
+            // because the base satellite enablement succeeded.
+            // Finalize the orchestration by manually sending the completion message.
+            AsyncResult.forMessage(onCompleted, null, e);
+            onCompleted.sendToTarget();
         }
     }
 
