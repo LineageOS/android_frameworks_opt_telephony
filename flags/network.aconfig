@@ -109,3 +109,14 @@ flag {
     }
 }
 
+# OWNER=yadavabhinav TARGET=26Q4
+flag {
+    name: "customize_lte_plus_icon"
+    namespace: "telephony"
+    description: "Allow carrier to customize whether to always show LTE+ icon when in LTE network."
+    bug: "376470641"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
