@@ -107,8 +107,14 @@ public class UpsellNotificationController extends Handler {
         INELIGIBLE_NO_ENROLLABLE_PLANS,
         INELIGIBLE_TN_RESTORED,
         INELIGIBLE_USER_SUPPRESSED,
-        INELIGIBLE_THROTTLED
+        INELIGIBLE_THROTTLED,
+        INELIGIBLE_NONE
     }
+
+    private final java.util.concurrent.atomic
+            .AtomicReference<SatelliteUpsellNotificationEligibility> mLastEligibilityStatus =
+            new java.util.concurrent.atomic.AtomicReference<>(
+                    SatelliteUpsellNotificationEligibility.INELIGIBLE_NOT_ACTIVE_DATA_SUB);
 
     /** Intent Actions */
     private static final String ACTION_UPSELL_CLICKED =
@@ -351,6 +357,86 @@ public class UpsellNotificationController extends Handler {
     }
 
     /**
+     * Verifies the specific reason for eligibility or ineligibility based on current device state,
+     * network conditions, and carrier configuration.
+     * @return {@link SatelliteUpsellNotificationEligibility} representing the current status.
+     */
+    private SatelliteUpsellNotificationEligibility getSatelliteUpsellNotificationEligibility(
+            int subId) {
+        // Check ineligibility reasons for dismissal the upsell notification
+        SatelliteUpsellNotificationEligibility ineligibleReason =
+                getUpsellIneligibilityReason(subId);
+        if (ineligibleReason != SatelliteUpsellNotificationEligibility.INELIGIBLE_NONE) {
+            return ineligibleReason;
+        }
+
+        // TODO : Network condition eligibility check on following cl.
+
+        // If all checks pass, the device is eligible to display the notification.
+        return SatelliteUpsellNotificationEligibility.ELIGIBLE;
+    }
+
+    /** cases for the satellite upsell notification should be removed immediately */
+    private SatelliteUpsellNotificationEligibility getUpsellIneligibilityReason(int subId) {
+        if (!isSatelliteUpsellSupportedByCarrier(subId)) {
+            logd("getUpsellIneligibilityReason: INELIGIBLE_CARRIER_NOT_SUPPORTED");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_CARRIER_NOT_SUPPORTED;
+        }
+        if (isAirplaneModeOn()) {
+            logd("getUpsellIneligibilityReason: INELIGIBLE_AIRPLANE_MODE");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_AIRPLANE_MODE;
+        }
+        if (subId != mActiveDataSubId.get()) {
+            logd("getUpsellIneligibilityReason: INELIGIBLE_NOT_ACTIVE_DATA_SUB");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_NOT_ACTIVE_DATA_SUB;
+        }
+
+        // TODO : eligibility for satellite active plan and enrollerable plan, user suppressed,
+        //  throttling checks will be on following cl.
+
+        logd("getUpsellIneligibilityReason: INELIGIBLE_NONE, let's check network condition");
+        return SatelliteUpsellNotificationEligibility.INELIGIBLE_NONE;
+    }
+
+    /** Checks if the carrier supports satellite upsell for the given subscription. */
+    private boolean isSatelliteUpsellSupportedByCarrier(int subId) {
+        PersistableBundle config = mCarrierConfigMap.get(subId);
+        if (config == null) {
+            plogd("isSatelliteUpsellSupportedByCarrier: config is null for subId=" + subId);
+            return false;
+        }
+        boolean isSupported = config.getBoolean(
+                KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL, false);
+        plogd("isSatelliteUpsellSupportedByCarrier: subId=" + subId
+                + ", isSupported=" + isSupported);
+        return isSupported;
+    }
+
+    /** Returns the hysteresis delay (default=15min.) for satellite upsell notifications */
+    private int getSatelliteUpsellNotificationHysteresisDurationSeconds(int subId) {
+        int defaultDuration = 900; // 15 min.
+        PersistableBundle config = mCarrierConfigMap.get(subId);
+        if (config == null) {
+            logd("getSatelliteUpsellNotificationHysteresisDurationSeconds:"
+                    + "config is null return default duration");
+            return defaultDuration;
+        }
+        int hysteresisSec = config.getInt(
+                KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT,
+                defaultDuration);
+        logd("getSatelliteUpsellNotificationHysteresisDurationSeconds: "
+                + "hysteresisSec=" + hysteresisSec);
+        return hysteresisSec;
+    }
+
+    /** Checks whether the device is in Airplane Mode by verifying the radio power status. */
+    private boolean isAirplaneModeOn() {
+        boolean isApmOn = (mTelephonyManager != null && !mTelephonyManager.isRadioOn());
+        logd("isAirplaneModeOn: isApmOn=" + isApmOn);
+        return isApmOn;
+    }
+
+    /**
      * Updates the visibility of the upsell notification for a specific subscription ID.
      *
      * @param subId The subscription ID for which to update notification visibility.
@@ -413,7 +499,20 @@ public class UpsellNotificationController extends Handler {
      */
     private void evaluateSatelliteUpsellNotification(int subId) {
         plogd("evaluateSatelliteUpsellNotification: subId=" + subId);
-        // TODO :: implement on next CL.
+        if (subId == INVALID_SUBSCRIPTION_ID) {
+            plogd("evaluateSatelliteUpsellNotification: INVALID_SUBSCRIPTION_ID");
+            return;
+        }
+
+        // Trigger event only when the eligibility status actually changes.
+        SatelliteUpsellNotificationEligibility currentEligibilityStatus =
+                getSatelliteUpsellNotificationEligibility(subId);
+        SatelliteUpsellNotificationEligibility previousEligibilityStatus =
+                mLastEligibilityStatus.getAndSet(currentEligibilityStatus);
+        plogd("evaluateSatelliteUpsellNotification: "
+                + "currentEligibilityStatus=" + currentEligibilityStatus
+                + ", previousEligibilityStatus=" + previousEligibilityStatus);
+        // TODO : handleSatelliteUpsellEligibilityChanged on next cl
     }
 
     /**
