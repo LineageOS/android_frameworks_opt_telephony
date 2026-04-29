@@ -206,8 +206,7 @@ public class NetworkTypeController extends StateMachine {
     @NonNull private String mLteEnhancedPattern = "";
     @Annotation.OverrideNetworkType private int mOverrideNetworkType;
     private static final ModemDisplayNetworkType DEFAULT_MODEM_NETWORK_TYPE =
-            new ModemDisplayNetworkType(TelephonyManager.NETWORK_TYPE_UNKNOWN,
-            TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE);
+            new ModemDisplayNetworkType(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE);
     private boolean mIsPhysicalChannelConfigOn;
     private boolean mIsPrimaryTimerActive;
     private boolean mIsSecondaryTimerActive;
@@ -306,14 +305,11 @@ public class NetworkTypeController extends StateMachine {
     }
 
     private record ModemDisplayNetworkType(
-            @Annotation.NetworkType int dataNetworkType,
             @Annotation.OverrideNetworkType int overrideNetworkType) {
         public boolean isOverridden() {
-            return dataNetworkType != TelephonyManager.NETWORK_TYPE_UNKNOWN
-                    || overrideNetworkType != TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE;
+            return overrideNetworkType != TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE;
         }
     }
-
 
     private void updateBandwidthConstrainedStatus(boolean isConstrained) {
         if (isConstrained != mIsSatelliteConstrainedData) {
@@ -402,21 +398,6 @@ public class NetworkTypeController extends StateMachine {
      * DisplayInfoController.
      */
     public @Annotation.NetworkType int getDataNetworkType() {
-        if (mModemOverrideNetworkType.isOverridden()) {
-            return mModemOverrideNetworkType.dataNetworkType();
-        }
-        return getRawDataNetworkType();
-    }
-
-    /**
-     * Returns the raw data network type from ServiceState, ignoring any modem overrides.
-     * <p>
-     * This is required for internal calculations to determine the correct fallback state
-     * independent of the active display override.
-     *
-     * @return The raw data network type from the registration info.
-     */
-    private @Annotation.NetworkType int getRawDataNetworkType() {
         NetworkRegistrationInfo nri = mServiceState.getNetworkRegistrationInfo(
                 NetworkRegistrationInfo.DOMAIN_PS, AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
         return nri == null ? TelephonyManager.NETWORK_TYPE_UNKNOWN
@@ -677,7 +658,7 @@ public class NetworkTypeController extends StateMachine {
         int displayNetworkType = TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE;
 
         // Use underlying network type for fallback calculation, ignoring modem override.
-        int dataNetworkType = getRawDataNetworkType();
+        int dataNetworkType = getDataNetworkType();
 
         boolean nrNsa = isLte(dataNetworkType)
                 && mServiceState.getNrState() != NetworkRegistrationInfo.NR_STATE_NONE;
@@ -869,7 +850,6 @@ public class NetworkTypeController extends StateMachine {
                     // Override radio's opinion, which is considered as higher priority.
                     if (isNrAdvancedFromModem) {
                         mModemOverrideNetworkType = new ModemDisplayNetworkType(
-                                TelephonyManager.NETWORK_TYPE_NR,
                                 TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED);
                         mDisplayInfoController.updateTelephonyDisplayInfo();
                     } else {
