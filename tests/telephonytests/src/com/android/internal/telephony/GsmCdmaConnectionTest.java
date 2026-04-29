@@ -236,6 +236,8 @@ public class GsmCdmaConnectionTest extends TelephonyTest {
                 connection.disconnectCauseFromCode(CallFailCause.LOCAL_NETWORK_NO_SERVICE));
         assertEquals(DisconnectCause.OUT_OF_SERVICE,
                 connection.disconnectCauseFromCode(CallFailCause.LOCAL_SERVICE_UNAVAILABLE));
+        assertEquals(DisconnectCause.OUT_OF_SERVICE,
+                connection.disconnectCauseFromCode(CallFailCause.SERVICE_OR_OPTION_NOT_AVAILABLE));
     }
 
     @Test
