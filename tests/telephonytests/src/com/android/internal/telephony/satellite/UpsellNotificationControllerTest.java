@@ -18,6 +18,7 @@ package com.android.internal.telephony.satellite;
 
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL;
+import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -60,6 +61,7 @@ import com.android.internal.telephony.util.WorkerThread;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -202,22 +204,23 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 "com.android.internal.telephony.satellite.ACTION_UPSELL_SUPPRESSED"));
     }
 
+    @Ignore("enable test code after displaySatelliteUpsellNotification is referred")
     @Test
     public void testDisplayUpsellNotification() throws Exception {
-        logd("Request to show the notification.");
-        // TODO : enable test code later
-//        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
-//                "displaySatelliteUpsellNotification", int.class);
-//        method.setAccessible(true);
-//        method.invoke(mUpsellNotificationController, SUB_ID);
-//
-//        logd("Check if notifyAsUser is called.");
-//        verify(mMockNotificationManager).notifyAsUser(any(), anyInt(), any(), any());
+        logd("testDisplayUpsellNotification");
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "displaySatelliteUpsellNotification", int.class);
+        method.setAccessible(true);
+        // Instead of mocking builder with final methods, we provided Context/Resources in setUp
+        method.invoke(mUpsellNotificationController, SUB_ID);
+
+        logd("Check if notifyAsUser is called.");
+        verify(mMockNotificationManager).notifyAsUser(any(), anyInt(), any(), any());
     }
 
     @Test
     public void testCancelUpsellNotification() throws Exception {
-        logd("Request to hide/cancel the notification.");
+        logd("testCancelUpsellNotification");
         Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
                 "cancelSatelliteUpsellNotification", int.class);
         method.setAccessible(true);
@@ -331,10 +334,9 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 .thenReturn(false);
 
         // Test INELIGIBLE_AIRPLANE_MODE
-        when(mTelephonyManager.isRadioOn()).thenReturn(false);
+        setupRadioPowerOff();
         Object reason = method.invoke(mUpsellNotificationController, SUB_ID);
         assertTrue("Should be AIRPLANE_MODE", reason.toString().contains("AIRPLANE_MODE"));
-        when(mTelephonyManager.isRadioOn()).thenReturn(true);
         setupOosServiceState(SUB_ID);
 
         // Test INELIGIBLE_WIFI_ON
@@ -351,13 +353,6 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         assertTrue("Should be CARRIER_NOT_SUPPORTED",
                 reason.toString().contains("CARRIER_NOT_SUPPORTED"));
         setupCarrierConfig(SUB_ID, true);
-
-        // Test INELIGIBLE_NOT_ACTIVE_DATA_SUB
-        setActiveDataSubId(SUB_ID + 1);
-        reason = method.invoke(mUpsellNotificationController, SUB_ID);
-        assertTrue("Should be NOT_ACTIVE_DATA_SUB",
-                reason.toString().contains("NOT_ACTIVE_DATA_SUB"));
-        setActiveDataSubId(SUB_ID);
 
         // Test INELIGIBLE_ALREADY_HAS_PLAN
         SubscriptionPlan activePlan = createSatelliteSubscriptionPlan(
@@ -397,22 +392,110 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testIsSubscriptionEligibleForSatelliteUpsellNotification() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSubscriptionEligibleForSatelliteUpsellNotification", int.class);
+        method.setAccessible(true);
+
+        // INVALID_SUBSCRIPTION_ID should return false
+        assertFalse((boolean) method
+                .invoke(mUpsellNotificationController, INVALID_SUBSCRIPTION_ID));
+
+        // Setup all criteria to be met
+        setupCarrierConfig(SUB_ID, true);
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        assertTrue((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Test individual failure cases
+        // 1. Carrier not supported
+        setupCarrierConfig(SUB_ID, false);
+        assertFalse((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+        setupCarrierConfig(SUB_ID, true);
+
+        // 2. Already has active plan
+        SubscriptionPlan activePlan = createSatelliteSubscriptionPlan(
+                SubscriptionPlan.SUBSCRIPTION_STATUS_ACTIVE, SubscriptionPlan.PLAN_TYPE_SATELLITE);
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(activePlan));
+        assertFalse((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(Collections.emptyList());
+
+        // 3. No enrollable plans
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.emptyList());
+        assertFalse((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+
+        // 4. User suppressed
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(true);
+        assertFalse((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+    }
+
+    @Test
+    public void testGetSatelliteUpsellNotificationSubId() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "getSatelliteUpsellNotificationSubId");
+        method.setAccessible(true);
+
+        int subId1 = 1;
+        int subId2 = 2;
+        setActiveDataSubId(subId1);
+
+        Phone mockPhone1 = mock(Phone.class);
+        when(mockPhone1.getSubId()).thenReturn(subId1);
+        Phone mockPhone2 = mock(Phone.class);
+        when(mockPhone2.getSubId()).thenReturn(subId2);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone1, mockPhone2});
+
+        // Case 1: No eligible subs
+        setupCarrierConfig(subId1, false);
+        setupCarrierConfig(subId2, false);
+        assertEquals(INVALID_SUBSCRIPTION_ID, (int) method.invoke(mUpsellNotificationController));
+
+        // Case 2: Only active data sub (subId1) is eligible
+        setupCarrierConfig(subId1, true);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(subId1)).thenReturn(
+                Collections.singletonList(createSatelliteSubscriptionPlan(1, 2)));
+        assertEquals(subId1, (int) method.invoke(mUpsellNotificationController));
+
+        // Case 3: Only the other sub (subId2) is eligible
+        setupCarrierConfig(subId1, false);
+        setupCarrierConfig(subId2, true);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(subId2)).thenReturn(
+                Collections.singletonList(createSatelliteSubscriptionPlan(1, 2)));
+        assertEquals(subId2, (int) method.invoke(mUpsellNotificationController));
+
+        // Case 4: Both are eligible, should return active data subId (subId1)
+        setupCarrierConfig(subId1, true);
+        assertEquals(subId1, (int) method.invoke(mUpsellNotificationController));
+    }
+
+    @Test
     public void testEvaluateSatelliteUpsellNotification() throws Exception {
         Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
-                "evaluateSatelliteUpsellNotification", int.class);
+                "evaluateSatelliteUpsellNotification");
         method.setAccessible(true);
 
         UpsellNotificationController spyController =
                 org.mockito.Mockito.spy(mUpsellNotificationController);
 
+        // Ensure getSatelliteUpsellNotificationSubId finds an eligible sub
         setupOosServiceState(SUB_ID);
         setActiveDataSubId(SUB_ID);
         setupCarrierConfig(SUB_ID, true);
+
         when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
                 Collections.singletonList(createSatelliteSubscriptionPlan(1, 2)));
 
         // Case 1: Transition to ELIGIBLE -> should start OOS Hysteresis timer
-        method.invoke(spyController, SUB_ID);
+        method.invoke(spyController);
         assertTrue(spyController.hasMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED));
 
         // Case 2: Transition to INELIGIBLE_CELLULAR_IN_SERVICE -> should start TN stability timer
@@ -420,7 +503,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         // Ensure notification is showing for TN stability timer to start
         setPrivateField(spyController, "mIsSatelliteUpsellNotificationShowing",
                 new AtomicBoolean(true));
-        method.invoke(spyController, SUB_ID);
+        method.invoke(spyController);
         assertTrue(spyController.hasMessages(
                 EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED));
     }
@@ -450,6 +533,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     private void setupOosServiceState(int subId) throws Exception {
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
         Phone mockPhone = mock(Phone.class);
         when(mockPhone.getSubId()).thenReturn(subId);
         when(mockPhone.getPhoneId()).thenReturn(0);
@@ -462,12 +546,25 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     private void setupInServiceState(int subId) throws Exception {
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
         Phone mockPhone = mock(Phone.class);
         when(mockPhone.getSubId()).thenReturn(subId);
         when(mockPhone.getPhoneId()).thenReturn(0);
         ServiceState ss = mock(ServiceState.class);
         when(ss.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
         when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+    }
+
+    private void setupRadioPowerOff() throws Exception {
+        when(mTelephonyManager.isRadioOn()).thenReturn(false);
+        Phone mockPhone = mock(Phone.class);
+        when(mockPhone.getSubId()).thenReturn(SUB_ID);
+        when(mockPhone.getPhoneId()).thenReturn(0);
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_POWER_OFF);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_POWER_OFF);
         when(mockPhone.getServiceState()).thenReturn(ss);
         replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
     }

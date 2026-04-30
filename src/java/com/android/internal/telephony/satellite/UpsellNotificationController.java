@@ -114,19 +114,19 @@ public class UpsellNotificationController extends Handler {
         ELIGIBLE,
         INELIGIBLE_AIRPLANE_MODE,
         INELIGIBLE_CARRIER_NOT_SUPPORTED,
-        INELIGIBLE_NOT_ACTIVE_DATA_SUB,
         INELIGIBLE_ALREADY_HAS_PLAN,
         INELIGIBLE_NO_ENROLLABLE_PLANS,
         INELIGIBLE_CELLULAR_IN_SERVICE,
         INELIGIBLE_WIFI_ON,
         INELIGIBLE_USER_SUPPRESSED,
-        INELIGIBLE_THROTTLED
+        INELIGIBLE_THROTTLED,
+        INELIGIBLE_INVALID_SUB_ID
     }
 
     private final java.util.concurrent.atomic
             .AtomicReference<SatelliteUpsellNotificationEligibility> mCurrentEligibilityStatus =
             new java.util.concurrent.atomic.AtomicReference<>(
-                    SatelliteUpsellNotificationEligibility.INELIGIBLE_NOT_ACTIVE_DATA_SUB);
+                    SatelliteUpsellNotificationEligibility.INELIGIBLE_INVALID_SUB_ID);
 
     /** Intent Actions */
     private static final String ACTION_UPSELL_CLICKED =
@@ -192,14 +192,14 @@ public class UpsellNotificationController extends Handler {
 
             case EVENT_SERVICE_STATE_CHANGED -> {
                 logd("EVENT_SERVICE_STATE_CHANGED");
-                evaluateSatelliteUpsellNotification(mActiveDataSubId.get());
+                evaluateSatelliteUpsellNotification();
             }
 
             case EVENT_ACTIVE_DATA_SUB_CHANGED -> {
                 logd("EVENT_ACTIVE_DATA_SUB_CHANGED");
                 int subId = msg.arg1;
                 mActiveDataSubId.set(subId);
-                evaluateSatelliteUpsellNotification(subId);
+                evaluateSatelliteUpsellNotification();
             }
 
             case EVENT_CARRIER_CONFIG_CHANGED -> {
@@ -234,7 +234,7 @@ public class UpsellNotificationController extends Handler {
 
             case EVENT_WIFI_CONNECTIVITY_CHANGED -> {
                 logd("EVENT_WIFI_CONNECTIVITY_CHANGED: connected=" + mIsWifiConnected.get());
-                evaluateSatelliteUpsellNotification(mActiveDataSubId.get());
+                evaluateSatelliteUpsellNotification();
             }
 
             case EVENT_SCAN_RETRY_TIMER_EXPIRED -> logd("EVENT_SCAN_RETRY_TIMER_EXPIRED");
@@ -486,6 +486,10 @@ public class UpsellNotificationController extends Handler {
 
     /** cases for the satellite upsell notification should be removed immediately */
     private SatelliteUpsellNotificationEligibility getUpsellEligibilityStatus(int subId) {
+        if (subId == INVALID_SUBSCRIPTION_ID) {
+            logd("getUpsellEligibilityStatus: INELIGIBLE_INVALID_SUB_ID");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_INVALID_SUB_ID;
+        }
         if (!isSatelliteUpsellSupportedByCarrier(subId)) {
             logd("getUpsellEligibilityStatus: INELIGIBLE_CARRIER_NOT_SUPPORTED");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_CARRIER_NOT_SUPPORTED;
@@ -494,9 +498,9 @@ public class UpsellNotificationController extends Handler {
             logd("getUpsellEligibilityStatus: INELIGIBLE_AIRPLANE_MODE");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_AIRPLANE_MODE;
         }
-        if (subId != mActiveDataSubId.get()) {
-            logd("getUpsellEligibilityStatus: INELIGIBLE_NOT_ACTIVE_DATA_SUB");
-            return SatelliteUpsellNotificationEligibility.INELIGIBLE_NOT_ACTIVE_DATA_SUB;
+        if (mIsWifiConnected.get()) {
+            logd("getUpsellEligibilityStatus: INELIGIBLE_AIRPLANE_MODE");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_WIFI_ON;
         }
         if (hasActiveSatellitePlan(subId)) {
             logd("getUpsellEligibilityStatus: INELIGIBLE_ALREADY_HAS_PLAN");
@@ -588,12 +592,12 @@ public class UpsellNotificationController extends Handler {
         List<SubscriptionPlan> plans = mSubscriptionManager.getEnrollableSubscriptionPlans(subId);
         for (SubscriptionPlan plan : plans) {
             if (plan.getTypes().contains(SubscriptionPlan.PLAN_TYPE_SATELLITE)) {
-                logd("hasEnrollableSatellitePlan: found enrollable satellte plan");
+                logd("hasEnrollableSatellitePlan: found enrollable satellite plan");
                 return true;
             }
         }
 
-        logd("hasEnrollableSatellitePlan: not found enrollable satellte plan");
+        logd("hasEnrollableSatellitePlan: not found enrollable satellite plan");
         return false;
     }
 
@@ -695,19 +699,63 @@ public class UpsellNotificationController extends Handler {
         mIsSatelliteUpsellNotificationShowing.set(true);
     }
 
+    /** Checks whether the specified subscription is eligible for a satellite upsell notification */
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    boolean isSubscriptionEligibleForSatelliteUpsellNotification(int subId) {
+        logd("isSubscriptionEligibleForSatelliteUpsellNotification: subId=" + subId);
+        if (subId == INVALID_SUBSCRIPTION_ID) {
+            logd("isSubscriptionEligibleForSatelliteUpsellNotification: INVALID_SUBSCRIPTION_ID");
+            return false;
+        }
+
+        // TODO (b/513401465) : Add check for purchase PLMN availability once support is in place.
+        return isSatelliteUpsellSupportedByCarrier(subId)
+                && !hasActiveSatellitePlan(subId)
+                && hasEnrollableSatellitePlan(subId)
+                && !isSatelliteUpsellNotificationSuppressedByUser(subId)
+                && !isSatelliteUpsellNotificationThrottled(subId);
+    }
+
+    /** Returns the most suitable subscription ID for the satellite upsell notification. */
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    int getSatelliteUpsellNotificationSubId() {
+        int defaultDataSubId = mActiveDataSubId.get();
+        int candidateSubId = INVALID_SUBSCRIPTION_ID;
+
+        // Check if any other active subscription is eligible.
+        for (Phone phone : PhoneFactory.getPhones()) {
+            int subId = phone.getSubId();
+            if (subId == INVALID_SUBSCRIPTION_ID) {
+                logd("getSatelliteUpsellNotificationSubId: continue, subId" + subId);
+                continue;
+            }
+            if (isSubscriptionEligibleForSatelliteUpsellNotification(subId)) {
+                if (subId == defaultDataSubId) {
+                    logd("getSatelliteUpsellNotificationSubId: return defaultSubId=" + subId);
+                    return subId;
+                }
+                candidateSubId = subId;
+            }
+        }
+
+        logd("getSatelliteUpsellNotificationSubId: return candidateSubId=" + candidateSubId);
+        return candidateSubId;
+    }
+
+
     /**
      * Evaluates satellite upsell notification eligibility and
      * triggers an event on status transition
      */
-    private void evaluateSatelliteUpsellNotification(int subId) {
-        plogd("evaluateSatelliteUpsellNotification: subId=" + subId);
-        if (subId == INVALID_SUBSCRIPTION_ID) {
-            plogd("evaluateSatelliteUpsellNotification: INVALID_SUBSCRIPTION_ID");
-            return;
-        }
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    void evaluateSatelliteUpsellNotification() {
+        logd("evaluateSatelliteUpsellNotification");
+
+        // Selects the subscription ID for the satellite upsell notification.
+        int satelliteUpsellNotificationSubId = getSatelliteUpsellNotificationSubId();
 
         SatelliteUpsellNotificationEligibility eligibilityStatus =
-                getUpsellEligibilityStatus(subId);
+                getUpsellEligibilityStatus(satelliteUpsellNotificationSubId);
         plogd("evaluateSatelliteUpsellNotification: eligibilityStatus=" + eligibilityStatus);
         switch(eligibilityStatus) {
             case INELIGIBLE_AIRPLANE_MODE:
@@ -717,20 +765,20 @@ public class UpsellNotificationController extends Handler {
 
             case INELIGIBLE_WIFI_ON:
             case INELIGIBLE_CELLULAR_IN_SERVICE:
-                startInServiceStabilityTimer(subId);
+                startInServiceStabilityTimer(satelliteUpsellNotificationSubId);
                 break;
 
+            case INELIGIBLE_INVALID_SUB_ID:
             case INELIGIBLE_CARRIER_NOT_SUPPORTED:
-            case INELIGIBLE_NOT_ACTIVE_DATA_SUB:
             case INELIGIBLE_ALREADY_HAS_PLAN:
             case INELIGIBLE_NO_ENROLLABLE_PLANS:
             case INELIGIBLE_USER_SUPPRESSED:
             case INELIGIBLE_THROTTLED:
-                cancelSatelliteUpsellNotification(subId);
+                cancelSatelliteUpsellNotification(satelliteUpsellNotificationSubId);
                 break;
 
             case ELIGIBLE:
-                startOosHysteresisTimer(subId);
+                startOosHysteresisTimer(satelliteUpsellNotificationSubId);
                 logd("evaluateSatelliteUpsellNotification: eligible");
                 break;
 
