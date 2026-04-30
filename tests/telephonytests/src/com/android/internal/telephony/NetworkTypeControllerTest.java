@@ -2618,5 +2618,54 @@ public class NetworkTypeControllerTest extends TelephonyTest {
         assertEquals("connected_rrc_idle", getCurrentState().getName());
         assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
                 mNetworkTypeController.getOverrideNetworkType());
+      }
+
+    @Test
+    public void testTimerResetInNrIdle_nrReleasedFirst() throws Exception {
+        // Setup: Device in NR Advanced (5G+)
+        doReturn(NetworkRegistrationInfo.NR_STATE_CONNECTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_MMWAVE).when(mServiceState).getNrFrequencyRange();
+        mBundle.putString(CarrierConfigManager.KEY_5G_ICON_DISPLAY_GRACE_PERIOD_STRING,
+                "connected_mmwave,any,10");
+        mBundle.putBoolean(
+                CarrierConfigManager.KEY_NR_TIMERS_RESET_IF_NR_ADVANCED_AND_RRC_IDLE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        assertEquals("connected_mmwave", getCurrentState().getName());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // Step 1: Release EN-DC (NR_STATE_CONNECTED -> NR_STATE_NOT_RESTRICTED)
+        // This starts Timer C because we left NrConnectedAdvancedState.
+        doReturn(NetworkRegistrationInfo.NR_STATE_NOT_RESTRICTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_UNKNOWN).when(mServiceState).getNrFrequencyRange();
+        mNetworkTypeController.sendMessage(11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, List.of(new PhysicalChannelConfig.Builder()
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setCellConnectionStatus(CellInfo.CONNECTION_PRIMARY_SERVING)
+                        .build()), null));
+        processAllMessages();
+
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // Verify Timer C is active
+        assertTrue(mNetworkTypeController.areAnyTimersActive());
+        assertEquals("not_restricted_rrc_con", getCurrentState().getName());
+
+        // Step 2: Link becomes dormant (RRC IDLE)
+        mNetworkTypeController.sendMessage(4 /* EVENT_PHYSICAL_LINK_STATUS_CHANGED */,
+                DataCallResponse.LINK_STATUS_DORMANT);
+        processAllMessages();
+
+        // Verification
+        assertEquals("not_restricted_rrc_idle", getCurrentState().getName());
+
+        // Timer SHOULD be reset, so icon changes to NR_NSA (5G)
+        assertFalse(mNetworkTypeController.areAnyTimersActive());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+                mNetworkTypeController.getOverrideNetworkType());
     }
 }
+
+

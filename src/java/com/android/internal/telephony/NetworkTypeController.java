@@ -213,6 +213,8 @@ public class NetworkTypeController extends StateMachine {
     private boolean mIsSecondaryTimerActive;
     private long mSecondaryTimerExpireTimestamp;
     private boolean mIsTimerResetEnabledForLegacyStateRrcIdle;
+    private boolean mIsTimerResetEnabledForNrAdvancedRrcIdle;
+
     /** Carrier config to reset timers when mccmnc changes */
     private boolean mIsTimerResetEnabledOnPlmnChanges;
     /** Carrier config to reset timers when QCI(LTE) or 5QI(NR) is 1(conversational voice) */
@@ -494,6 +496,9 @@ public class NetworkTypeController extends StateMachine {
                 CarrierConfigManager.KEY_SHOW_CARRIER_DATA_ICON_PATTERN_STRING);
         mIsTimerResetEnabledForLegacyStateRrcIdle = config.getBoolean(
                 CarrierConfigManager.KEY_NR_TIMERS_RESET_IF_NON_ENDC_AND_RRC_IDLE_BOOL);
+        mIsTimerResetEnabledForNrAdvancedRrcIdle =
+                config.getBoolean(
+                        CarrierConfigManager.KEY_NR_TIMERS_RESET_IF_NR_ADVANCED_AND_RRC_IDLE_BOOL);
         mIsTimerResetEnabledOnPlmnChanges = config.getBoolean(
                 CarrierConfigManager.KEY_NR_TIMERS_RESET_ON_PLMN_CHANGE_BOOL);
         mIsTimerResetEnabledOnVoiceQos = config.getBoolean(
@@ -1567,6 +1572,14 @@ public class NetworkTypeController extends StateMachine {
 
     private void transitionWithTimerTo(IState destState) {
         String destName = destState.getName();
+        if (mIsTimerResetEnabledForNrAdvancedRrcIdle
+                && mPrimaryTimerState.equals(STATE_CONNECTED_NR_ADVANCED)
+                && (destName.equals(STATE_CONNECTED_RRC_IDLE)
+                        || destName.equals(STATE_NOT_RESTRICTED_RRC_IDLE))) {
+            if (DBG) log("transitionWithTimerTo: Reset NR advanced timers at NR idle state");
+            resetAllTimers();
+        }
+
         if (mIsPrimaryTimerActive) {
             log("Transition without timer from " + getCurrentState().getName() + " to " + destName
                     + " due to existing " + mPrimaryTimerState + " primary timer.");
@@ -1726,10 +1739,11 @@ public class NetworkTypeController extends StateMachine {
                 && currentRat == TelephonyManager.NETWORK_TYPE_NR && previousIsEndc) {
                 if (DBG) log("Reset timers since SA transit (from ENDC).");
                 resetAllTimers();
-              // TODO: We should create a new config for this rather than reusing this config
-            } else if (mIsTimerResetEnabledForLegacyStateRrcIdle
+            } else if (mIsTimerResetEnabledForNrAdvancedRrcIdle
                     && mPrimaryTimerState.equals(STATE_CONNECTED_NR_ADVANCED)
-                    && currentState.equals(STATE_CONNECTED_RRC_IDLE)) {
+                    && (currentState.equals(STATE_CONNECTED_RRC_IDLE)
+                            || currentState.equals(STATE_NOT_RESTRICTED_RRC_IDLE))) {
+
                 if (DBG) log("Reset NR advanced timers since state is NR idle");
                 resetAllTimers();
             } else {
@@ -1989,6 +2003,9 @@ public class NetworkTypeController extends StateMachine {
         pw.println("mIsSecondaryTimerActive=" + mIsSecondaryTimerActive);
         pw.println("mIsTimerResetEnabledForLegacyStateRrcIdle="
                 + mIsTimerResetEnabledForLegacyStateRrcIdle);
+        pw.println(
+                "mIsTimerResetEnabledForNrAdvancedRrcIdle="
+                        + mIsTimerResetEnabledForNrAdvancedRrcIdle);
         pw.println("mLtePlusThresholdBandwidth=" + mLtePlusThresholdBandwidth);
         pw.println("mNrAdvancedThresholdBandwidth=" + mNrAdvancedThresholdBandwidth);
         pw.println("mIncludeLteForNrAdvancedThresholdBandwidth="
