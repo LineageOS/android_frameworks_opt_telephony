@@ -17,6 +17,10 @@ package com.android.internal.telephony.satellite;
 
 import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
+import android.annotation.Nullable;
+import android.hardware.radio.network.NetworkInfo;
+import android.hardware.radio.network.PrioritizedNetworkScanRequest;
+import android.hardware.radio.network.SatelliteNetworkInfo;
 import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Looper;
@@ -59,6 +63,7 @@ public class AutoModeConnectionController extends Handler {
     private static final int EVENT_SET_SATELLITE_PLMN_DONE = 2;
     private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 3;
     private static final int EVENT_SATELLITE_ENABLEMENT_DONE = 4;
+    private static final int EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE = 5;
 
     private static AutoModeConnectionController sInstance;
 
@@ -175,11 +180,7 @@ public class AutoModeConnectionController extends Handler {
                     return;
                 }
                 subId = request.mSubId;
-                Log.d(TAG, "handleMessage:"
-                        + " event=EVENT_SET_SATELLITE_PLMN_DONE"
-                        + ", subId=" + subId);
                 error = SatelliteServiceUtils.getSatelliteError(ar, "setSatellitePlmnInfo");
-
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
                     Log.d(TAG, "handleMessage:"
                             + " event=EVENT_SET_SATELLITE_PLMN_DONE"
@@ -208,11 +209,7 @@ public class AutoModeConnectionController extends Handler {
                     return;
                 }
                 subId = request.mSubId;
-                Log.d(TAG, "handleMessage:"
-                        + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
-                        + ", subId=" + subId);
                 error = SatelliteServiceUtils.getSatelliteError(ar, "setSatelliteNetworkInfo");
-
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
                     Log.d(TAG, "handleMessage:"
                             + " event=EVENT_SET_SATELLITE_NETWORK_INFO_DONE"
@@ -241,13 +238,9 @@ public class AutoModeConnectionController extends Handler {
                     return;
                 }
                 subId = request.mSubId;
-                Log.d(TAG, "handleMessage:"
-                        + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
-                        + ", subId=" + subId);
                 // Determine the satellite error code from the final enablement step
                 error = SatelliteServiceUtils.getSatelliteError(ar,
                         "setSatelliteEnabledForCarrier");
-
                 if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
                     Log.d(TAG, "handleMessage:"
                             + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
@@ -255,17 +248,53 @@ public class AutoModeConnectionController extends Handler {
                             + ", result=success");
                     updateSatelliteAttachEnabledStatusForSubId(subId,
                             request.mIsSatelliteExpectedToBeEnabled);
+                    obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
+                            .sendToTarget();
+                    if (request.mIsPrioritized) {
+                        setPrioritizedNetworkScan(request);
+                        return;
+                    }
                 } else {
                     Log.e(TAG, "handleMessage:"
                             + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
                             + ", subId=" + subId
                             + ", error=" + error);
+                    obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
+                            .sendToTarget();
                 }
-                obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
-                        .sendToTarget();
 
                 // Invoke the callback with the resulting error code to finalize the request
                 request.mCallback.accept(error);
+                break;
+            }
+
+            case EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                error = SatelliteServiceUtils.getSatelliteError(ar,
+                        "setPrioritizedNetworkScan");
+                if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
+                    Log.d(TAG, "handleMessage:"
+                            + " event=EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE"
+                            + ", subId=" + subId
+                            + ", result=success");
+                } else {
+                    Log.d(TAG, "handleMessage:"
+                            + " event=EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE"
+                            + ", subId=" + subId
+                            + ", error=" + error
+                            + ". Treating overall orchestration as success.");
+                }
+                // TODO(b/507866193): introduce a new result code for prioritized scan failure
+                request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
                 break;
             }
 
@@ -291,6 +320,8 @@ public class AutoModeConnectionController extends Handler {
      *                                       use.
      * @param isSatelliteExpectedToBeEnabled {@code true} to enable satellite attach,
      *                                       {@code false} to disable.
+     * @param isPrioritized                  {@code true} if a prioritized scan should be
+     *                                       triggered after enablement.
      * @param supportedTechMap               Map of PLMN to its supported technologies.
      * @param callback                       Callback to receive the final result code.
      */
@@ -299,6 +330,7 @@ public class AutoModeConnectionController extends Handler {
             @NonNull List<String> allPlmnList,
             @NonNull List<String> allowedPlmnList,
             boolean isSatelliteExpectedToBeEnabled,
+            boolean isPrioritized,
             @NonNull Map<String, List<Integer>> supportedTechMap,
             @NonNull Consumer<Integer> callback
     ) {
@@ -309,7 +341,8 @@ public class AutoModeConnectionController extends Handler {
         }
 
         Log.d(TAG, "setupSatelliteConnection: Entering with subId=" + subId
-                + ", isSatelliteExpectedToBeEnabled=" + isSatelliteExpectedToBeEnabled);
+                + ", isSatelliteExpectedToBeEnabled=" + isSatelliteExpectedToBeEnabled
+                + ", isPrioritized=" + isPrioritized);
 
         // Retrieve the Phone instance associated with the given subscription ID.
         // This relies on SatelliteServiceUtils which in turn uses PhoneFactory.
@@ -325,7 +358,7 @@ public class AutoModeConnectionController extends Handler {
 
         AutoModeConnectionControllerRequest request = new AutoModeConnectionControllerRequest(
                 subId, allPlmnList, allowedPlmnList,
-                isSatelliteExpectedToBeEnabled, supportedTechMap, phone, callback);
+                isSatelliteExpectedToBeEnabled, isPrioritized, supportedTechMap, phone, callback);
 
         // Configure the satellite PLMNs and Network Info for the carrier.
         // Both commands are dispatched asynchronously.
@@ -390,12 +423,17 @@ public class AutoModeConnectionController extends Handler {
                     + ", NetworkInfo Allowed PLMN count=" + actualAllowedPlmnList.size()
                     + ", Disallowed PLMN count=" + disallowedPlmnList.size());
 
-            SatellitePlmnNetworkInfo satellitePlmnNetworkInfo =
+            SatelliteNetworkInfo satelliteNetworkInfo =
                     SatellitePlmnNetworkInfo.fromPlmn(subId, actualAllowedPlmnList,
-                            disallowedPlmnList, request.mSupportedTechMap);
+                                    disallowedPlmnList, request.mSupportedTechMap)
+                            .toHalSatelliteNetworkInfo();
+
+            // Cache the detailed network info list from the HAL structure to be used
+            // later in the enablePrioritizedNetworkScan request.
+            request.setAllowedNetworkInfoList(satelliteNetworkInfo.allowedPlmns);
 
             phone.setSatelliteNetworkInfo(phone.getPhoneId(),
-                    satellitePlmnNetworkInfo.toHalSatelliteNetworkInfo(),
+                    satelliteNetworkInfo,
                     obtainMessage(EVENT_SET_SATELLITE_NETWORK_INFO_DONE, request));
         } catch (Exception e) {
             Log.e(TAG, "configureSatellitePlmnForCarrier: subId=" + subId
@@ -472,6 +510,50 @@ public class AutoModeConnectionController extends Handler {
     }
 
     /**
+     * Triggers the prioritized network scan HAL API.
+     *
+     * @param request The current orchestration request state.
+     */
+    private void setPrioritizedNetworkScan(AutoModeConnectionControllerRequest request) {
+        int subId = request.mSubId;
+        Phone phone = request.mPhone;
+        int simSlot = SubscriptionManager.getSlotIndex(subId);
+        Message onCompleted = obtainMessage(EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE, request);
+
+        try {
+            if (request.mIsSatelliteExpectedToBeEnabled) {
+                NetworkInfo[] allowedNetworkInfoList = request.mAllowedNetworkInfoList;
+                if (allowedNetworkInfoList == null || allowedNetworkInfoList.length == 0) {
+                    Log.e(TAG, "setPrioritizedNetworkScan: No allowed network infos available."
+                            + " Skipping scan.");
+                    AsyncResult.forMessage(onCompleted, null, null);
+                    onCompleted.sendToTarget();
+                    return;
+                }
+
+                Log.d(TAG, "setPrioritizedNetworkScan: Enabling prioritized scan for subId="
+                        + subId);
+                PrioritizedNetworkScanRequest scanRequest = new PrioritizedNetworkScanRequest();
+                scanRequest.networkInfos = request.mAllowedNetworkInfoList;
+                // TODO(b/507864486): set searchIntervalMs and validDurationSec
+                phone.enablePrioritizedNetworkScan(simSlot, scanRequest, onCompleted);
+            } else {
+                Log.d(TAG, "setPrioritizedNetworkScan: Disabling prioritized scan for subId="
+                        + subId);
+                phone.disablePrioritizedNetworkScan(simSlot, onCompleted);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "setPrioritizedNetworkScan: Failed to dispatch prioritized scan request: "
+                    + e.getMessage(), e);
+            // Even if prioritized scan fails, we treat the overall orchestration as success
+            // because the base satellite enablement succeeded.
+            // Finalize the orchestration by manually sending the completion message.
+            AsyncResult.forMessage(onCompleted, null, e);
+            onCompleted.sendToTarget();
+        }
+    }
+
+    /**
      * A state holder object that tracks the progress of a single satellite orchestration request
      * across multiple asynchronous modem calls.
      */
@@ -482,6 +564,9 @@ public class AutoModeConnectionController extends Handler {
         @NonNull
         private final List<String> mAllowedPlmnList;
         private final boolean mIsSatelliteExpectedToBeEnabled;
+        private final boolean mIsPrioritized;
+        @Nullable
+        private NetworkInfo[] mAllowedNetworkInfoList;
         @NonNull
         private final Map<String, List<Integer>> mSupportedTechMap;
         @NonNull
@@ -500,6 +585,7 @@ public class AutoModeConnectionController extends Handler {
                 @NonNull List<String> allPlmnList,
                 @NonNull List<String> allowedPlmnList,
                 boolean isSatelliteExpectedToBeEnabled,
+                boolean isPrioritized,
                 @NonNull Map<String, List<Integer>> supportedTechMap,
                 @NonNull Phone phone,
                 @NonNull Consumer<Integer> callback
@@ -508,9 +594,15 @@ public class AutoModeConnectionController extends Handler {
             this.mAllPlmnList = allPlmnList;
             this.mAllowedPlmnList = allowedPlmnList;
             this.mIsSatelliteExpectedToBeEnabled = isSatelliteExpectedToBeEnabled;
+            this.mIsPrioritized = isPrioritized;
+            this.mAllowedNetworkInfoList = null;
             this.mSupportedTechMap = supportedTechMap;
             this.mPhone = phone;
             this.mCallback = callback;
+        }
+
+        public void setAllowedNetworkInfoList(@NonNull NetworkInfo[] allowedNetworkInfoList) {
+            mAllowedNetworkInfoList = allowedNetworkInfoList;
         }
 
         public void onPlmnConfigurationDone(boolean success) {
@@ -538,6 +630,7 @@ public class AutoModeConnectionController extends Handler {
                     + ", mAllPlmnList=" + mAllPlmnList
                     + ", mAllowedPlmnList=" + mAllowedPlmnList
                     + ", mIsSatelliteExpectedToBeEnabled=" + mIsSatelliteExpectedToBeEnabled
+                    + ", mIsPrioritized=" + mIsPrioritized
                     + ", mSupportedTechMap=" + mSupportedTechMap
                     + ", mPhone=" + mPhone.getPhoneId()
                     + ", mPlmnDone=" + mPlmnDone
