@@ -423,6 +423,12 @@ public class TelephonyTester {
         }
 
         @Override
+        public void updateLevel(PersistableBundle cc, ServiceState ss,
+                boolean isInNtnCarrierRoamingMode) {
+            log("SignalStrengthTestable: updateLevel: do nothing ");
+        }
+
+        @Override
         public String toString() {
             return "SignalStrengthTestable-" + getLevel();
         }
