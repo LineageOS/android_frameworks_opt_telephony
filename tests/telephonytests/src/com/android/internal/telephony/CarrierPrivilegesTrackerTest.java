@@ -30,6 +30,7 @@ import static android.telephony.TelephonyManager.SIM_STATE_READY;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -50,6 +51,7 @@ import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.pm.UserInfo;
 import android.net.Uri;
+import android.os.Handler;
 import android.os.PersistableBundle;
 import android.os.Process;
 import android.os.UserHandle;
@@ -73,6 +75,7 @@ import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.lang.reflect.Field;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -80,6 +83,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 @RunWith(AndroidTestingRunner.class)
@@ -226,14 +230,9 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
 
         // Ensure that the CPT has finished initialization on the WorkerThread.
         // Yes, this is leaking some implementation details.
-        final Object lock = new Object();
-        synchronized (lock) {
-            WorkerThread.getExecutor().execute(() ->  {
-                synchronized (lock) {
-                    lock.notifyAll();
-                }});
-            lock.wait(INIT_TIMEOUT_MILLIS);
-        }
+        CountDownLatch latch = new CountDownLatch(1);
+        WorkerThread.getExecutor().execute(latch::countDown);
+        latch.await(INIT_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
         return cpt;
     }
 
@@ -303,6 +302,34 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
                                 eq(PHONE_ID), eq(expectedUpdate.first), eq(expectedUpdate.second));
             }
         }
+    }
+
+    @Test
+    public void testCarrierConfigChange_UsesMessageInsteadOfRunnable() throws Exception {
+        setupCarrierPrivilegesTrackerWithCarrierConfigUids();
+
+        // Trigger the carrier config change
+        sendCarrierConfigChanged(SUB_ID, PHONE_ID);
+
+        // Wait for the WorkerThread to process the forwarded message
+        CountDownLatch latch = new CountDownLatch(1);
+        WorkerThread.getExecutor().execute(latch::countDown);
+        latch.await(5000, TimeUnit.MILLISECONDS);
+
+        // Get the MainThreadHandler to check its queue
+        Field handlerField = CarrierPrivilegesTracker.class.getDeclaredField("mMainThreadHandler");
+        handlerField.setAccessible(true);
+        Handler handler = (Handler) handlerField.get(mCarrierPrivilegesTracker);
+
+        // Verify that the event was routed as a Message, not just a raw Runnable
+        // ACTION_CARRIER_CONFIG_CHANGE is 13
+        assertTrue("CarrierConfig updates should be routed via message to avoid data race",
+                handler.hasMessages(13));
+
+        mTestableLooper.processAllMessages();
+
+        // Verify that processing the message maintains the correct state
+        verifyCurrentState(PRIVILEGED_PACKAGES, PRIVILEGED_UIDS);
     }
 
     @Test

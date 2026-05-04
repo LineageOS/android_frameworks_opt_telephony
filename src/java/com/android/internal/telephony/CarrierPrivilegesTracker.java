@@ -182,6 +182,14 @@ public class CarrierPrivilegesTracker {
      */
     private static final int ACTION_INITIALIZE_TRACKER_DONE = 12;
 
+    /**
+     * Action to handle carrier config change.
+     *
+     * <p>arg1: subId
+     * <p>arg2: slotIndex
+     */
+    private static final int ACTION_CARRIER_CONFIG_CHANGE = 13;
+
     @NonNull private final Phone mPhone;
     @NonNull private final Context mContext;
     @NonNull private final FeatureFlags mFeatureFlags;
@@ -399,7 +407,9 @@ public class CarrierPrivilegesTracker {
             mCarrierConfigManager.registerCarrierConfigChangeListener(
                     Runnable::run,
                     (slotIndex, subId, carrierId, specificCarrierId) -> {
-                        mCurrentHandler.post(() -> handleCarrierConfigUpdated(subId, slotIndex));
+                        mCurrentHandler.sendMessage(
+                                mCurrentHandler.obtainMessage(
+                                        ACTION_CARRIER_CONFIG_CHANGE, subId, slotIndex));
                     });
         }
 
@@ -468,6 +478,10 @@ public class CarrierPrivilegesTracker {
                     synchronized (CarrierPrivilegesTracker.this) {
                         // now we are guaranteed that updated values are visible in this thread
                     }
+                }
+                break;
+                case ACTION_CARRIER_CONFIG_CHANGE: {
+                    handleCarrierConfigUpdated(msg.arg1, msg.arg2);
                 }
                 break;
                 default: {
