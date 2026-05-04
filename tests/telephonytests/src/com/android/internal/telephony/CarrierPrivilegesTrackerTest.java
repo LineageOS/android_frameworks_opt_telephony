@@ -75,6 +75,9 @@ import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.lang.reflect.Field;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -122,6 +125,7 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
     private static final Set<Integer> PRIVILEGED_UIDS_SET = Set.of(UID_1, UID_2);
 
     private static final int INIT_TIMEOUT_MILLIS = 5000;
+    private static final int MAX_WAIT_TIME_MS = 5000;
     private static final int PM_FLAGS =
             PackageManager.GET_SIGNING_CERTIFICATES
                     | PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
@@ -330,6 +334,62 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
 
         // Verify that processing the message maintains the correct state
         verifyCurrentState(PRIVILEGED_PACKAGES, PRIVILEGED_UIDS);
+    }
+
+    @Test
+    public void testDump() throws Exception {
+        mCarrierPrivilegesTracker = createCarrierPrivilegesTracker();
+
+        Field handlerField = CarrierPrivilegesTracker.class.getDeclaredField("mMainThreadHandler");
+        handlerField.setAccessible(true);
+        Handler handler = (Handler) handlerField.get(mCarrierPrivilegesTracker);
+
+        // Test dump from main thread
+        StringWriter stringWriterMain = new StringWriter();
+        PrintWriter printWriterMain = new PrintWriter(stringWriterMain);
+        handler.post(() -> {
+            mCarrierPrivilegesTracker.dump(FileDescriptor.in, printWriterMain, new String[0]);
+            printWriterMain.flush();
+        });
+        mTestableLooper.processAllMessages();
+        assertTrue("Dump should contain valid data when called from main thread",
+                stringWriterMain.toString().contains("CarrierPrivilegesTracker - phoneId:"));
+
+        // Test dump from another thread
+        StringWriter stringWriterOther = new StringWriter();
+        PrintWriter printWriterOther = new PrintWriter(stringWriterOther);
+
+        WorkerThread.getExecutor().execute(() -> {
+            mCarrierPrivilegesTracker.dump(FileDescriptor.in, printWriterOther, new String[0]);
+            printWriterOther.flush();
+        });
+
+        // Post a canary to the main thread after the dump task.
+        // Because WorkerThread uses a single-thread executor by default, this canary
+        // is guaranteed to be queued only after dump() has returned (which means
+        // ACTION_DUMP was successfully processed by the main thread).
+        CountDownLatch canaryLatch = new CountDownLatch(1);
+        WorkerThread.getExecutor().execute(() -> {
+            handler.post(canaryLatch::countDown);
+        });
+
+        // Pump the message queue until the canary runs, unblocking dump() in the process.
+        // We must loop because TestableLooper.processAllMessages() is non-blocking.
+        long start = System.currentTimeMillis();
+        while (canaryLatch.getCount() > 0
+                && (System.currentTimeMillis() - start) < MAX_WAIT_TIME_MS) {
+            mTestableLooper.processAllMessages();
+            try {
+                Thread.sleep(10);
+            } catch (InterruptedException e) {
+                // Ignore
+            }
+        }
+
+        assertEquals("Dump thread timed out", 0, canaryLatch.getCount());
+
+        assertTrue("Dump should contain valid data when called from another thread",
+                stringWriterOther.toString().contains("CarrierPrivilegesTracker - phoneId:"));
     }
 
     @Test

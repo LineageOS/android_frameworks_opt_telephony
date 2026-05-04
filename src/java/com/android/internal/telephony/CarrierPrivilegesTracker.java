@@ -84,6 +84,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -189,6 +190,12 @@ public class CarrierPrivilegesTracker {
      * <p>arg2: slotIndex
      */
     private static final int ACTION_CARRIER_CONFIG_CHANGE = 13;
+
+    /**
+     * Action to execute dump() on the handler thread.
+     * <p>obj: DumpArgs containing {FileDescriptor, PrintWriter, String[], CountDownLatch}
+     */
+    private static final int ACTION_DUMP = 14;
 
     @NonNull private final Phone mPhone;
     @NonNull private final Context mContext;
@@ -482,6 +489,12 @@ public class CarrierPrivilegesTracker {
                 break;
                 case ACTION_CARRIER_CONFIG_CHANGE: {
                     handleCarrierConfigUpdated(msg.arg1, msg.arg2);
+                }
+                break;
+                case ACTION_DUMP: {
+                    DumpArgs dumpArgs = (DumpArgs) msg.obj;
+                    dumpInternal(dumpArgs.fd(), dumpArgs.pw(), dumpArgs.args());
+                    dumpArgs.latch().countDown();
                 }
                 break;
                 default: {
@@ -979,10 +992,34 @@ public class CarrierPrivilegesTracker {
         }
     }
 
+    private record DumpArgs(
+            @NonNull FileDescriptor fd,
+            @NonNull PrintWriter pw,
+            @NonNull String[] args,
+            @NonNull CountDownLatch latch) {}
+
     /**
      * Dump the local log buffer and other internal state of CarrierPrivilegesTracker.
      */
     public void dump(@NonNull FileDescriptor fd, @NonNull PrintWriter pw, @NonNull String[] args) {
+        if (mMainThreadHandler.getLooper().isCurrentThread()) {
+            dumpInternal(fd, pw, args);
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        mMainThreadHandler.sendMessage(
+                obtainMessage(ACTION_DUMP, new DumpArgs(fd, pw, args, latch)));
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                pw.println("CarrierPrivilegesTracker - dump timed out");
+            }
+        } catch (InterruptedException e) {
+            pw.println("CarrierPrivilegesTracker - dump interrupted");
+        }
+    }
+
+    private void dumpInternal(@NonNull FileDescriptor fd, @NonNull PrintWriter pw,
+            @NonNull String[] args) {
         pw.println("CarrierPrivilegesTracker - phoneId: " + mPhone.getPhoneId());
         pw.println("CarrierPrivilegesTracker - Log Begin ----");
         mLocalLog.dump(fd, pw, args);
