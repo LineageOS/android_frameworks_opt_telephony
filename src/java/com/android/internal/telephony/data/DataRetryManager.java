@@ -1646,9 +1646,10 @@ public class DataRetryManager extends Handler {
                         .filter(entry -> entry.dataProfile.getApnSetting().getApnName()
                                 .equals(dataProfile.getApnSetting().getApnName()));
             }
-            stream = stream.filter(entry -> areTrafficDescriptorsEqual(
+            stream = stream.filter(entry -> DataUtils.areTrafficDescriptorsEqual(
                     entry.dataProfile.getTrafficDescriptor(),   // storedTd
-                    dataProfile.getTrafficDescriptor()));       // requestTd
+                    dataProfile.getTrafficDescriptor(),         // requestTd
+                    mRil.getHalVersion(TelephonyManager.HAL_SERVICE_DATA)));
 
             dataUnthrottlingEntries = stream.collect(Collectors.toList());
         } else if (apn != null) {
@@ -1712,51 +1713,6 @@ public class DataRetryManager extends Handler {
         if (remove) {
             mDataThrottlingEntries.removeAll(dataUnthrottlingEntries);
         }
-    }
-
-    /**
-     * Checks if two TrafficDescriptors are equal, considering the HAL version compatibility.
-     *
-     * @param storedTd The TrafficDescriptor from the stored throttling entry.
-     * @param requestTd The TrafficDescriptor from the unthrottle request (modem).
-     */
-    private boolean areTrafficDescriptorsEqual(
-            @Nullable TrafficDescriptor storedTd, @Nullable TrafficDescriptor requestTd) {
-        // Exact match (covers all versions including HAL > 2.4)
-        if (Objects.equals(storedTd, requestTd)) {
-            return true;
-        }
-
-        HalVersion halVersion = mRil.getHalVersion(TelephonyManager.HAL_SERVICE_DATA);
-
-        // HAL > 2.4: Exact match required. (Already checked above)
-        if (halVersion.greater(RIL.RADIO_HAL_VERSION_2_4)) {
-            return false;
-        }
-
-        if (storedTd == null || requestTd == null) {
-            // HAL <= 2.4: If one is null (and not equal), they are different.
-            return false;
-        }
-
-        // Compare DNN and OsAppId (Required for HAL <= 2.4)
-        if (!Objects.equals(storedTd.getDataNetworkName(), requestTd.getDataNetworkName())) {
-            return false;
-        }
-        if (!Arrays.equals(storedTd.getOsAppId(), requestTd.getOsAppId())) {
-            return false;
-        }
-
-        // Compare connectionCapability (HAL == 2.4)
-        if (halVersion.equals(RIL.RADIO_HAL_VERSION_2_4)) {
-            // HAL 2.4: Allow mismatch only if the request connection capability is
-            // CONNECTION_CAPABILITY_UNKNOWN (Legacy compatibility)
-            return requestTd.getConnectionCapability()
-                    == TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
-        }
-
-        // HAL < 2.4: connectionCapability is not supported, so we consider them equal.
-        return true;
     }
 
     /**
