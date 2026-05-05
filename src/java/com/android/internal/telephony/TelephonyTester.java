@@ -506,7 +506,16 @@ public class TelephonyTester {
                     NetworkRegistrationInfo.DOMAIN_PS, AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
             NetworkRegistrationInfo.Builder builder = new NetworkRegistrationInfo.Builder(nri);
             if (state == ServiceState.STATE_IN_SERVICE) {
-                builder.setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+                if (mServiceStateTestIntent.hasExtra(EXTRA_DATA_ROAMING_TYPE)
+                        && mServiceStateTestIntent.getIntExtra(
+                                        EXTRA_DATA_ROAMING_TYPE,
+                                        ServiceState.ROAMING_TYPE_NOT_ROAMING)
+                                != ServiceState.ROAMING_TYPE_NOT_ROAMING) {
+                    builder.setRegistrationState(
+                            NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING);
+                } else {
+                    builder.setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+                }
             } else {
                 builder.setRegistrationState(
                         NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
