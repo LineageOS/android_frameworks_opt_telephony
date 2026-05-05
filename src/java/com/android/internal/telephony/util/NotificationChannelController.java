@@ -27,6 +27,7 @@ import android.provider.Settings;
 import android.telephony.SubscriptionManager;
 
 import com.android.internal.R;
+import com.android.internal.os.BackgroundThread;
 
 import java.util.Arrays;
 
@@ -181,16 +182,23 @@ public class NotificationChannelController {
     private final BroadcastReceiver mBroadcastReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_LOCALE_CHANGED.equals(intent.getAction())) {
-                // rename all notification channels on locale change
-                createAll(context);
-            } else if (Intent.ACTION_SIM_STATE_CHANGED.equals(intent.getAction())) {
-                // migrate voicemail notification settings on sim load
-                if (SubscriptionManager.INVALID_SUBSCRIPTION_ID !=
-                        SubscriptionManager.getDefaultSubscriptionId()) {
-                    migrateVoicemailNotificationSettings(context);
+            final PendingResult pendingResult = goAsync();
+            BackgroundThread.getExecutor().execute(() -> {
+                try {
+                    if (Intent.ACTION_LOCALE_CHANGED.equals(intent.getAction())) {
+                        // rename all notification channels on locale change
+                        createAll(context);
+                    } else if (Intent.ACTION_SIM_STATE_CHANGED.equals(intent.getAction())) {
+                        // migrate voicemail notification settings on sim load
+                        if (SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                                != SubscriptionManager.getDefaultSubscriptionId()) {
+                            migrateVoicemailNotificationSettings(context);
+                        }
+                    }
+                } finally {
+                    pendingResult.finish();
                 }
-            }
+            });
         }
     };
 }
