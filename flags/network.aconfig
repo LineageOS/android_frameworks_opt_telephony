@@ -133,3 +133,14 @@ flag {
     }
 }
 
+# OWNER=arunrajms TARGET=26Q4
+flag {
+    name: "poll_signal_strength_on_wake"
+    namespace: "telephony"
+    description: "Poll signal strength when device leaves idle state to ensure signal bars are updated."
+    bug: "504867959"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+

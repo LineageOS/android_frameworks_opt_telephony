@@ -694,6 +694,7 @@ public class SimulatedCommands extends BaseCommands
 
     @Override
     public void getSignalStrength (Message result) {
+        SimulatedCommandsVerifier.getInstance().getSignalStrength(result);
         if (mSignalStrength == null) {
             mSignalStrength = new SignalStrength(
                     new CellSignalStrengthCdma(),

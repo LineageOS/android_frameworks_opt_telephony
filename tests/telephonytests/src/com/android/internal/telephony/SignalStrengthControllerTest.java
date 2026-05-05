@@ -72,8 +72,10 @@ import androidx.test.filters.MediumTest;
 
 import com.android.internal.util.ArrayUtils;
 
+import android.platform.test.flag.junit.SetFlagsRule;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -105,6 +107,9 @@ public class SignalStrengthControllerTest extends TelephonyTest {
     private static final String[] CARRIER_CONFIG_PNN = new String[] {
             String.format("%s,%s", HOME_PNN, "short"), "f2,s2"
     };
+
+    @Rule
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     // Mocked classes
     private Handler mHandler;
@@ -1095,6 +1100,28 @@ public class SignalStrengthControllerTest extends TelephonyTest {
     }
 
     @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_POLL_SIGNAL_STRENGTH_ON_WAKE)
+    public void testOnDeviceIdleStateChanged_notIdle_pollsSignalStrength() {
+
+        when(mPhone.isDeviceIdle()).thenReturn(false);
+        mSsc.onDeviceIdleStateChanged(false);
+        processAllMessages();
+
+        verify(mSimulatedCommandsVerifier).getSignalStrength(any(Message.class));
+    }
+
+    @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_POLL_SIGNAL_STRENGTH_ON_WAKE)
+    public void testOnDeviceIdleStateChanged_idle_doesNotPollSignalStrength() {
+
+        when(mPhone.isDeviceIdle()).thenReturn(true);
+        mSsc.onDeviceIdleStateChanged(true /* isDeviceIdle */);
+        processAllMessages();
+
+        verify(mSimulatedCommandsVerifier, never()).getSignalStrength(any(Message.class));
+    }
+
+    @Test
     public void testSignalStrengthChangedCallback() {
         Handler mockRegistrant = Mockito.mock(Handler.class);
         int ssChangedEvent = 0;
@@ -2028,15 +2055,14 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         assertThat(lteRsrpInfo.getThresholds()).isEqualTo(tnLteRsrpThresholds);
     }
 
-        @Test
-        @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_NEW_SATELLITE_ICON)
-        public void updateReportingCriteria_ntnHysteresis_systemDefault() {
+    @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_NEW_SATELLITE_ICON)
+    public void updateReportingCriteria_ntnHysteresis_systemDefault() {
         setCarrierRoamingNtnMode(true);
 
         // Carrier config uses 4 dB for NTN
         mBundle.putInt(CarrierConfigManager.KEY_NTN_EUTRAN_RSRP_HYSTERESIS_DB_INT, 4);
         sendCarrierConfigUpdate();
-
         // Verify HAL call uses 4 dB
         ArgumentCaptor<List<SignalThresholdInfo>> signalThresholdInfoCaptor =
                 ArgumentCaptor.forClass(List.class);
