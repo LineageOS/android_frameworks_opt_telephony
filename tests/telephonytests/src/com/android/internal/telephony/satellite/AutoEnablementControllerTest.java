@@ -22,19 +22,25 @@ import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.telephony.CarrierConfigManager;
 import android.telephony.satellite.EnableRequestAttributes;
 import android.telephony.satellite.SatelliteManager;
+import android.testing.AndroidTestingRunner;
+import android.testing.TestableLooper;
 
+import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.flags.Flags;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
+@RunWith(AndroidTestingRunner.class)
+@TestableLooper.RunWithLooper
 @RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class AutoEnablementControllerTest {
+public class AutoEnablementControllerTest extends TelephonyTest {
 
     private AutoEnablementController mAutoEnablementController;
     @Mock
@@ -44,8 +50,10 @@ public class AutoEnablementControllerTest {
 
     @Before
     public void setUp() throws Exception {
+        super.setUp(getClass().getSimpleName());
         MockitoAnnotations.initMocks(this);
-        mAutoEnablementController = new AutoEnablementController();
+        mAutoEnablementController = new AutoEnablementController(
+                android.os.Looper.myLooper(), mFeatureFlags);
     }
 
     @Test
