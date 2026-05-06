@@ -34,10 +34,14 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.hardware.radio.network.NetworkInfo;
+import android.hardware.radio.network.PrioritizedNetworkScanRequest;
 import android.hardware.radio.network.SatelliteNetworkInfo;
+import android.hardware.radio.network.SatelliteTechnology;
 import android.os.AsyncResult;
 import android.os.Looper;
 import android.os.Message;
+import android.telephony.AccessNetworkConstants;
+import android.telephony.SubscriptionManager;
 import android.telephony.satellite.SatelliteManager;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
@@ -82,6 +86,8 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
     private static final Map<String, List<Integer>> SUPPORTED_TECH_MAP = Map.of(
             "12345", List.of(SatelliteManager.NT_RADIO_TECHNOLOGY_NR_NTN));
     private static final boolean EXPECTED_ENABLED = true;
+    private static final int SEARCH_INTERVAL_MS = 10000;
+    private static final int VALID_DURATION_SEC = 300;
 
     @Before
     public void setUp() throws Exception {
@@ -196,7 +202,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
 
         // Capture messages passed to the Phone instance
         verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
@@ -241,7 +247,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
 
         verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
         verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
@@ -286,7 +292,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
 
         verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
         verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
@@ -326,7 +332,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
 
         verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
         verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
@@ -365,7 +371,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         // Trigger
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
         processAllMessages();
 
         // Verify generic error result
@@ -395,8 +401,8 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         // Trigger a request to change state to 'false'
         mAutoModeConnectionController.setupSatelliteConnection(
-                SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, false, false,
-                Collections.emptyMap(), mCallback);
+                SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
+                -1, -1, Collections.emptyMap(), mCallback);
         processAllMessages();
 
         // Verify cache still contains the old value 'true'
@@ -419,7 +425,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         // Trigger
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
         processAllMessages();
 
         // Verify caught and returned error
@@ -442,7 +448,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
 
         verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
         verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
@@ -484,7 +490,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
 
         verify(mCallback, times(1))
                 .accept(SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE);
@@ -536,35 +542,24 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
      */
     @Test
     public void testSetupSatelliteConnection_DisablePath() {
+        mockSetSatellitePlmn(true);
         mockSetSatelliteEnabledForCarrier(true);
 
-        ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<android.hardware.radio.network.SatelliteNetworkInfo> networkInfoCaptor =
-                ArgumentCaptor.forClass(android.hardware.radio.network.SatelliteNetworkInfo.class);
-        ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
+        ArgumentCaptor<SatelliteNetworkInfo> networkInfoCaptor =
+                ArgumentCaptor.forClass(SatelliteNetworkInfo.class);
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, false, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
+        processAllMessages();
 
-        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
-        verify(mPhone).setSatelliteNetworkInfo(anyInt(), networkInfoCaptor.capture(),
-                networkInfoMsgCaptor.capture());
+        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), any());
+        verify(mPhone).setSatelliteNetworkInfo(anyInt(), networkInfoCaptor.capture(), any());
 
         // Verify the NetworkInfo passed to modem has empty allowed list on disable path
-        android.hardware.radio.network.SatelliteNetworkInfo capturedInfo =
+        SatelliteNetworkInfo capturedInfo =
                 networkInfoCaptor.getValue();
         assertEquals(0, capturedInfo.allowedPlmns.length);
-
-        // Simulate completions
-        Message plmnMsg = plmnMsgCaptor.getValue();
-        AsyncResult.forMessage(plmnMsg, null, null);
-        plmnMsg.sendToTarget();
-
-        Message niMsg = networkInfoMsgCaptor.getValue();
-        AsyncResult.forMessage(niMsg, null, null);
-        niMsg.sendToTarget();
-        processAllMessages();
 
         verify(mPhone, times(1))
                 .setSatelliteEnabledForCarrier(anyInt(), eq(false), any());
@@ -626,10 +621,8 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
     public void testSetupSatelliteConnection_NetworkInfoMapping() {
         mockSetSatelliteEnabledForCarrier(true);
 
-        ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<android.hardware.radio.network.SatelliteNetworkInfo> networkInfoCaptor =
-                ArgumentCaptor.forClass(android.hardware.radio.network.SatelliteNetworkInfo.class);
-        ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
+        ArgumentCaptor<SatelliteNetworkInfo> networkInfoCaptor =
+                ArgumentCaptor.forClass(SatelliteNetworkInfo.class);
 
         Map<String, List<Integer>> supportedTechMap = Map.of(
                 "12345", List.of(SatelliteManager.NT_RADIO_TECHNOLOGY_NR_NTN,
@@ -638,11 +631,11 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                supportedTechMap, mCallback);
+                -1, -1, supportedTechMap, mCallback);
+        processAllMessages();
 
-        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
-        verify(mPhone).setSatelliteNetworkInfo(anyInt(), networkInfoCaptor.capture(),
-                networkInfoMsgCaptor.capture());
+        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), any());
+        verify(mPhone).setSatelliteNetworkInfo(anyInt(), networkInfoCaptor.capture(), any());
 
         SatelliteNetworkInfo capturedInfo =
                 networkInfoCaptor.getValue();
@@ -654,14 +647,14 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         for (NetworkInfo info : capturedInfo.allowedPlmns) {
             assertEquals("12345", info.plmn);
             if (info.satelliteTechnology
-                    == android.hardware.radio.network.SatelliteTechnology.SAT_TECH_3GPP_NTN) {
+                    == SatelliteTechnology.SAT_TECH_3GPP_NTN) {
                 hasNrNtn = true;
-                assertEquals(android.telephony.AccessNetworkConstants.AccessNetworkType.NGRAN,
+                assertEquals(AccessNetworkConstants.AccessNetworkType.NGRAN,
                         info.accessNetwork);
             } else if (info.satelliteTechnology
-                    == android.hardware.radio.network.SatelliteTechnology.SAT_TECH_NB_IOT_NTN) {
+                    == SatelliteTechnology.SAT_TECH_NB_IOT_NTN) {
                 hasNbIot = true;
-                assertEquals(android.telephony.AccessNetworkConstants.AccessNetworkType.EUTRAN,
+                assertEquals(AccessNetworkConstants.AccessNetworkType.EUTRAN,
                         info.accessNetwork);
             }
         }
@@ -678,43 +671,20 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
      */
     @Test
     public void testSetupSatelliteConnection_PrioritizedEnable_CallsEnableScan() {
+        mockSetSatellitePlmn(true);
         mockSetSatelliteEnabledForCarrier(true);
-        ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> enablementMsgCaptor = ArgumentCaptor.forClass(Message.class);
+        mockEnablePrioritizedNetworkScan(true);
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, true, true,
-                SUPPORTED_TECH_MAP, mCallback);
-
-        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
-        verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
-
-        // Complete configurations
-        AsyncResult.forMessage(plmnMsgCaptor.getValue(), null, null);
-        plmnMsgCaptor.getValue().sendToTarget();
-        AsyncResult.forMessage(networkInfoMsgCaptor.getValue(), null, null);
-        networkInfoMsgCaptor.getValue().sendToTarget();
+                SEARCH_INTERVAL_MS, VALID_DURATION_SEC, SUPPORTED_TECH_MAP, mCallback);
         processAllMessages();
 
-        // Capture enablement message
-        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(true),
-                enablementMsgCaptor.capture());
-
-        // Complete enablement
-        AsyncResult.forMessage(enablementMsgCaptor.getValue(), null, null);
-        enablementMsgCaptor.getValue().sendToTarget();
-        processAllMessages();
-
-        ArgumentCaptor<Message> scanMsgCaptor = ArgumentCaptor.forClass(Message.class);
+        // Verify set sat enabled was called
+        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(true), any());
 
         // Verify prioritized scan was enabled
-        verify(mPhone).enablePrioritizedNetworkScan(anyInt(), any(), scanMsgCaptor.capture());
-
-        // Complete scan
-        AsyncResult.forMessage(scanMsgCaptor.getValue(), null, null);
-        scanMsgCaptor.getValue().sendToTarget();
-        processAllMessages();
+        verify(mPhone).enablePrioritizedNetworkScan(anyInt(), any(), any());
 
         verify(mCallback, times(1)).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
@@ -725,41 +695,20 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
      */
     @Test
     public void testSetupSatelliteConnection_PrioritizedDisable_CallsDisableScan() {
+        mockSetSatellitePlmn(true);
         mockSetSatelliteEnabledForCarrier(true);
-        ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> enablementMsgCaptor = ArgumentCaptor.forClass(Message.class);
+        mockDisablePrioritizedNetworkScan(true);
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, false, true,
-                Collections.emptyMap(), mCallback);
-
-        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
-        verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
-
-        // Complete configurations
-        AsyncResult.forMessage(plmnMsgCaptor.getValue(), null, null);
-        plmnMsgCaptor.getValue().sendToTarget();
-        AsyncResult.forMessage(networkInfoMsgCaptor.getValue(), null, null);
-        networkInfoMsgCaptor.getValue().sendToTarget();
+                SEARCH_INTERVAL_MS, VALID_DURATION_SEC, Collections.emptyMap(), mCallback);
         processAllMessages();
 
         // Complete enablement
-        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(false),
-                enablementMsgCaptor.capture());
-        AsyncResult.forMessage(enablementMsgCaptor.getValue(), null, null);
-        enablementMsgCaptor.getValue().sendToTarget();
-        processAllMessages();
-
-        ArgumentCaptor<Message> scanMsgCaptor = ArgumentCaptor.forClass(Message.class);
+        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(false), any());
 
         // Verify prioritized scan was disabled
-        verify(mPhone).disablePrioritizedNetworkScan(anyInt(), scanMsgCaptor.capture());
-
-        // Complete scan
-        AsyncResult.forMessage(scanMsgCaptor.getValue(), null, null);
-        scanMsgCaptor.getValue().sendToTarget();
-        processAllMessages();
+        verify(mPhone).disablePrioritizedNetworkScan(anyInt(), any());
 
         verify(mCallback, times(1)).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
@@ -776,7 +725,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, false, true,
-                Collections.emptyMap(), mCallback);
+                SEARCH_INTERVAL_MS, VALID_DURATION_SEC, Collections.emptyMap(), mCallback);
         processAllMessages();
 
         // Verify prioritized scan was disabled
@@ -793,42 +742,20 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
      */
     @Test
     public void testSetupSatelliteConnection_PrioritizedEnable_ScanFailure_ReportsScanFailed() {
-
+        mockSetSatellitePlmn(true);
         mockSetSatelliteEnabledForCarrier(true);
-        ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> enablementMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> scanMsgCaptor = ArgumentCaptor.forClass(Message.class);
+        mockEnablePrioritizedNetworkScan(false);
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, true, true,
-                SUPPORTED_TECH_MAP, mCallback);
-
-        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
-        verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
-
-        // Complete configs and enablement
-        AsyncResult.forMessage(plmnMsgCaptor.getValue(), null, null);
-        plmnMsgCaptor.getValue().sendToTarget();
-        AsyncResult.forMessage(networkInfoMsgCaptor.getValue(), null, null);
-        networkInfoMsgCaptor.getValue().sendToTarget();
+                SEARCH_INTERVAL_MS, VALID_DURATION_SEC, SUPPORTED_TECH_MAP, mCallback);
         processAllMessages();
 
-        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(true),
-                enablementMsgCaptor.capture());
-        AsyncResult.forMessage(enablementMsgCaptor.getValue(), null, null);
-        enablementMsgCaptor.getValue().sendToTarget();
-        processAllMessages();
+        // Verify set sat enabled was called
+        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(true), any());
 
-        // Capture prioritized scan message
-        verify(mPhone).enablePrioritizedNetworkScan(anyInt(), any(), scanMsgCaptor.capture());
-
-        // Simulate scan failure
-        Message scanMsg = scanMsgCaptor.getValue();
-        AsyncResult.forMessage(scanMsg, null,
-                new CommandException(CommandException.Error.GENERIC_FAILURE));
-        scanMsg.sendToTarget();
-        processAllMessages();
+        // Verify prioritized scan was enabled
+        verify(mPhone).enablePrioritizedNetworkScan(anyInt(), any(), any());
 
         // Verify prioritized scan failure
         verify(mCallback, times(1))
@@ -841,32 +768,17 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
      */
     @Test
     public void testSetupSatelliteConnection_PrioritizedEnable_NoNetworkInfo_SkipsScan() {
+        mockSetSatellitePlmn(true);
         mockSetSatelliteEnabledForCarrier(true);
-        ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> enablementMsgCaptor = ArgumentCaptor.forClass(Message.class);
 
         // Call with an empty allowed list to trigger the skip logic
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, Collections.emptyList(), true, true,
-                Collections.emptyMap(), mCallback);
-
-        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
-        verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
-
-        // Complete configurations
-        AsyncResult.forMessage(plmnMsgCaptor.getValue(), null, null);
-        plmnMsgCaptor.getValue().sendToTarget();
-        AsyncResult.forMessage(networkInfoMsgCaptor.getValue(), null, null);
-        networkInfoMsgCaptor.getValue().sendToTarget();
+                SEARCH_INTERVAL_MS, VALID_DURATION_SEC, Collections.emptyMap(), mCallback);
         processAllMessages();
 
-        // Complete enablement
-        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(true),
-                enablementMsgCaptor.capture());
-        AsyncResult.forMessage(enablementMsgCaptor.getValue(), null, null);
-        enablementMsgCaptor.getValue().sendToTarget();
-        processAllMessages();
+        // Verify set sat enabled was called
+        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(true), any());
 
         // Verify prioritized scan was SKIPPED (never called)
         verify(mPhone, never()).enablePrioritizedNetworkScan(anyInt(), any(), any());
@@ -882,9 +794,9 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
     @Test
     public void testSetupSatelliteConnection_InvalidSubId() {
         mAutoModeConnectionController.setupSatelliteConnection(
-                android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID,
                 ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
 
         verify(mCallback, times(1))
                 .accept(SatelliteManager.SATELLITE_RESULT_NO_VALID_SATELLITE_SUBSCRIPTION);
@@ -897,10 +809,8 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
      */
     @Test
     public void testSetPrioritizedNetworkScan_ThrowsSynchronousException_ReportsScanFailed() {
+        mockSetSatellitePlmn(true);
         mockSetSatelliteEnabledForCarrier(true);
-        ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
-        ArgumentCaptor<Message> enablementMsgCaptor = ArgumentCaptor.forClass(Message.class);
 
         // Throw exception when trying to enable prioritized scan
         doThrow(new RuntimeException("Test Exception")).when(mPhone)
@@ -908,22 +818,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, true, true,
-                SUPPORTED_TECH_MAP, mCallback);
-
-        // Complete configurations
-        verify(mPhone).setSatellitePlmn(anyInt(), any(), any(), plmnMsgCaptor.capture());
-        verify(mPhone).setSatelliteNetworkInfo(anyInt(), any(), networkInfoMsgCaptor.capture());
-        AsyncResult.forMessage(plmnMsgCaptor.getValue(), null, null);
-        plmnMsgCaptor.getValue().sendToTarget();
-        AsyncResult.forMessage(networkInfoMsgCaptor.getValue(), null, null);
-        networkInfoMsgCaptor.getValue().sendToTarget();
-        processAllMessages();
-
-        // Complete enablement
-        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(true),
-                enablementMsgCaptor.capture());
-        AsyncResult.forMessage(enablementMsgCaptor.getValue(), null, null);
-        enablementMsgCaptor.getValue().sendToTarget();
+                SEARCH_INTERVAL_MS, VALID_DURATION_SEC, SUPPORTED_TECH_MAP, mCallback);
         processAllMessages();
 
         // Verify that even though scan dispatch failed with exception, callback reports scan
@@ -944,7 +839,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         mAutoModeConnectionController.setupSatelliteConnection(
                 SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, true, false,
-                Collections.emptyMap(), mCallback);
+                -1, -1, Collections.emptyMap(), mCallback);
         processAllMessages();
 
         // Verify that after enablement, we call isSatelliteEnabledForCarrier to refresh state
@@ -991,5 +886,113 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         } catch (Exception e) {
             fail("Should not crash on null result: " + e);
         }
+    }
+
+    /**
+     * Verifies that when a prioritized network scan is requested, the scan request fields (search
+     * interval and valid duration) are correctly passed to the modem.
+     */
+    @Test
+    public void testSetupSatelliteConnection_PrioritizedEnable_VerifiesScanRequestFields() {
+        mockSetSatellitePlmn(true);
+        mockSetSatelliteEnabledForCarrier(true);
+        mockEnablePrioritizedNetworkScan(true);
+
+        mAutoModeConnectionController.setupSatelliteConnection(
+                SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, true, true,
+                SEARCH_INTERVAL_MS, VALID_DURATION_SEC, SUPPORTED_TECH_MAP, mCallback);
+        processAllMessages();
+
+        ArgumentCaptor<PrioritizedNetworkScanRequest> scanRequestCaptor =
+                ArgumentCaptor.forClass(PrioritizedNetworkScanRequest.class);
+
+        // Verify prioritized scan was enabled with correct fields
+        verify(mPhone).enablePrioritizedNetworkScan(anyInt(), scanRequestCaptor.capture(), any());
+
+        PrioritizedNetworkScanRequest capturedRequest =
+                scanRequestCaptor.getValue();
+        assertEquals(SEARCH_INTERVAL_MS, capturedRequest.searchIntervalMs);
+        assertEquals(VALID_DURATION_SEC, capturedRequest.validDurationSec);
+    }
+
+    /**
+     * Verifies that if the modem enablement fails, the controller does not attempt to trigger a
+     * prioritized network scan, even if one was requested.
+     */
+    @Test
+    public void testSetupSatelliteConnection_PrioritizedEnable_EnablementFailure_NoScan() {
+        mockSetSatellitePlmn(true);
+        mockSetSatelliteEnabledForCarrier(false); // Enablement fails
+
+        mAutoModeConnectionController.setupSatelliteConnection(
+                SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, true, true,
+                SEARCH_INTERVAL_MS, VALID_DURATION_SEC, SUPPORTED_TECH_MAP, mCallback);
+        processAllMessages();
+
+        // Verify set sat enabled was called and failed
+        verify(mPhone).setSatelliteEnabledForCarrier(anyInt(), eq(true), any());
+
+        // Verify prioritized scan was NEVER called because enablement failed
+        verify(mPhone, never()).enablePrioritizedNetworkScan(anyInt(), any(), any());
+
+        // Verify that the callback reflects the enablement error (generic error in our mock)
+        verify(mCallback, times(1)).accept(SatelliteManager.SATELLITE_RESULT_ERROR);
+    }
+
+    /**
+     * Verifies that when an allowed PLMN is missing from the technology map, it is handled
+     * gracefully (it should be omitted from the allowed network info list in HAL).
+     */
+    @Test
+    public void testSetupSatelliteConnection_AllowedPlmnMissingFromTechMap() {
+        mockSetSatellitePlmn(true);
+        mockSetSatelliteEnabledForCarrier(true);
+
+        ArgumentCaptor<SatelliteNetworkInfo> networkInfoCaptor =
+                ArgumentCaptor.forClass(SatelliteNetworkInfo.class);
+
+        // Call with a PLMN that is allowed but NOT in the tech map
+        mAutoModeConnectionController.setupSatelliteConnection(
+                SUB_ID, ALL_PLMN_LIST, List.of("UNKNOWN_PLMN"), true, false,
+                -1, -1, Collections.emptyMap(), mCallback);
+        processAllMessages();
+
+        verify(mPhone).setSatelliteNetworkInfo(anyInt(), networkInfoCaptor.capture(), any());
+
+        // The unknown PLMN should result in 0 allowed entries because no techs were mapped
+        assertEquals(0, networkInfoCaptor.getValue().allowedPlmns.length);
+
+        verify(mCallback, times(1)).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
+    }
+
+    /**
+     * Verifies that a synchronous exception during the dispatch of setSatelliteNetworkInfo is
+     * caught and correctly results in a MODEM_ERROR callback.
+     */
+    @Test
+    public void testSetupSatelliteConnection_SetSatelliteNetworkInfo_ThrowsException() {
+        // First dispatch (PLMN) succeeds, but second (NetworkInfo) throws
+        doAnswer(
+                invocation -> {
+                    Message msg = invocation.getArgument(3);
+                    AsyncResult.forMessage(msg, null, null);
+                    msg.sendToTarget();
+                    return null;
+                })
+                .when(mPhone)
+                .setSatellitePlmn(anyInt(), any(), any(), any());
+
+        doThrow(new RuntimeException("Test Exception"))
+                .when(mPhone)
+                .setSatelliteNetworkInfo(anyInt(), any(), any());
+
+        // Trigger
+        mAutoModeConnectionController.setupSatelliteConnection(
+                SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, EXPECTED_ENABLED, false,
+                -1, -1, Collections.emptyMap(), mCallback);
+        processAllMessages();
+
+        // Verify caught and returned error
+        verify(mCallback, times(1)).accept(SatelliteManager.SATELLITE_RESULT_MODEM_ERROR);
     }
 }

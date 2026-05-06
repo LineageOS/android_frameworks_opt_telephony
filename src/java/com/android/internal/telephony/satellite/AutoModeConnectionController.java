@@ -34,6 +34,7 @@ import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.Flags;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -324,6 +325,21 @@ public class AutoModeConnectionController extends Handler {
      *                                       {@code false} to disable.
      * @param isPrioritized                  {@code true} if a prioritized scan should be
      *                                       triggered after enablement.
+     * @param searchIntervalMs               The search interval in milliseconds for prioritized
+     *                                       network scan.
+     *                                       Unit: milliseconds. -1 for default interval. Callers
+     *                                       are recommended to retrieve this
+     *                                       value from
+     *                                       {@link android.telephony.CarrierConfigManager} using
+     *                                       use-case specific keys
+     *                                       (e.g. PURCHASE).
+     * @param validDurationSec               The valid duration in seconds for prioritized network
+     *                                       scan. Unit:
+     *                                       seconds. 0 for one-shot duration. Callers are
+     *                                       recommended to retrieve this value from
+     *                                       {@link android.telephony.CarrierConfigManager} using
+     *                                       use-case specific keys (e.g.
+     *                                       PURCHASE).
      * @param supportedTechMap               Map of PLMN to its supported technologies.
      * @param callback                       Callback to receive the final result code.
      */
@@ -333,6 +349,8 @@ public class AutoModeConnectionController extends Handler {
             @NonNull List<String> allowedPlmnList,
             boolean isSatelliteExpectedToBeEnabled,
             boolean isPrioritized,
+            int searchIntervalMs,
+            int validDurationSec,
             @NonNull Map<String, List<Integer>> supportedTechMap,
             @NonNull Consumer<Integer> callback
     ) {
@@ -359,8 +377,9 @@ public class AutoModeConnectionController extends Handler {
         }
 
         AutoModeConnectionControllerRequest request = new AutoModeConnectionControllerRequest(
-                subId, allPlmnList, allowedPlmnList,
-                isSatelliteExpectedToBeEnabled, isPrioritized, supportedTechMap, phone, callback);
+                subId, allPlmnList, allowedPlmnList, isSatelliteExpectedToBeEnabled,
+                isPrioritized, searchIntervalMs, validDurationSec,
+                supportedTechMap, phone, callback);
 
         // Configure the satellite PLMNs and Network Info for the carrier.
         // Both commands are dispatched asynchronously.
@@ -533,11 +552,15 @@ public class AutoModeConnectionController extends Handler {
                     return;
                 }
 
-                Log.d(TAG, "setPrioritizedNetworkScan: Enabling prioritized scan for subId="
-                        + subId);
+                Log.d(TAG, "setPrioritizedNetworkScan: Enabling prioritized scan for"
+                        + " subId=" + subId
+                        + ", networkInfos=" + Arrays.toString(request.mAllowedNetworkInfoList)
+                        + ", searchIntervalMs=" + request.mSearchIntervalMs
+                        + ", validDurationSec=" + request.mValidDurationSec);
                 PrioritizedNetworkScanRequest scanRequest = new PrioritizedNetworkScanRequest();
                 scanRequest.networkInfos = request.mAllowedNetworkInfoList;
-                // TODO(b/507864486): set searchIntervalMs and validDurationSec
+                scanRequest.searchIntervalMs = request.mSearchIntervalMs;
+                scanRequest.validDurationSec = request.mValidDurationSec;
                 phone.enablePrioritizedNetworkScan(simSlot, scanRequest, onCompleted);
             } else {
                 Log.d(TAG, "setPrioritizedNetworkScan: Disabling prioritized scan for subId="
@@ -567,6 +590,8 @@ public class AutoModeConnectionController extends Handler {
         private final boolean mIsPrioritized;
         @Nullable
         private NetworkInfo[] mAllowedNetworkInfoList;
+        private final int mSearchIntervalMs;
+        private final int mValidDurationSec;
         @NonNull
         private final Map<String, List<Integer>> mSupportedTechMap;
         @NonNull
@@ -586,6 +611,8 @@ public class AutoModeConnectionController extends Handler {
                 @NonNull List<String> allowedPlmnList,
                 boolean isSatelliteExpectedToBeEnabled,
                 boolean isPrioritized,
+                int searchIntervalMs,
+                int validDurationSec,
                 @NonNull Map<String, List<Integer>> supportedTechMap,
                 @NonNull Phone phone,
                 @NonNull Consumer<Integer> callback
@@ -596,6 +623,8 @@ public class AutoModeConnectionController extends Handler {
             this.mIsSatelliteExpectedToBeEnabled = isSatelliteExpectedToBeEnabled;
             this.mIsPrioritized = isPrioritized;
             this.mAllowedNetworkInfoList = null;
+            this.mSearchIntervalMs = searchIntervalMs;
+            this.mValidDurationSec = validDurationSec;
             this.mSupportedTechMap = supportedTechMap;
             this.mPhone = phone;
             this.mCallback = callback;
@@ -631,6 +660,9 @@ public class AutoModeConnectionController extends Handler {
                     + ", mAllowedPlmnList=" + mAllowedPlmnList
                     + ", mIsSatelliteExpectedToBeEnabled=" + mIsSatelliteExpectedToBeEnabled
                     + ", mIsPrioritized=" + mIsPrioritized
+                    + ", mAllowedNetworkInfoList=" + Arrays.toString(mAllowedNetworkInfoList)
+                    + ", mSearchIntervalMs=" + mSearchIntervalMs
+                    + ", mValidDurationSec=" + mValidDurationSec
                     + ", mSupportedTechMap=" + mSupportedTechMap
                     + ", mPhone=" + mPhone.getPhoneId()
                     + ", mPlmnDone=" + mPlmnDone
