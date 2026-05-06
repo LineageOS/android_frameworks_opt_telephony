@@ -549,39 +549,8 @@ public class CatService extends Handler implements AppInterface {
                  * config_stk_sms_send_support is true and the SMS should be sent by framework
                  */
                 if (cmdParams instanceof SendSMSParams) {
-                    if (Flags.supportStkSendRawPduSms()) {
-                        sendStkSms((SendSMSParams) cmdParams);
-                        return;
-                    }
-                    String text = null, destAddr = null;
-                    if (((SendSMSParams) cmdParams).mTextSmsMsg != null) {
-                        text = ((SendSMSParams) cmdParams).mTextSmsMsg.text;
-                    }
-                    if (((SendSMSParams) cmdParams).mDestAddress != null) {
-                        destAddr = ((SendSMSParams) cmdParams).mDestAddress.text;
-                    }
-                    if (text != null && destAddr != null) {
-                        ProxyController proxyController = ProxyController
-                                .getInstance(mContext, mFeatureFlags);
-                        SubscriptionManager subscriptionManager = (SubscriptionManager)
-                                mContext.getSystemService(
-                                        Context.TELEPHONY_SUBSCRIPTION_SERVICE);
-                        SubscriptionInfo subInfo =
-                                subscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(
-                                        mSlotId);
-                        if (subInfo != null) {
-                            sendStkSms(text, destAddr, subInfo.getSubscriptionId(), cmdParams,
-                                    proxyController);
-                        } else {
-                            sendTerminalResponse(cmdParams.mCmdDet,
-                                    ResultCode.CMD_DATA_NOT_UNDERSTOOD, false, 0x00, null);
-                            CatLog.d(this, "Subscription info is null");
-                        }
-                    } else {
-                        sendTerminalResponse(cmdParams.mCmdDet, ResultCode.CMD_DATA_NOT_UNDERSTOOD,
-                                false, 0x00, null);
-                        CatLog.d(this, "Sms text or Destination Address is null");
-                    }
+                    sendStkSms((SendSMSParams) cmdParams);
+                    return;
                 } else {
                     if ((((DisplayTextParams) cmdParams).mTextMsg.text != null)
                             && (((DisplayTextParams) cmdParams).mTextMsg.text.equals(
@@ -687,33 +656,6 @@ public class CatService extends Handler implements AppInterface {
         }
         mCurrntCmd = cmdMsg;
         broadcastCatCmdIntent(cmdMsg);
-    }
-
-    /**
-     * Used to send STK based sms via CATService
-     * @param text The message body
-     * @param destAddr The destination Address
-     * @param subId Subscription Id
-     * @param cmdParams Send SMS Command Params
-     * @param proxyController ProxyController
-     * @hide
-     */
-    public void sendStkSms(String text, String destAddr, int subId, CommandParams cmdParams,
-            ProxyController proxyController) {
-        PendingIntent sentPendingIntent = PendingIntent.getBroadcast(mContext, 0,
-                new Intent(SMS_SENT_ACTION)
-                        .putExtra("cmdDetails", cmdParams.mCmdDet)
-                        .setPackage(mContext.getPackageName()),
-                PendingIntent.FLAG_MUTABLE);
-        PendingIntent deliveryPendingIntent = PendingIntent.getBroadcast(mContext, 0,
-                new Intent(SMS_DELIVERY_ACTION)
-                        .putExtra("cmdDetails", cmdParams.mCmdDet)
-                        .setPackage(mContext.getPackageName()),
-                PendingIntent.FLAG_MUTABLE);
-        SmsController smsController = proxyController.getSmsController();
-        smsController.sendTextForSubscriber(subId, mContext.getOpPackageName(),
-                mContext.getAttributionTag(), destAddr, null, text, sentPendingIntent,
-                deliveryPendingIntent, false, 0L, true, true);
     }
 
     /**

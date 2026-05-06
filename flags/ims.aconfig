@@ -113,17 +113,6 @@ flag {
     }
 }
 
-# OWNER=shashannk TARGET=26Q2
-flag {
-    name: "support_stk_send_raw_pdu_sms"
-    namespace: "telephony"
-    description: "This flag controls the STK SMS sending mechanism, using raw PDU instead of intent."
-    bug:"467254147"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
 # OWNER=arunrajms TARGET=26Q3
 flag {
     name: "enable_vonr_check"
