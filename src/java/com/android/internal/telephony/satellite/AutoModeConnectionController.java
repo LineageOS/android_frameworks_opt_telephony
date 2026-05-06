@@ -286,15 +286,17 @@ public class AutoModeConnectionController extends Handler {
                             + " event=EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE"
                             + ", subId=" + subId
                             + ", result=success");
+                    request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
                 } else {
                     Log.d(TAG, "handleMessage:"
                             + " event=EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE"
                             + ", subId=" + subId
-                            + ", error=" + error
-                            + ". Treating overall orchestration as success.");
+                            + ", error=" + error);
+                    // TODO: Add support for internally triggered prioritized scans once use
+                    //  cases are defined in the requirements documentation.
+                    request.mCallback.accept(
+                            SatelliteController.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
                 }
-                // TODO(b/507866193): introduce a new result code for prioritized scan failure
-                request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
                 break;
             }
 
@@ -545,8 +547,6 @@ public class AutoModeConnectionController extends Handler {
         } catch (Exception e) {
             Log.e(TAG, "setPrioritizedNetworkScan: Failed to dispatch prioritized scan request: "
                     + e.getMessage(), e);
-            // Even if prioritized scan fails, we treat the overall orchestration as success
-            // because the base satellite enablement succeeded.
             // Finalize the orchestration by manually sending the completion message.
             AsyncResult.forMessage(onCompleted, null, e);
             onCompleted.sendToTarget();

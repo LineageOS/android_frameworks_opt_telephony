@@ -765,11 +765,35 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
     }
 
     /**
-     * Verifies that even if enablePrioritizedNetworkScan fails, the overall orchestration
-     * is still reported as a success.
+     * Verifies that when disabling satellite and disablePrioritizedNetworkScan fails, the
+     * controller reports success instead of failure, as the main enablement state was updated.
      */
     @Test
-    public void testSetupSatelliteConnection_PrioritizedEnable_ScanFailure_TreatsAsSuccess() {
+    public void testSetupSatelliteConnection_PrioritizedDisable_ScanFailure_ReportsScanFailed() {
+        mockSetSatellitePlmn(true);
+        mockSetSatelliteEnabledForCarrier(true);
+        mockDisablePrioritizedNetworkScan(false);
+
+        mAutoModeConnectionController.setupSatelliteConnection(
+                SUB_ID, ALL_PLMN_LIST, ALLOWED_PLMN_LIST, false, true,
+                Collections.emptyMap(), mCallback);
+        processAllMessages();
+
+        // Verify prioritized scan was disabled
+        verify(mPhone).disablePrioritizedNetworkScan(anyInt(), any());
+
+        // Verify success is reported even though scan cleanup failed
+        verify(mCallback, times(1)).accept(
+                SatelliteController.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
+    }
+
+    /**
+     * Verifies that when enablePrioritizedNetworkScan fails, the controller reports
+     * SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED.
+     */
+    @Test
+    public void testSetupSatelliteConnection_PrioritizedEnable_ScanFailure_ReportsScanFailed() {
+
         mockSetSatelliteEnabledForCarrier(true);
         ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
         ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
@@ -806,8 +830,9 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         scanMsg.sendToTarget();
         processAllMessages();
 
-        // Verify overall success
-        verify(mCallback, times(1)).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
+        // Verify prioritized scan failure
+        verify(mCallback, times(1))
+                .accept(SatelliteController.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
     }
 
     /**
@@ -867,11 +892,11 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
     }
 
     /**
-     * Verifies that even if a synchronous exception occurs during prioritized scan dispatch,
-     * the overall orchestration is still reported as a success.
+     * Verifies that when a synchronous exception occurs during prioritized scan dispatch, the
+     * controller reports SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED.
      */
     @Test
-    public void testSetPrioritizedNetworkScan_ThrowsSynchronousException_TreatsAsSuccess() {
+    public void testSetPrioritizedNetworkScan_ThrowsSynchronousException_ReportsScanFailed() {
         mockSetSatelliteEnabledForCarrier(true);
         ArgumentCaptor<Message> plmnMsgCaptor = ArgumentCaptor.forClass(Message.class);
         ArgumentCaptor<Message> networkInfoMsgCaptor = ArgumentCaptor.forClass(Message.class);
@@ -901,8 +926,10 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         enablementMsgCaptor.getValue().sendToTarget();
         processAllMessages();
 
-        // Verify that even though scan dispatch failed with exception, callback is success
-        verify(mCallback, times(1)).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
+        // Verify that even though scan dispatch failed with exception, callback reports scan
+        // failure
+        verify(mCallback, times(1))
+                .accept(SatelliteController.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
     }
 
     /**

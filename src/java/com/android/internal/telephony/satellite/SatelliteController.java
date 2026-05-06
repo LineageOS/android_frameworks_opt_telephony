@@ -285,6 +285,12 @@ public class SatelliteController extends Handler {
      */
     private static final long DEBOUNCE_DELAY_MILLIS = 100;
 
+    /**
+     * The requested prioritized network scan failed.
+     * TODO: replace with SatelliteManager#SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED
+     */
+    public static final int SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED = 31;
+
     /** Message codes used in handleMessage() */
     //TODO: Move the Commands and events related to position updates to PointingAppController
     private static final int CMD_START_SATELLITE_TRANSMISSION_UPDATES = 1;
