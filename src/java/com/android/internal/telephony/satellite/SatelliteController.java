@@ -5058,7 +5058,7 @@ public class SatelliteController extends Handler {
             return false;
         }
 
-        if (serviceState.isUsingNonTerrestrialNetwork()) {
+        if (serviceState.isUsingNonTerrestrialNetwork() && !serviceState.isEmergencyOnly()) {
             return true;
         }
 
@@ -7722,7 +7722,7 @@ public class SatelliteController extends Handler {
                         + "  isUsingNonTerrestrialNetwork = "
                         + serviceState.isUsingNonTerrestrialNetwork());
             }
-            if (serviceState.isUsingNonTerrestrialNetwork()) {
+            if (serviceState.isUsingNonTerrestrialNetwork() && !serviceState.isEmergencyOnly()) {
                 if (sessionStats != null) {
                     sessionStats.onSignalStrength(phone);
                     if (!mWasSatelliteConnectedViaCarrier.computeIfAbsent(subId, k -> false)) {
