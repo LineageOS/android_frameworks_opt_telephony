@@ -3428,7 +3428,8 @@ public class RILUtils {
                             halNetworkSecurityEvent.arfcn,
                             halNetworkSecurityEvent.plmn,
                             halNetworkSecurityEvent.rat,
-                            halNetworkSecurityEvent.isEmergency);
+                            halNetworkSecurityEvent.isEmergency,
+                            System.currentTimeMillis());
     }
 
     private static LinkAddress convertToLinkAddress(String addressString) {
@@ -6234,7 +6235,8 @@ public class RILUtils {
                 identifierDisclsoure.protocolMessage,
                 identifierDisclsoure.identifier,
                 identifierDisclsoure.plmn,
-                identifierDisclsoure.isEmergency);
+                identifierDisclsoure.isEmergency,
+                System.currentTimeMillis());
     }
 
     /** Convert an AIDL-based SecurityAlgorithmUpdate to its Java wrapper. */
@@ -6248,7 +6250,8 @@ public class RILUtils {
                 securityAlgorithmUpdate.connectionEvent,
                 securityAlgorithmUpdate.encryption,
                 securityAlgorithmUpdate.integrity,
-                securityAlgorithmUpdate.isUnprotectedEmergency);
+                securityAlgorithmUpdate.isUnprotectedEmergency,
+                System.currentTimeMillis());
     }
 
     /** Convert an AIDL-based SimTypeInfo to its Java wrapper. */

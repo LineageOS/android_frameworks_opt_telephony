@@ -481,7 +481,7 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
         SecurityAlgorithmUpdate update =
                 new SecurityAlgorithmUpdate(
                         CONNECTION_EVENT_VOLTE_SIP, SECURITY_ALGORITHM_EEA2,
-                        SECURITY_ALGORITHM_HMAC_SHA1_96, false);
+                        SECURITY_ALGORITHM_HMAC_SHA1_96, false, System.currentTimeMillis());
         mDefaultPhoneNotifierUT.notifySecurityAlgorithmsChanged(mPhone, update);
         verify(mTelephonyRegistryManager).notifySecurityAlgorithmsChanged(
                 eq(phoneId), eq(subId), eq(update));
@@ -496,7 +496,8 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
                 new CellularIdentifierDisclosure(NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
         mDefaultPhoneNotifierUT.notifyCellularIdentifierDisclosedChanged(mPhone, disclosure);
         verify(mTelephonyRegistryManager).notifyCellularIdentifierDisclosedChanged(
                 eq(phoneId), eq(subId), eq(disclosure));
@@ -543,7 +544,8 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
                 new int[]{REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
                 123L, 456, 789, "101112",
                 RIL_RADIO_TECHNOLOGY_LTE,
-                false));
+                false,
+                System.currentTimeMillis()));
 
         mDefaultPhoneNotifierUT.notifyNetworkSecurityEvents(mPhone, events);
         verify(mTelephonyRegistryManager).notifyNetworkSecurityEvents(

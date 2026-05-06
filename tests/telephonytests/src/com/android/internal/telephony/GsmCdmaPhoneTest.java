@@ -2811,7 +2811,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
         phoneUT.sendMessage(
                 mPhoneUT.obtainMessage(
                         Phone.EVENT_CELL_IDENTIFIER_DISCLOSURE,
@@ -2871,7 +2872,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
         phoneUT.sendMessage(
                 mPhoneUT.obtainMessage(
                         Phone.EVENT_CELL_IDENTIFIER_DISCLOSURE,
@@ -2955,7 +2957,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                 new int[]{NetworkSecurityEvent.REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
                 123L, 456, 789, "101112",
                 ServiceState.RIL_RADIO_TECHNOLOGY_LTE,
-                false));
+                false,
+                System.currentTimeMillis()));
         phoneUT.sendMessage(
                 phoneUT.obtainMessage(
                         Phone.EVENT_NETWORK_SECURITY_EVENTS,
@@ -2992,7 +2995,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                 new int[]{NetworkSecurityEvent.REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
                 123L, 456, 789, "101112",
                 ServiceState.RIL_RADIO_TECHNOLOGY_LTE,
-                false));
+                false,
+                System.currentTimeMillis()));
 
         phoneUT.sendMessage(
                 phoneUT.obtainMessage(
@@ -3036,7 +3040,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         SecurityAlgorithmUpdate.CONNECTION_EVENT_PS_SIGNALLING_3G,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_UEA1,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_AUTH_HMAC_SHA2_256_128,
-                        true);
+                        true,
+                        System.currentTimeMillis());
 
         phoneUT.sendMessage(
                 mPhoneUT.obtainMessage(
@@ -3059,7 +3064,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         SecurityAlgorithmUpdate.CONNECTION_EVENT_PS_SIGNALLING_3G,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_UEA1,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_AUTH_HMAC_SHA2_256_128,
-                        true);
+                        true,
+                        System.currentTimeMillis());
 
         phoneUT.sendMessage(
                 mPhoneUT.obtainMessage(
