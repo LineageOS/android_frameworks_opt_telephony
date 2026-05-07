@@ -489,6 +489,10 @@ public class PhoneSwitcher extends Handler {
         super(looper);
         mContext = context;
         mFlags = featureFlags;
+        // TODO(b/510863698): Update the default initialization after flag cleanup.
+        if (mFlags.getPreferredDataSubIsOpportunisticSetDataSub()) {
+            mOpportunisticSetDataSubId = SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
+        }
         mActiveModemCount = getTm().getActiveModemCount();
         mPhoneSubscriptions = new int[mActiveModemCount];
         mPhoneStates = new PhoneState[mActiveModemCount];

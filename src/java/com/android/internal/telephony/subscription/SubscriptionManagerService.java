@@ -257,6 +257,14 @@ public class SubscriptionManagerService extends ISub.Stub {
     @EnabledSince(targetSdkVersion = Build.VERSION_CODES.VANILLA_ICE_CREAM)
     public static final long FILTER_ACCESSIBLE_SUBS_BY_USER = 296076674L;
 
+    /**
+     * Apps targeting CINNAMON_BUN and beyond will receive the ONS-set preferred opportunistic data
+     * subscription when calling getPreferredDataSubscriptionId.
+     */
+    @ChangeId
+    @EnabledSince(targetSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public static final long GET_OPPT_SUB_RETURNS_OPPT_SET_SUB = 510863698L;
+
     /** Wrap Binder methods for testing. */
     @NonNull
     // Non-final: overwritten in SubscriptionManagerServiceTest.
@@ -3122,8 +3130,10 @@ public class SubscriptionManagerService extends ISub.Stub {
     public int getPreferredDataSubscriptionId() {
         enforcePermissions("getPreferredDataSubscriptionId",
                 Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
-        final long token = Binder.clearCallingIdentity();
+        boolean shouldUseOpptSetSub =
+                CompatChanges.isChangeEnabled(GET_OPPT_SUB_RETURNS_OPPT_SET_SUB);
 
+        final long token = Binder.clearCallingIdentity();
         try {
             PhoneSwitcher phoneSwitcher = PhoneSwitcher.getInstance();
             if (phoneSwitcher == null) {
@@ -3132,7 +3142,12 @@ public class SubscriptionManagerService extends ISub.Stub {
                 return getDefaultDataSubId();
             }
 
-            return phoneSwitcher.getAutoSelectedDataSubId();
+            if (shouldUseOpptSetSub
+                    && mFeatureFlags.getPreferredDataSubIsOpportunisticSetDataSub()) {
+                return phoneSwitcher.getOpportunisticSetDataSubId();
+            } else {
+                return phoneSwitcher.getAutoSelectedDataSubId();
+            }
         } finally {
             Binder.restoreCallingIdentity(token);
         }

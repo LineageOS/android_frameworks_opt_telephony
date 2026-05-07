@@ -138,6 +138,7 @@ import com.android.internal.telephony.subscription.SubscriptionManagerService.Su
 import com.android.internal.telephony.uicc.IccCardStatus;
 import com.android.internal.telephony.uicc.UiccSlot;
 
+import libcore.junit.util.compat.CoreCompatChangeRule.DisableCompatChanges;
 import libcore.junit.util.compat.CoreCompatChangeRule.EnableCompatChanges;
 
 import org.junit.After;
@@ -1806,15 +1807,48 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     }
 
     @Test
-    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
-    public void testGetPreferredDataSubscriptionId() {
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING,
+            SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
+    public void testGetPreferredDataSubscriptionIdRequiresPermission() {
+        doReturn(true).when(mFeatureFlags).getPreferredDataSubIsOpportunisticSetDataSub();
         // Should fail without READ_PRIVILEGED_PHONE_STATE
         assertThrows(SecurityException.class, () -> mSubscriptionManagerServiceUT
                 .getPreferredDataSubscriptionId());
+    }
 
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING,
+            SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
+    public void testGetPreferredDataSubscriptionId() {
+        doReturn(true).when(mFeatureFlags).getPreferredDataSubIsOpportunisticSetDataSub();
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
-
         doReturn(12345).when(mPhoneSwitcher).getAutoSelectedDataSubId();
+        doReturn(42).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        assertThat(mSubscriptionManagerServiceUT.getPreferredDataSubscriptionId()).isEqualTo(42);
+    }
+
+    @Test
+    @DisableCompatChanges({SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testGetPreferredDataSubscriptionIdWithoutCompatChange() {
+        doReturn(true).when(mFeatureFlags).getPreferredDataSubIsOpportunisticSetDataSub();
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        doReturn(12345).when(mPhoneSwitcher).getAutoSelectedDataSubId();
+        doReturn(42).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        assertThat(mSubscriptionManagerServiceUT.getPreferredDataSubscriptionId()).isEqualTo(12345);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING,
+            SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
+    public void testGetPreferredDataSubscriptionIdFlagDisabled() {
+        doReturn(false).when(mFeatureFlags).getPreferredDataSubIsOpportunisticSetDataSub();
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        doReturn(12345).when(mPhoneSwitcher).getAutoSelectedDataSubId();
+        doReturn(42).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
         assertThat(mSubscriptionManagerServiceUT.getPreferredDataSubscriptionId()).isEqualTo(12345);
     }
 
@@ -5813,4 +5847,3 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         assertThat(subInfo.getCarrierId()).isEqualTo(5678);
     }
 }
-
