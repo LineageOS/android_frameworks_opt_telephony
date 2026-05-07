@@ -22,6 +22,7 @@ import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLI
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE;
+import static android.telephony.ServiceState.STATE_IN_SERVICE;
 import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 import static android.telephony.TelephonyManager.EXTRA_SUBSCRIPTION_ID;
 
@@ -77,7 +78,7 @@ public class UpsellNotificationController extends Handler {
     private final SatelliteController mSatelliteController;
     private final FeatureFlags mFeatureFlags;
     private final AtomicInteger mActiveDataSubId = new AtomicInteger(INVALID_SUBSCRIPTION_ID);
-    private final AtomicBoolean mIsNotificationShowing = new AtomicBoolean(false);
+    private final AtomicBoolean mIsSatelliteUpsellNotificationShowing = new AtomicBoolean(false);
 
     /** Event definitions */
     private static final int EVENT_SERVICE_STATE_CHANGED = 1;
@@ -111,13 +112,13 @@ public class UpsellNotificationController extends Handler {
         INELIGIBLE_NOT_ACTIVE_DATA_SUB,
         INELIGIBLE_ALREADY_HAS_PLAN,
         INELIGIBLE_NO_ENROLLABLE_PLANS,
-        INELIGIBLE_NETWORK_CONDITION,
+        INELIGIBLE_CELLULAR_IN_SERVICE,
         INELIGIBLE_USER_SUPPRESSED,
         INELIGIBLE_THROTTLED
     }
 
     private final java.util.concurrent.atomic
-            .AtomicReference<SatelliteUpsellNotificationEligibility> mLastEligibilityStatus =
+            .AtomicReference<SatelliteUpsellNotificationEligibility> mCurrentEligibilityStatus =
             new java.util.concurrent.atomic.AtomicReference<>(
                     SatelliteUpsellNotificationEligibility.INELIGIBLE_NOT_ACTIVE_DATA_SUB);
 
@@ -219,16 +220,9 @@ public class UpsellNotificationController extends Handler {
             }
 
             case EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED -> {
-                logd("EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED");
                 int subId = msg.arg1;
-                if (subId == mActiveDataSubId.get()) {
-                    updateSatelliteUpsellNotificationVisibility(subId, false);
-                } else {
-                    plogd("EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED: "
-                            + "subId mismatch (subId=" + subId
-                            + ", mActiveDataSubId=" + mActiveDataSubId + "). "
-                            + "Ignoring timer expiration.");
-                }
+                logd("EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED: subId=" + subId);
+                handleEventSatelliteUpsellTnRestoredStabilityTimerExpired(subId);
             }
 
             case EVENT_SCAN_RETRY_TIMER_EXPIRED -> logd("EVENT_SCAN_RETRY_TIMER_EXPIRED");
@@ -360,43 +354,93 @@ public class UpsellNotificationController extends Handler {
         }
 
         loadCarrierConfigsForSubId(subId);
+        sendMessage(obtainMessage(EVENT_SERVICE_STATE_CHANGED));
     }
 
-    /** Verifies if all active subscriptions are in OOS or Limited service state. */
-    private boolean isDeviceNetworkConditionEligibleForUpsellNotification() {
-        if (mSubscriptionManager == null) {
-            loge("isDeviceNetworkConditionEligibleForUpsellNotification: "
-                    + "mSubscriptionManager is null");
-            return false;
+    /** Handles processing when the satellite upsell notification eligibility is ELIGIBLE. */
+    private void startOosHysteresisTimer(int subId) {
+        logd("startOosHysteresisTimer: subId=" + subId);
+        // Stop the stability timer since the device is OOS or in limited service again.
+        removeMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED);
+
+        // Do nothing if the notification is already showing
+        if (mIsSatelliteUpsellNotificationShowing.get()) {
+            logd("startOosHysteresisTimer: Satellite upsell notification is already showing");
+            return;
         }
-        // Check each phone network state
+        //  Do nothing if the hysteresis timer is already running.
+        if (hasMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED)) {
+            logd("startOosHysteresisTimer: "
+                    + "Satellite upsell notification timer is already triggered");
+            return;
+        }
+
+        // Start the hysteresis timer before showing the notification.
+        long hysteresisMillis = getSatelliteUpsellNotificationHysteresisDurationMillis(subId);
+        plogd("startOosHysteresisTimer: : " + hysteresisMillis + "ms for subId=" + subId);
+        sendMessageDelayed(
+                obtainMessage(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, subId, 0),
+                hysteresisMillis);
+    }
+
+    /** Handles processing when the satellite upsell notification eligibility is INELIGIBLE. */
+    private void startCellularServiceStabilityTimer(int subId) {
+        logd("startCellularServiceStabilityTimer: subId=" + subId);
+        // Cancel the OOS hysteresis timer as the terrestrial network is in service
+        removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED);
+
+        // No further action is required if the notification is not currently showing.
+        if (!mIsSatelliteUpsellNotificationShowing.get()) {
+            logd("startCellularServiceStabilityTimer: "
+                    + "Satellite upsell notification is not showing");
+            return;
+        }
+
+        // Start the TN stability timer to ensure TN connection is stable
+        if (hasMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED)) {
+            logd("startCellularServiceStabilityTimer: "
+                    + "TN restored stability timer is already running");
+            return;
+        }
+        long tnStabilityMillis = getTnStabilityDurationMillis();
+        plogd("startCellularServiceStabilityTimer: TN restored. Starting stability timer "
+                + tnStabilityMillis + "ms for subId=" + subId);
+        sendMessageDelayed(
+                obtainMessage(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED,
+                        subId, 0), tnStabilityMillis);
+    }
+
+    /**
+     * Returns the duration (in milliseconds) for which the terrestrial network must remain stable
+     * before the upsell notification is automatically dismissed.
+     * @return The stability duration in milliseconds. Default is 1800 (30 minutes).
+     */
+    private long getTnStabilityDurationMillis() {
+        int tnStabilitySec = 1800; // Default value: 30 minutes
+        try {
+            tnStabilitySec = mContext.getResources().getInteger(
+                    com.android.internal.R.integer
+                            .config_upsell_notification_dismiss_delay_after_tn_stable_sec);
+        } catch (Exception e) {
+            // Maintain default value if resource is not found or an error occurs
+            plogd("getTnStabilityDurationMillis: Resource not found or error, default 1800s");
+        }
+        return tnStabilitySec * 1000L;
+    }
+
+    /** Check if the cellular service is available */
+    private boolean isCellularInService() {
+        logd("isCellularInService");
         for (Phone phone : PhoneFactory.getPhones()) {
             ServiceState ss = phone.getServiceState();
-            if (ss != null && !isServiceStateEligibleForSatelliteUpsellNotification(ss)) {
-                logd("isDeviceNetworkConditionEligibleForUpsellNotification: slot "
-                        + phone.getPhoneId() + " is not OOS");
-                return false;
+            if (ss != null && (ss.getState() == STATE_IN_SERVICE
+                    || ss.getDataRegistrationState() == STATE_IN_SERVICE)) {
+                logd("isCellularInService: slot " + phone.getPhoneId() + " is in service");
+                return true;
             }
         }
-        logd("isDeviceNetworkConditionEligibleForUpsellNotification: return true");
-        return true;
-    }
-
-    /** Checks if the current network conditions is eligible for satellite upsell notification */
-    private boolean isServiceStateEligibleForSatelliteUpsellNotification(
-            @NonNull ServiceState serviceState) {
-        int voiceState = serviceState.getState();
-        int dataState = serviceState.getDataRegistrationState();
-        logd("isServiceStateEligibleForSatelliteUpsellNotification: voiceState=" + voiceState
-                + ", dataState=" + dataState);
-
-        boolean isNetworkEligible =
-                (voiceState != ServiceState.STATE_IN_SERVICE
-                        && voiceState != ServiceState.STATE_POWER_OFF)
-                && (dataState != ServiceState.STATE_IN_SERVICE
-                        && dataState != ServiceState.STATE_POWER_OFF);
-        plogd("isServiceStateEligibleForSatelliteUpsellNotification return " + isNetworkEligible);
-        return isNetworkEligible;
+        logd("isCellularInService: return false");
+        return false;
     }
 
     /** cases for the satellite upsell notification should be removed immediately */
@@ -433,10 +477,10 @@ public class UpsellNotificationController extends Handler {
             logd("getUpsellEligibilityStatus: INELIGIBLE_THROTTLED");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_THROTTLED;
         }
-        // Checks if the network is in NTN limited service / TN OOS / TN limited service
-        if (!isDeviceNetworkConditionEligibleForUpsellNotification()) {
-            logd("getUpsellEligibilityStatus: INELIGIBLE_NETWORK_CONDITION");
-            return SatelliteUpsellNotificationEligibility.INELIGIBLE_NETWORK_CONDITION;
+        // Checks if the device is in cellular service.
+        if (isCellularInService()) {
+            logd("getUpsellEligibilityStatus: INELIGIBLE_CELLULAR_IN_SERVICE");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_CELLULAR_IN_SERVICE;
         }
 
         logd("getUpsellEligibilityStatus: ELIGIBLE");
@@ -548,20 +592,20 @@ public class UpsellNotificationController extends Handler {
     }
 
     /** Returns the hysteresis delay (default=15min.) for satellite upsell notifications */
-    private int getSatelliteUpsellNotificationHysteresisDurationSeconds(int subId) {
+    private long getSatelliteUpsellNotificationHysteresisDurationMillis(int subId) {
         int defaultDuration = 900; // 15 min.
         PersistableBundle config = mCarrierConfigMap.get(subId);
         if (config == null) {
-            logd("getSatelliteUpsellNotificationHysteresisDurationSeconds:"
+            logd("getSatelliteUpsellNotificationHysteresisDurationMillis:"
                     + "config is null return default duration");
-            return defaultDuration;
+            return defaultDuration * 1000L;
         }
         int hysteresisSec = config.getInt(
                 KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT,
                 defaultDuration);
-        logd("getSatelliteUpsellNotificationHysteresisDurationSeconds: "
+        logd("getSatelliteUpsellNotificationHysteresisDurationMillis: "
                 + "hysteresisSec=" + hysteresisSec);
-        return hysteresisSec;
+        return hysteresisSec * 1000L;
     }
 
     /** Checks whether the device is in Airplane Mode by verifying the radio power status. */
@@ -624,7 +668,7 @@ public class UpsellNotificationController extends Handler {
         //  Action 1: 'Learn More', Action 2: 'Don't show again', Action 3: Dismissing/swiping out
         mNotificationManager.notifyAsUser(
                 NOTIFICATION_TAG, NOTIFICATION_ID, builder.build(), UserHandle.ALL);
-        mIsNotificationShowing.set(true);
+        mIsSatelliteUpsellNotificationShowing.set(true);
     }
 
     /**
@@ -638,15 +682,37 @@ public class UpsellNotificationController extends Handler {
             return;
         }
 
-        // Trigger event only when the eligibility status actually changes.
-        SatelliteUpsellNotificationEligibility currentEligibilityStatus =
+        SatelliteUpsellNotificationEligibility eligibilityStatus =
                 getUpsellEligibilityStatus(subId);
-        SatelliteUpsellNotificationEligibility previousEligibilityStatus =
-                mLastEligibilityStatus.getAndSet(currentEligibilityStatus);
-        plogd("evaluateSatelliteUpsellNotification: "
-                + "currentEligibilityStatus=" + currentEligibilityStatus
-                + ", previousEligibilityStatus=" + previousEligibilityStatus);
-        // TODO : handleSatelliteUpsellEligibilityChanged on next cl
+        plogd("evaluateSatelliteUpsellNotification: eligibilityStatus=" + eligibilityStatus);
+        switch(eligibilityStatus) {
+            case INELIGIBLE_AIRPLANE_MODE:
+                removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED);
+                removeMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED);
+                break;
+
+            case INELIGIBLE_CELLULAR_IN_SERVICE:
+                startCellularServiceStabilityTimer(subId);
+                break;
+
+            case INELIGIBLE_CARRIER_NOT_SUPPORTED:
+            case INELIGIBLE_NOT_ACTIVE_DATA_SUB:
+            case INELIGIBLE_ALREADY_HAS_PLAN:
+            case INELIGIBLE_NO_ENROLLABLE_PLANS:
+            case INELIGIBLE_USER_SUPPRESSED:
+            case INELIGIBLE_THROTTLED:
+                updateSatelliteUpsellNotificationVisibility(subId, false);
+                break;
+
+            case ELIGIBLE:
+                startOosHysteresisTimer(subId);
+                logd("evaluateSatelliteUpsellNotification: eligible");
+                break;
+
+            default :
+                logd("evaluateSatelliteUpsellNotification: default do nothing");
+                break;
+        }
     }
 
     /**
@@ -654,8 +720,26 @@ public class UpsellNotificationController extends Handler {
      * triggering either an immediate notification or a satellite network scan
      */
     private void handleEventSatelliteUpsellOosHysteresisTimerExpired(int subId) {
-        logd("handleEventSatelliteUpsellOosHysteresisTimerExpired: subId=" + subId);
-        // TODO b/473922118 : Notification throttle and NtnLimitedService or trigger network scan.
+        SatelliteUpsellNotificationEligibility currentStatus = getUpsellEligibilityStatus(subId);
+        logd("Current eligibility status after Oos hysteresis timer: " + currentStatus);
+        if (currentStatus == SatelliteUpsellNotificationEligibility.ELIGIBLE) {
+            logd("Current eligibility status is eligible");
+            // TODO b/473922118 :
+            //  Notification throttle and NtnLimitedService or trigger network scan.
+        }
+    }
+
+    /**
+     * Processes the expiration of the stability timer by validating eligibility and
+     * triggering either an immediate cancellation of the satellite upsell notification
+     */
+    private void handleEventSatelliteUpsellTnRestoredStabilityTimerExpired(int subId) {
+        SatelliteUpsellNotificationEligibility currentStatus = getUpsellEligibilityStatus(subId);
+        logd("Current eligibility status after TN stability timer: " + currentStatus);
+        if (currentStatus == SatelliteUpsellNotificationEligibility
+                .INELIGIBLE_CELLULAR_IN_SERVICE) {
+            cancelSatelliteUpsellNotification(subId);
+        }
     }
 
     /**
@@ -673,7 +757,7 @@ public class UpsellNotificationController extends Handler {
         if (mNotificationManager != null) {
             mNotificationManager.cancelAsUser(NOTIFICATION_TAG, NOTIFICATION_ID, UserHandle.ALL);
         }
-        mIsNotificationShowing.set(false);
+        mIsSatelliteUpsellNotificationShowing.set(false);
     }
 
     private static void logd(@NonNull String log) {
