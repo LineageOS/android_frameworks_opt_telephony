@@ -127,9 +127,11 @@ public class NetworkTypeController extends StateMachine {
     private static final int EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE = 14;
     /** Event for update request for satellite bandwidth constrained status */
     private static final int EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS = 15;
+    /** Event for custom UI delay grace timer for SA/NSA transitions */
+    private static final int EVENT_SA_NSA_GRACE_TIMER_EXPIRED = 16;
 
     private static final String[] sEvents =
-            new String[EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS + 1];
+            new String[EVENT_SA_NSA_GRACE_TIMER_EXPIRED + 1];
     static {
         sEvents[EVENT_UPDATE] = "EVENT_UPDATE";
         sEvents[EVENT_QUIT] = "EVENT_QUIT";
@@ -150,6 +152,7 @@ public class NetworkTypeController extends StateMachine {
                 "EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE";
         sEvents[EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS] =
                 "EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS";
+        sEvents[EVENT_SA_NSA_GRACE_TIMER_EXPIRED] = "EVENT_SA_NSA_GRACE_TIMER_EXPIRED";
     }
 
     @NonNull private final Phone mPhone;
@@ -210,6 +213,7 @@ public class NetworkTypeController extends StateMachine {
     private boolean mIsPhysicalChannelConfigOn;
     private boolean mIsPrimaryTimerActive;
     private boolean mIsSecondaryTimerActive;
+    private boolean mIsGraceTimerActive = false;
     private long mSecondaryTimerExpireTimestamp;
     private boolean mIsTimerResetEnabledForLegacyStateRrcIdle;
     private boolean mIsTimerResetEnabledForNrAdvancedRrcIdle;
@@ -259,10 +263,14 @@ public class NetworkTypeController extends StateMachine {
     private boolean mIsSatelliteNetworkCallbackRegistered = false;
     private ConnectivityManager mConnectivityManager;
     private boolean mEndcStatus = false;
+    private boolean mPreviousIsEndc = false;
     private boolean mIsTimerResetEnabledOnEndcToSaTransit;
+    private boolean mIsTimerResetEnabledOnSaToLteTransit;
+    private boolean mNrAdvancedSaSupported = false;
+    private int mSaToNsaGraceTime = 0;
+    private int mNsaToSaGraceTime = 0;
     private boolean mIsSa = false;
     private boolean mPreviousIsSa = false;
-    private boolean mIsTimerResetEnabledOnSaToLteTransit;
 
     private final ConnectivityManager.NetworkCallback mNetworkCallback =
             new ConnectivityManager.NetworkCallback() {
@@ -421,7 +429,7 @@ public class NetworkTypeController extends StateMachine {
      * and {@code false} if neither are.
      */
     public boolean areAnyTimersActive() {
-        return mIsPrimaryTimerActive || mIsSecondaryTimerActive;
+        return mIsPrimaryTimerActive || mIsSecondaryTimerActive || mIsGraceTimerActive;
     }
 
     private void registerForAllEvents() {
@@ -501,6 +509,12 @@ public class NetworkTypeController extends StateMachine {
                 CarrierConfigManager.KEY_INCLUDE_LTE_FOR_NR_ADVANCED_THRESHOLD_BANDWIDTH_BOOL);
         mRatchetPccFieldsForSameAnchorNrCell = config.getBoolean(
                 CarrierConfigManager.KEY_RATCHET_NR_ADVANCED_BANDWIDTH_IF_RRC_IDLE_BOOL);
+        mNrAdvancedSaSupported = config.getBoolean(
+                CarrierConfigManager.KEY_NR_ADVANCED_SA_ICON_SUPPORTED_BOOL);
+        mSaToNsaGraceTime = config.getInt(
+                CarrierConfigManager.KEY_SA_TO_NSA_GRACE_TIME_SEC_INT);
+        mNsaToSaGraceTime = config.getInt(
+                CarrierConfigManager.KEY_NSA_TO_SA_GRACE_TIME_SEC_INT);
         mUseModemDisplayNetworkType = config.getBoolean(
                 CarrierConfigManager.KEY_USE_MODEM_DISPLAY_NETWORK_TYPE_BOOL);
         mEnableNrAdvancedWhileRoaming = config.getBoolean(
@@ -641,7 +655,7 @@ public class NetworkTypeController extends StateMachine {
     }
 
     private void updateOverrideNetworkType() {
-        if (mIsPrimaryTimerActive || mIsSecondaryTimerActive) {
+        if (mIsPrimaryTimerActive || mIsSecondaryTimerActive || mIsGraceTimerActive) {
             if (DBG) log("Skip updating override network type since timer is active.");
             return;
         }
@@ -909,6 +923,11 @@ public class NetworkTypeController extends StateMachine {
                 case EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS:
                     boolean isConstrained = (boolean) msg.obj;
                     updateBandwidthConstrainedStatus(isConstrained);
+                    break;
+                case EVENT_SA_NSA_GRACE_TIMER_EXPIRED:
+                    if (DBG) log("SA/NSA grace timer expired");
+                    mIsGraceTimerActive = false;
+                    updateOverrideNetworkType();
                     break;
                 default:
                     throw new RuntimeException("Received invalid event: " + msg.what);
@@ -1430,8 +1449,15 @@ public class NetworkTypeController extends StateMachine {
             resetAllTimers();
         }
         mServiceState = ss;
+
+        mPreviousIsEndc = updateEndcStateAndGetPrevious(getDataNetworkType());
+
+        mPreviousIsSa = mIsSa;
+        mIsSa = (getDataNetworkType() == TelephonyManager.NETWORK_TYPE_NR);
+
         if (DBG) log("ServiceState updated: " + mServiceState);
     }
+
 
     private void updatePhysicalChannelConfigs(List<PhysicalChannelConfig> physicalChannelConfigs) {
         boolean isPccListEmpty = physicalChannelConfigs == null || physicalChannelConfigs.isEmpty();
@@ -1531,6 +1557,15 @@ public class NetworkTypeController extends StateMachine {
                     + ", nrBandwidths=" + mRatchetedNrBandwidths + ", nrBands=" +  mRatchetedNrBands
                     + ", configs=" + mPhysicalChannelConfigs);
         }
+
+        // Evaluate timers NOW that the bandwidth is accurately synced.
+        updateTimers();
+
+        // Safely consume the transition memory after timers had a chance to evaluate it.
+        // This prevents false grace timer triggers mathematically if the bandwidth drops
+        // long after the handover has finished.
+        mPreviousIsEndc = mEndcStatus;
+        mPreviousIsSa = mIsSa;
     }
 
     /**
@@ -1674,20 +1709,15 @@ public class NetworkTypeController extends StateMachine {
         return previous;
     }
 
-    private boolean updateSaStateAndGetPrevious(int currentRat) {
-        if (!mFeatureFlags.resetTimersOnSaToLteTransit()) {
-            return false;
-        }
-        boolean previous = mIsSa;
-        mIsSa = (currentRat == TelephonyManager.NETWORK_TYPE_NR);
-        mPreviousIsSa = previous;
-        return previous;
-    }
+
 
     private void updateTimers() {
         int currentRat = getDataNetworkType();
-        boolean previousIsEndc = updateEndcStateAndGetPrevious(currentRat);
-        boolean previousIsSa = updateSaStateAndGetPrevious(currentRat);
+        boolean previousIsEndc = mPreviousIsEndc;
+        boolean currentIsEndc = mEndcStatus;
+
+        boolean currentIsSa = mIsSa;
+        boolean previousIsSa = mPreviousIsSa;
 
         if ((mPhone.getCachedAllowedNetworkTypesBitmask()
                 & TelephonyManager.NETWORK_TYPE_BITMASK_NR) == 0) {
@@ -1759,12 +1789,50 @@ public class NetworkTypeController extends StateMachine {
                 }
             }
         }
+
+        if (mFeatureFlags.enable5gPlusSaIcon()) {
+            updateGraceTimerMode(currentIsSa, previousIsSa, currentIsEndc, previousIsEndc);
+        }
+    }
+
+    private void updateGraceTimerMode(boolean currentIsSa, boolean previousIsSa,
+            boolean currentIsEndc, boolean previousIsEndc) {
+        if (isNrAdvanced()) {
+            if (mIsGraceTimerActive) {
+                if (DBG) log("Clear grace timer because the current cell is legitimately 5G+.");
+                removeMessages(EVENT_SA_NSA_GRACE_TIMER_EXPIRED);
+                mIsGraceTimerActive = false;
+            }
+        } else if (!currentIsSa && !currentIsEndc) {
+            removeMessages(EVENT_SA_NSA_GRACE_TIMER_EXPIRED);
+            mIsGraceTimerActive = false;
+        } else if (!mIsGraceTimerActive) {
+            boolean was5gPlus = (mOverrideNetworkType
+                    == TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED);
+            if (currentIsSa && previousIsEndc) {
+                if (mNsaToSaGraceTime > 0 && !mIsPrimaryTimerActive && was5gPlus) {
+                    if (DBG) log("Start grace timer for NSA -> SA transition.");
+                    mIsGraceTimerActive = true;
+                    sendMessageDelayed(obtainMessage(EVENT_SA_NSA_GRACE_TIMER_EXPIRED),
+                            mNsaToSaGraceTime * 1000L);
+                }
+            } else if (currentIsEndc && previousIsSa) {
+                if (mSaToNsaGraceTime > 0 && !mIsPrimaryTimerActive && was5gPlus) {
+                    if (DBG) log("Start grace timer for SA -> NSA transition.");
+                    mIsGraceTimerActive = true;
+                    sendMessageDelayed(obtainMessage(EVENT_SA_NSA_GRACE_TIMER_EXPIRED),
+                            mSaToNsaGraceTime * 1000L);
+                }
+            }
+        }
     }
 
     private void resetAllTimers() {
         removeMessages(EVENT_PRIMARY_TIMER_EXPIRED);
         removeMessages(EVENT_SECONDARY_TIMER_EXPIRED);
+        removeMessages(EVENT_SA_NSA_GRACE_TIMER_EXPIRED);
         mIsPrimaryTimerActive = false;
+        mIsGraceTimerActive = false;
         mPciChangedDuringPrimaryTimer = false;
         mIsSecondaryTimerActive = false;
         mSecondaryTimerExpireTimestamp = 0;
@@ -1900,6 +1968,26 @@ public class NetworkTypeController extends StateMachine {
             return false;
         }
 
+        if (mFeatureFlags.enable5gPlusSaIcon()) {
+            boolean isNrSa = getDataNetworkType() == TelephonyManager.NETWORK_TYPE_NR;
+            if (DBG) {
+                log("isNrAdvancedForPccFields (SA Rules): isNrSa=" + isNrSa
+                        + ", dataNetworkType=" + getDataNetworkType()
+                        + ", mNrAdvancedSaSupported=" + mNrAdvancedSaSupported
+                        + ", nrBandwidth=" + getNrBandwidth(bandwidths)
+                        + ", mNrAdvancedThresholdBandwidth=" + mNrAdvancedThresholdBandwidth);
+            }
+            // If mNrAdvancedSaSupported is true and mNrAdvancedThresholdBandwidth is 0 (default),
+            // getNrBandwidth(bandwidths) >= 0 evaluates to true for all 5G SA connections.
+            // Carriers requiring 5G+ only when bandwidth exceeds a threshold must explicitly
+            // configure a non-zero threshold in carrier config.
+            if (isNrSa && mNrAdvancedSaSupported) {
+                if (getNrBandwidth(bandwidths) >= mNrAdvancedThresholdBandwidth) {
+                    return true;
+                }
+            }
+        }
+
 
         // Check if meeting minimum bandwidth requirement. For most carriers, there is no minimum
         // bandwidth requirement and mNrAdvancedThresholdBandwidth is 0.
@@ -1914,6 +2002,11 @@ public class NetworkTypeController extends StateMachine {
 
         // If all above tests passed, then check if the device is using millimeter wave bands or
         // carrier designated bands.
+        if (DBG) {
+            log("isNrAdvancedForPccFields: isNrMmwave=" + isNrMmwave()
+                    + ", isAdditionalNrAdvancedBand=" + isAdditionalNrAdvancedBand(bands)
+                    + ", bands=" + bands);
+        }
         return isNrMmwave() || isAdditionalNrAdvancedBand(bands);
     }
 

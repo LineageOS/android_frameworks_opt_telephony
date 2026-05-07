@@ -216,3 +216,15 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=navaldubey TARGET=26Q4
+flag {
+  name: "enable_5g_plus_sa_icon"
+  namespace: "telephony"
+  description: "Enable 5G+ icon display and configurable grace timers for 5G Standalone (SA) networks."
+  bug: "503736390"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
