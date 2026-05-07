@@ -19,6 +19,7 @@ package com.android.internal.telephony.satellite;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -79,6 +80,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
     private NotificationManager mMockNotificationManager;
     private SharedPreferences mMockSharedPreferences;
+    private SatelliteController mMockSatelliteController;
     private UpsellNotificationController mUpsellNotificationController;
 
     @Before
@@ -92,10 +94,13 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 .getSystemService(Context.NOTIFICATION_SERVICE);
         when(mContext.getSharedPreferences(anyString(), anyInt()))
                 .thenReturn(mMockSharedPreferences);
+        mMockSatelliteController = mock(SatelliteController.class);
+
         when(mMockSharedPreferences.getBoolean(anyString(), eq(false)))
                 .thenReturn(false);
 
         when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        replaceInstance(SatelliteController.class, "sInstance", null, mMockSatelliteController);
 
         Constructor<UpsellNotificationController> constructor =
                 UpsellNotificationController.class.getDeclaredConstructor(
@@ -118,6 +123,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 mSubscriptionManager);
         setPrivateField(mUpsellNotificationController, "mTelephonyManager",
                 mTelephonyManager);
+        setPrivateField(mUpsellNotificationController, "mSatelliteController",
+                mMockSatelliteController);
     }
 
     @After
@@ -336,7 +343,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 org.mockito.Mockito.spy(mUpsellNotificationController);
 
         Method method = getMethodInHierarchy(UpsellNotificationController.class,
-                "getUpsellIneligibilityReason", int.class);
+                "getUpsellEligibilityStatus", int.class);
         method.setAccessible(true);
 
         // Base state: Reset everything to be as eligible as possible
@@ -390,14 +397,72 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(true);
         reason = method.invoke(mUpsellNotificationController, SUB_ID);
-        assertNotNull("Should return an ineligibility reason", reason);
+        assertTrue("Should be INELIGIBLE_USER_SUPPRESSED",
+                reason.toString().contains("INELIGIBLE_USER_SUPPRESSED"));
         when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
 
-        // TODO : handle INELIGIBLE_USER_SUPPRESSED and INELIGIBLE_THROTTLED on following CLs.
+        // Test INELIGIBLE_NETWORK_CONDITION
+        // Set TN to In-Service to make network condition ineligible
+        Phone mockPhone = mock(Phone.class);
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        when(mockPhone.getSubId()).thenReturn(SUB_ID);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
 
         reason = method.invoke(spyController, SUB_ID);
-        assertTrue("Should be INELIGIBLE_NONE",
-                reason.toString().contains("INELIGIBLE_NONE"));
+        assertTrue("Should be INELIGIBLE_NETWORK_CONDITION",
+                reason.toString().contains("INELIGIBLE_NETWORK_CONDITION"));
+
+        // Reset to OOS for final eligible check
+        setupOosServiceState(SUB_ID);
+
+        // TODO : case INELIGIBLE_THROTTLED on following CLs.
+
+        reason = method.invoke(spyController, SUB_ID);
+        assertTrue("Should be ELIGIBLE",
+                reason.toString().contains("ELIGIBLE"));
+    }
+
+    @Test
+    public void testIsNetworkConditionEligible_DetailedStates() throws Exception {
+        Method method = getMethodInHierarchy(UpsellNotificationController.class,
+                "isDeviceNetworkConditionEligibleForUpsellNotification");
+        method.setAccessible(true);
+
+        // Mock a single phone for controlled testing
+        Phone mockPhone = mock(Phone.class);
+        ServiceState ss = mock(ServiceState.class);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        when(mockPhone.getSubId()).thenReturn(SUB_ID);
+        replaceInstance(PhoneFactory.class, "sPhones",
+                null, new Phone[]{mockPhone});
+
+        int[] states = {
+                ServiceState.STATE_IN_SERVICE,
+                ServiceState.STATE_OUT_OF_SERVICE,
+                ServiceState.STATE_EMERGENCY_ONLY,
+                ServiceState.STATE_POWER_OFF
+        };
+
+        for (int voiceState : states) {
+            for (int dataState : states) {
+                when(ss.getState()).thenReturn(voiceState);
+                when(ss.getDataRegistrationState()).thenReturn(dataState);
+
+                // Eligibility is only when both voice and data are NOT
+                // IN_SERVICE and NOT POWER_OFF. i.e., both must be either OOS or EMERGENCY_ONLY.
+                boolean expectedEligible =
+                        (voiceState == ServiceState.STATE_OUT_OF_SERVICE
+                                || voiceState == ServiceState.STATE_EMERGENCY_ONLY)
+                        && (dataState == ServiceState.STATE_OUT_OF_SERVICE
+                                || dataState == ServiceState.STATE_EMERGENCY_ONLY);
+
+                boolean actualEligible = (boolean) method.invoke(mUpsellNotificationController);
+                assertEquals("Eligibility mismatch for voiceState=" + voiceState
+                        + ", dataState=" + dataState, expectedEligible, actualEligible);
+            }
+        }
     }
 
     protected static void logd(String s) {
