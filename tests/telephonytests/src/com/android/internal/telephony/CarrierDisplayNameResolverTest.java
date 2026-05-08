@@ -281,4 +281,26 @@ public class CarrierDisplayNameResolverTest extends TelephonyTest {
         } catch (IllegalArgumentException expected) {
         }
     }
+
+    @Test
+    public void testCarrierName_airplaneMode_hideSpn() {
+        // Airplane mode
+        mSS.setVoiceRegState(ServiceState.STATE_POWER_OFF);
+        mSS.setDataRegState(ServiceState.STATE_POWER_OFF);
+
+        // Assert that our mock is working
+        assertThat(mPhone.getServiceStateTracker().getServiceState().getState())
+                .isEqualTo(ServiceState.STATE_POWER_OFF);
+
+        doReturn(false).when(mSST).shouldForceDisplayNoService();
+
+        CarrierDisplayNameData data = mCdnr.getCarrierDisplayNameData();
+
+        // SPN should be hidden in airplane mode
+        assertThat(data.shouldShowSpn()).isFalse();
+        // PLMN should be null but shown
+        assertThat(data.getPlmn()).isNull();
+        assertThat(data.shouldShowPlmn()).isTrue();
+    }
+
 }

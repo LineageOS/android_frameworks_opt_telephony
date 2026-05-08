@@ -434,9 +434,10 @@ public class CarrierDisplayNameResolver {
         ServiceState ss = getServiceState();
         // The slot is emc only or oos but the device is emc only.
         boolean isEmcOnly = ss.isEmergencyOnly() || Phone.isEmergencyCallOnly();
-        if (ss.getState() == ServiceState.STATE_POWER_OFF && !forceDisplayNoService
-                && !isEmcOnly) {
+        boolean showSpn = data.shouldShowSpn();
+        if (ss.getState() == ServiceState.STATE_POWER_OFF && !forceDisplayNoService && !isEmcOnly) {
             plmn = null;
+            showSpn = false;
         } else if (forceDisplayNoService || !isEmcOnly) {
             plmn = mContext.getResources().getString(
                     com.android.internal.R.string.lockscreen_carrier_default);
@@ -444,10 +445,11 @@ public class CarrierDisplayNameResolver {
             plmn = mContext.getResources().getString(
                     com.android.internal.R.string.emergency_calls_only);
         }
+
         return new CarrierDisplayNameData.Builder()
                 .setSpn(data.getSpn())
                 .setDataSpn(data.getDataSpn())
-                .setShowSpn(data.shouldShowSpn())
+                .setShowSpn(showSpn)
                 .setPlmn(plmn)
                 .setShowPlmn(true)
                 .build();
