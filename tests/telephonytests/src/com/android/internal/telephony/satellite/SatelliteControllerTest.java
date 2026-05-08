@@ -10054,4 +10054,31 @@ public class SatelliteControllerTest extends TelephonyTest {
         // Should return true (restricted) because attach is not supported
         assertTrue(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
     }
+
+    @Test
+    public void testHandleCarrierConfigChanged_InactiveSubId() throws Exception {
+        logd("testHandleCarrierConfigChanged_InactiveSubId");
+        int inactiveSubId = 100; // A subId that won't have a corresponding mocked Phone
+
+        // Mock SubscriptionManagerService to return INVALID_PHONE_INDEX for this subId
+        // We mock both mSubscriptionManagerService (from TelephonyTest) and mMockSubscriptionManagerService
+        // to be sure, as the static SubscriptionManager uses the one registered in ServiceManager.
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX).when(mSubscriptionManagerService)
+                .getPhoneId(inactiveSubId);
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX).when(mMockSubscriptionManagerService)
+                .getPhoneId(inactiveSubId);
+
+        // Ensure getPhone returns null for this subId
+        assertNull(SatelliteServiceUtils.getPhone(inactiveSubId));
+
+        // Simulate Carrier Config change for an inactive subId
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair
+                : mCarrierConfigChangedListenerList) {
+            pair.first.execute(() -> pair.second.onCarrierConfigChanged(
+                    /*slotIndex*/ 0, /*subId*/ inactiveSubId, /*carrierId*/ 0, /*specificCarrierId*/ 0)
+            );
+        }
+        processAllMessages();
+        // The test passes if no NullPointerException occurs during message processing
+    }
 }
