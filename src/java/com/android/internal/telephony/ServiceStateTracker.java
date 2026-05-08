@@ -4708,11 +4708,10 @@ public class ServiceStateTracker extends Handler {
         }
 
         if (mFeatureFlags.updateCarrierNameAfterSimReady()) {
-            if (!mIsSimReadyForDisplay && mIccRecords != null && mIccRecords.getRecordsLoaded()) {
-                mIsSimReadyForDisplay = true;
-            }
-            if (!mIsSimReadyForDisplay) {
-                return false;
+            // If the flag is already set, or if records are loaded currently, allow the name.
+            boolean recordsLoaded = mIccRecords != null && mIccRecords.getRecordsLoaded();
+            if (!mIsSimReadyForDisplay && !recordsLoaded) {
+                return false; // Only discard if records are truly not ready.
             }
         }
 
