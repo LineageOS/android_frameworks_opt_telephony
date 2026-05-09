@@ -189,3 +189,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=shashannk TARGET=26Q3
+flag {
+    name: "stk_sms_packing"
+    namespace: "telephony"
+    description: "Support correct 7-bit packing for STK SMS when required by UICC"
+    bug: "501062383"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
