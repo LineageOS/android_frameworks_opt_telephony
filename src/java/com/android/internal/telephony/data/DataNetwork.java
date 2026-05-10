@@ -973,6 +973,15 @@ public class DataNetwork extends StateMachine {
                 @NonNull NetworkRequestList requestList);
 
         /**
+         * Called when DataNetwork requests to be torn down (e.g., due to DDS switch).
+         *
+         * @param dataNetwork The data network.
+         * @param reason The tear down reason.
+         */
+        public abstract void onTearDownRequested(@NonNull DataNetwork dataNetwork,
+                @TearDownReason int reason);
+
+        /**
          * Called when data network enters {@link DisconnectedState}. Note this is only called
          * when the data network was previously connected. For setup data network failed,
          * {@link #onSetupDataFailed(DataNetwork, NetworkRequestList, int, long)} is called.
@@ -2319,7 +2328,15 @@ public class DataNetwork extends StateMachine {
             int preferredDataPhoneId = PhoneSwitcher.getInstance().getPreferredDataPhoneId();
             if (preferredDataPhoneId != SubscriptionManager.INVALID_PHONE_INDEX
                     && preferredDataPhoneId != mPhone.getPhoneId()) {
-                tearDown(TEAR_DOWN_REASON_PREFERRED_DATA_SWITCHED);
+                if (mFlags.fixImsPdnDisconnectUponSimRemoval()) {
+                    log("Requesting teardown for phone:" + mPhone.getPhoneId()
+                            + " due to preferred data switched.");
+                    mDataNetworkCallback.invokeFromExecutor(() ->
+                            mDataNetworkCallback.onTearDownRequested(DataNetwork.this,
+                                TEAR_DOWN_REASON_PREFERRED_DATA_SWITCHED));
+                } else {
+                    tearDown(TEAR_DOWN_REASON_PREFERRED_DATA_SWITCHED);
+                }
             }
         }
     }
