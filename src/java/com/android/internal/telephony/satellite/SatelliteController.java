@@ -2422,6 +2422,10 @@ public class SatelliteController extends Handler {
             case CMD_GET_SATELLITE_ENABLED_FOR_CARRIER: {
                 request = (SatelliteControllerHandlerRequest) msg.obj;
                 Phone phone = request.phone;
+                if (phone == null) {
+                    ploge("CMD_GET_SATELLITE_ENABLED_FOR_CARRIER: phone is null");
+                    break;
+                }
                 int subId = phone.getSubId();
                 onCompleted = obtainMessage(EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE,
                         subId);
@@ -6741,6 +6745,10 @@ public class SatelliteController extends Handler {
 
     private void getSatelliteEnabledForCarrierAtModem(int subId) {
         Phone phone = SatelliteServiceUtils.getPhone(subId);
+        if (phone == null) {
+            ploge("getSatelliteEnabledForCarrierAtModem: phone is null for subId=" + subId);
+            return;
+        }
         if (!mIsSatelliteAttachEnabledForCarrierArrayPerSub.containsKey(subId)) {
             // Get enabled status from modem for new subscription
             sendRequestAsync(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, null, phone);
