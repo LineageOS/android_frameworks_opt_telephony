@@ -888,6 +888,12 @@ public class SatelliteControllerTest extends TelephonyTest {
         mSatelliteControllerUT.setSatelliteSessionController(mMockSatelliteSessionController);
 
         logd("Setup Carrier Roaming Mode where Voice is OOS, but Data is In Service");
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         when(mFeatureFlags.carrierRoamingNbIotNtn()).thenReturn(true);
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
         when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
@@ -1160,6 +1166,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     public void testRadioPowerOff() {
         NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
                 .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
                 .setAvailableServices(List.of(NetworkRegistrationInfo.SERVICE_TYPE_DATA))
                 .build();
         mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 1 * 60);
@@ -1179,6 +1186,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         assertEquals(List.of(SERVICE_TYPE_DATA),
                 mSatelliteControllerUT.getCapabilitiesForCarrierRoamingSatelliteMode(mPhone));
 
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
         setRadioPower(false);
         processAllMessages();
@@ -1207,6 +1215,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
                 .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
                 .setAvailableServices(List.of(NetworkRegistrationInfo.SERVICE_TYPE_DATA))
                 .setSatelliteTechnology(SatelliteManager.NT_RADIO_TECHNOLOGY_LTE_DTC)
                 .build();
@@ -3476,6 +3485,11 @@ public class SatelliteControllerTest extends TelephonyTest {
         clearInvocations(mPhone2);
 
         // Last satellite connected time of Phone2 should be 0
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
         when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(true);
         sendServiceStateChangedEvent();
         processAllMessages();
@@ -3492,6 +3506,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         clearInvocations(mPhone2);
 
         // Last satellite disconnected time of Phone2 should be 2 * 60 * 1000
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
         when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(false);
         sendServiceStateChangedEvent();
         processAllMessages();
@@ -3599,6 +3614,12 @@ public class SatelliteControllerTest extends TelephonyTest {
         logd(
                 "testSatellitePerPlmnConfigurationUpdate_ForCarrierWithBothAutoAndManualSatellite: "
                         + "Set device in auto satellite");
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
         when(mServiceState.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
         when(mServiceState.getOperatorNumeric()).thenReturn("00101");
@@ -3624,6 +3645,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "testSatellitePerPlmnConfigurationUpdate_ForCarrierWithBothAutoAndManualSatellite: "
                         + "Simulate auto satellite gap time");
         mSatelliteControllerUT.elapsedRealtime = 1 * 60 * 1000;
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
         when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
         when(mServiceState.getNetworkRegistrationInfoListForTransportType(
@@ -4357,6 +4379,12 @@ public class SatelliteControllerTest extends TelephonyTest {
         verify(mMockNotificationManager, never()).notifyAsUser(anyString(), anyInt(), any(), any());
 
         // Check sending a system notification when the satellite is connected
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
         sendServiceStateChangedEvent();
         processAllMessages();
@@ -4822,12 +4850,18 @@ public class SatelliteControllerTest extends TelephonyTest {
                 mSatelliteControllerUT.getCarrierEmergencyCallWaitForConnectionTimeoutMillis());
 
         // Phone 1 is in satellite mode for carrier roaming
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
         assertEquals(timeoutMillisForCarrier1,
                 mSatelliteControllerUT.getCarrierEmergencyCallWaitForConnectionTimeoutMillis());
 
         // Both phones are in satellite mode for carrier roaming. The timeout duration of the first
         // phone will be selected
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(true);
         assertEquals(timeoutMillisForCarrier1,
                 mSatelliteControllerUT.getCarrierEmergencyCallWaitForConnectionTimeoutMillis());
@@ -5077,6 +5111,11 @@ public class SatelliteControllerTest extends TelephonyTest {
             );
         }
         processAllMessages();
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
         when(mServiceState.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
         sendServiceStateChangedEvent();
@@ -9022,6 +9061,12 @@ public class SatelliteControllerTest extends TelephonyTest {
                 Notification.class);
 
         // Check sending a system notification when the satellite is connected
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
         sendServiceStateChangedEvent();
         processAllMessages();

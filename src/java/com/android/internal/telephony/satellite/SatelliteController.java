@@ -5007,7 +5007,7 @@ public class SatelliteController extends Handler {
             return false;
         }
         ServiceState serviceState = phone.getServiceState();
-        boolean isUsingNtn = serviceState != null && serviceState.isUsingNonTerrestrialNetwork();
+        boolean isUsingNtn = isNonTerrestrialNetworkInService(serviceState);
         logd("isUsingNonTerrestrialNetworkViaCarrier: subId=" + subId
                 + " isUsingNtn=" + isUsingNtn);
         return isUsingNtn;
@@ -5068,7 +5068,7 @@ public class SatelliteController extends Handler {
             return false;
         }
 
-        if (serviceState.isUsingNonTerrestrialNetwork() && !serviceState.isEmergencyOnly()) {
+        if (isNonTerrestrialNetworkInService(serviceState)) {
             return true;
         }
 
@@ -7736,7 +7736,7 @@ public class SatelliteController extends Handler {
                         + "  isUsingNonTerrestrialNetwork = "
                         + serviceState.isUsingNonTerrestrialNetwork());
             }
-            if (serviceState.isUsingNonTerrestrialNetwork() && !serviceState.isEmergencyOnly()) {
+            if (isNonTerrestrialNetworkInService(serviceState)) {
                 if (sessionStats != null) {
                     sessionStats.onSignalStrength(phone);
                     if (!mWasSatelliteConnectedViaCarrier.computeIfAbsent(subId, k -> false)) {
@@ -9018,6 +9018,16 @@ public class SatelliteController extends Handler {
         }
 
         logv("getWwanIsInService: return false");
+        return false;
+    }
+
+    private boolean isNonTerrestrialNetworkInService(ServiceState serviceState) {
+        if (serviceState == null) return false;
+        for (NetworkRegistrationInfo nri : serviceState.getNetworkRegistrationInfoList()) {
+            if (nri.isNonTerrestrialNetwork() && nri.isInService()) {
+                return true;
+            }
+        }
         return false;
     }
 
