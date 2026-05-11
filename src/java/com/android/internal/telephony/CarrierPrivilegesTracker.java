@@ -84,6 +84,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -95,7 +96,7 @@ import java.util.function.Function;
  * change.
  */
 @SuppressLint("MissingPermission")
-public class CarrierPrivilegesTracker extends Handler {
+public class CarrierPrivilegesTracker {
     private static final String TAG = CarrierPrivilegesTracker.class.getSimpleName();
 
     private static final boolean VDBG = false;
@@ -182,9 +183,25 @@ public class CarrierPrivilegesTracker extends Handler {
      */
     private static final int ACTION_INITIALIZE_TRACKER_DONE = 12;
 
+    /**
+     * Action to handle carrier config change.
+     *
+     * <p>arg1: subId
+     * <p>arg2: slotIndex
+     */
+    private static final int ACTION_CARRIER_CONFIG_CHANGE = 13;
+
+    /**
+     * Action to execute dump() on the handler thread.
+     * <p>obj: DumpArgs containing {FileDescriptor, PrintWriter, String[], CountDownLatch}
+     */
+    private static final int ACTION_DUMP = 14;
+
     @NonNull private final Phone mPhone;
     @NonNull private final Context mContext;
     @NonNull private final FeatureFlags mFeatureFlags;
+
+    @NonNull private final Handler mMainThreadHandler;
 
     private final PackageManager mPackageManager;
     private final UserManager mUserManager;
@@ -309,7 +326,7 @@ public class CarrierPrivilegesTracker extends Handler {
                             }
 
                             mCurrentHandler.sendMessage(
-                                    mCurrentHandler.obtainMessage(
+                                    obtainMessage(
                                             ACTION_SIM_STATE_UPDATED, slotId, simState));
                             break;
                         }
@@ -342,8 +359,7 @@ public class CarrierPrivilegesTracker extends Handler {
                                     ? ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER
                                     : ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED;
 
-                            mCurrentHandler.sendMessage(
-                                    mCurrentHandler.obtainMessage(what, pkgName));
+                            mCurrentHandler.sendMessage(obtainMessage(what, pkgName));
                             break;
                         }
                     }
@@ -353,7 +369,6 @@ public class CarrierPrivilegesTracker extends Handler {
     public CarrierPrivilegesTracker(
             @NonNull Looper looper, @NonNull Phone phone,
             @NonNull Context context, @NonNull FeatureFlags featureFlags) {
-        super(looper);
         mPhone = phone;
         mContext = context;
         mFeatureFlags = featureFlags;
@@ -366,38 +381,42 @@ public class CarrierPrivilegesTracker extends Handler {
                 (TelephonyRegistryManager)
                         mContext.getSystemService(Context.TELEPHONY_REGISTRY_SERVICE);
 
+        mMainThreadHandler = new MainThreadHandler(looper);
+
         mCurrentHandler = new Handler(WorkerThread.get().getLooper()) {
             @Override
             public void handleMessage(Message msg) {
                 switch(msg.what) {
                     case ACTION_INITIALIZE_TRACKER:
                         handleInitializeTracker();
-                        CarrierPrivilegesTracker.this
-                                .sendEmptyMessage(ACTION_INITIALIZE_TRACKER_DONE);
+                        mMainThreadHandler.sendEmptyMessage(ACTION_INITIALIZE_TRACKER_DONE);
                         if (!hasMessagesOrCallbacks()) {
-                            mCurrentHandler = CarrierPrivilegesTracker.this;
+                            mCurrentHandler = mMainThreadHandler;
                         }
                         break;
                     default:
-                        Message m = CarrierPrivilegesTracker.this.obtainMessage();
+                        // Explicitly post to the main thread handler
+                        Message m = mMainThreadHandler.obtainMessage();
                         m.copyFrom(msg);
                         m.sendToTarget();
                         if (!hasMessagesOrCallbacks()) {
-                            mCurrentHandler = CarrierPrivilegesTracker.this;
+                            mCurrentHandler = mMainThreadHandler;
                         }
                         break;
                 }
             }
         };
 
-        mCurrentHandler.sendMessage(obtainMessage(ACTION_INITIALIZE_TRACKER));
+        mCurrentHandler.sendEmptyMessage(ACTION_INITIALIZE_TRACKER);
 
         // Callback is executed in handler thread and directly handles carrier config update
         if (mCarrierConfigManager != null) {
             mCarrierConfigManager.registerCarrierConfigChangeListener(
                     Runnable::run,
                     (slotIndex, subId, carrierId, specificCarrierId) -> {
-                        mCurrentHandler.post(() -> handleCarrierConfigUpdated(subId, slotIndex));
+                        mCurrentHandler.sendMessage(
+                                mCurrentHandler.obtainMessage(
+                                        ACTION_CARRIER_CONFIG_CHANGE, subId, slotIndex));
                     });
         }
 
@@ -422,51 +441,67 @@ public class CarrierPrivilegesTracker extends Handler {
                 /* broadcastPermission= */ null, /* scheduler= */ null);
     }
 
-    @Override
-    public void handleMessage(Message msg) {
-        switch (msg.what) {
-            case ACTION_SIM_STATE_UPDATED: {
-                handleSimStateChanged(msg.arg1, msg.arg2);
-            }
-            break;
-            case ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED: {
-                String pkgName = (String) msg.obj;
-                handlePackageAddedReplacedOrChanged(pkgName);
-            }
-            break;
-            case ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER: {
-                String pkgName = (String) msg.obj;
-                handlePackageRemovedOrDisabledByUser(pkgName);
-            }
-            break;
-            case ACTION_SET_TEST_OVERRIDE_RULE: {
-                String carrierPrivilegeRules = (String) msg.obj;
-                handleSetTestOverrideRules(carrierPrivilegeRules);
-            }
-            break;
-            case ACTION_CLEAR_UICC_RULES: {
-                handleClearUiccRules();
-            }
-            break;
-            case ACTION_UICC_ACCESS_RULES_LOADED: {
-                handleUiccAccessRulesLoaded();
-            }
-            break;
-            case ACTION_SET_TEST_OVERRIDE_CARRIER_SERVICE_PACKAGE: {
-                String carrierServicePackage = (String) msg.obj;
-                handleSetTestOverrideCarrierServicePackage(carrierServicePackage);
-            }
-            break;
-            case ACTION_INITIALIZE_TRACKER_DONE: {
-                synchronized (CarrierPrivilegesTracker.this) {
-                    // now we are guaranteed that updated values are visible in this thread
+    private class MainThreadHandler extends Handler {
+        MainThreadHandler(@NonNull Looper looper) {
+            super(looper);
+        }
+
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case ACTION_SIM_STATE_UPDATED: {
+                    handleSimStateChanged(msg.arg1, msg.arg2);
                 }
+                break;
+                case ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED: {
+                    String pkgName = (String) msg.obj;
+                    handlePackageAddedReplacedOrChanged(pkgName);
+                }
+                break;
+                case ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER: {
+                    String pkgName = (String) msg.obj;
+                    handlePackageRemovedOrDisabledByUser(pkgName);
+                }
+                break;
+                case ACTION_SET_TEST_OVERRIDE_RULE: {
+                    String carrierPrivilegeRules = (String) msg.obj;
+                    handleSetTestOverrideRules(carrierPrivilegeRules);
+                }
+                break;
+                case ACTION_CLEAR_UICC_RULES: {
+                    handleClearUiccRules();
+                }
+                break;
+                case ACTION_UICC_ACCESS_RULES_LOADED: {
+                    handleUiccAccessRulesLoaded();
+                }
+                break;
+                case ACTION_SET_TEST_OVERRIDE_CARRIER_SERVICE_PACKAGE: {
+                    String carrierServicePackage = (String) msg.obj;
+                    handleSetTestOverrideCarrierServicePackage(carrierServicePackage);
+                }
+                break;
+                case ACTION_INITIALIZE_TRACKER_DONE: {
+                    synchronized (CarrierPrivilegesTracker.this) {
+                        // now we are guaranteed that updated values are visible in this thread
+                    }
+                }
+                break;
+                case ACTION_CARRIER_CONFIG_CHANGE: {
+                    handleCarrierConfigUpdated(msg.arg1, msg.arg2);
+                }
+                break;
+                case ACTION_DUMP: {
+                    DumpArgs dumpArgs = (DumpArgs) msg.obj;
+                    dumpInternal(dumpArgs.fd(), dumpArgs.pw(), dumpArgs.args());
+                    dumpArgs.latch().countDown();
+                }
+                break;
+                default: {
+                    Rlog.e(TAG, "Received unknown msg type: " + msg.what);
+                }
+                break;
             }
-            break;
-            default: {
-                Rlog.e(TAG, "Received unknown msg type: " + msg.what);
-            }
-            break;
         }
     }
 
@@ -924,9 +959,67 @@ public class CarrierPrivilegesTracker extends Handler {
     }
 
     /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what) {
+        return Message.obtain(null, what);
+    }
+
+    /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what, @Nullable Object obj) {
+        return Message.obtain(null, what, obj);
+    }
+
+    /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what, int arg1, int arg2) {
+        return Message.obtain(null, what, arg1, arg2);
+    }
+
+    /**
+     * Ensure that all messages are always removed.
+     */
+    private void removeMessages(int what) {
+        mCurrentHandler.removeMessages(what);
+        if (mCurrentHandler != mMainThreadHandler) {
+            mMainThreadHandler.removeMessages(what);
+        }
+    }
+
+    private record DumpArgs(
+            @NonNull FileDescriptor fd,
+            @NonNull PrintWriter pw,
+            @NonNull String[] args,
+            @NonNull CountDownLatch latch) {}
+
+    /**
      * Dump the local log buffer and other internal state of CarrierPrivilegesTracker.
      */
     public void dump(@NonNull FileDescriptor fd, @NonNull PrintWriter pw, @NonNull String[] args) {
+        if (mMainThreadHandler.getLooper().isCurrentThread()) {
+            dumpInternal(fd, pw, args);
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        mMainThreadHandler.sendMessage(
+                obtainMessage(ACTION_DUMP, new DumpArgs(fd, pw, args, latch)));
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                pw.println("CarrierPrivilegesTracker - dump timed out");
+            }
+        } catch (InterruptedException e) {
+            pw.println("CarrierPrivilegesTracker - dump interrupted");
+        }
+    }
+
+    private void dumpInternal(@NonNull FileDescriptor fd, @NonNull PrintWriter pw,
+            @NonNull String[] args) {
         pw.println("CarrierPrivilegesTracker - phoneId: " + mPhone.getPhoneId());
         pw.println("CarrierPrivilegesTracker - Log Begin ----");
         mLocalLog.dump(fd, pw, args);
