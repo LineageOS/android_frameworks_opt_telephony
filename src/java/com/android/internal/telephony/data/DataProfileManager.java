@@ -477,8 +477,13 @@ public class DataProfileManager extends Handler {
         // If the live default internet network is not using the preferred data profile, since
         // brought up a network means it passed sophisticated checks, update the preferred data
         // profile so that this network won't be torn down in future network evaluations.
-        if (defaultProfile == null || DataUtils.areDataProfilesEqual(defaultProfile,
-                mPreferredDataProfile, mPhone.getHalVersion())) return;
+        if (defaultProfile == null
+                || DataUtils.areDataProfilesEqual(
+                        defaultProfile,
+                        mPreferredDataProfile,
+                        mPhone.getHalVersion(TelephonyManager.HAL_SERVICE_DATA))) {
+            return;
+        }
         logv("onInternetDataNetworkConnected: defaultProfile=" + defaultProfile
                 + " previous preferredDataProfile=" + mPreferredDataProfile
                 + " internetNetworks=" + internetNetworks);

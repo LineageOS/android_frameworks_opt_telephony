@@ -20,16 +20,15 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.telephony.data.ApnSetting;
+import android.telephony.data.DataProfile;
+import android.telephony.data.TrafficDescriptor;
 
 import com.android.internal.telephony.HalVersion;
 import com.android.internal.telephony.RIL;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.data.DataNetworkController.NetworkRequestList;
 import com.android.internal.telephony.flags.FeatureFlags;
-
-import android.telephony.data.ApnSetting;
-import android.telephony.data.DataProfile;
-import android.telephony.data.TrafficDescriptor;
 
 import org.junit.After;
 import org.junit.Before;
@@ -200,11 +199,12 @@ public class DataUtilsTest extends TelephonyTest {
                 .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_INTERNET)
                 .build();
 
-        // HAL 2.4: Mismatch allowed if one is UNKNOWN
+        // HAL 2.4: Mismatch allowed if the second one is UNKNOWN
         assertThat(DataUtils.areTrafficDescriptorsEqual(td1, td2, RIL.RADIO_HAL_VERSION_2_4))
                 .isTrue();
+        // HAL 2.4: Mismatch NOT allowed if the second one is NOT UNKNOWN
         assertThat(DataUtils.areTrafficDescriptorsEqual(td2, td1, RIL.RADIO_HAL_VERSION_2_4))
-                .isTrue();
+                .isFalse();
         assertThat(DataUtils.areTrafficDescriptorsEqual(td1, td3, RIL.RADIO_HAL_VERSION_2_4))
                 .isTrue();
 
@@ -242,8 +242,10 @@ public class DataUtilsTest extends TelephonyTest {
                 .setTrafficDescriptor(td2)
                 .build();
 
-        // HAL 2.4: Equal
+        // HAL 2.4: Equal (directional: second one is UNKNOWN)
         assertThat(DataUtils.areDataProfilesEqual(dp1, dp2, RIL.RADIO_HAL_VERSION_2_4)).isTrue();
+        // HAL 2.4: NOT Equal (directional: second one is NOT UNKNOWN)
+        assertThat(DataUtils.areDataProfilesEqual(dp2, dp1, RIL.RADIO_HAL_VERSION_2_4)).isFalse();
 
         // HAL > 2.4: Not equal
         assertThat(DataUtils.areDataProfilesEqual(dp1, dp2, new HalVersion(2, 5))).isFalse();
