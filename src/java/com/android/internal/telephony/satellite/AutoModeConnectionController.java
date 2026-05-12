@@ -310,6 +310,93 @@ public class AutoModeConnectionController extends Handler {
                 break;
             }
 
+            case EVENT_GET_FORBIDDEN_PLMNS_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                Phone phone = request.mPhone;
+                boolean isEnabled = request.mIsSatelliteExpectedToBeEnabled;
+                if (ar.exception != null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                            + ", subId=" + subId
+                            + ", isEnabled=" + isEnabled
+                            + ", error=failed to get FPLMNs with exception.", ar.exception);
+                    finishSetupAndSyncModemStatus(request,
+                            SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+                    return;
+                }
+                if (ar.result == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                            + ", subId=" + subId
+                            + ", isEnabled=" + isEnabled
+                            + ", error=failed to get FPLMNs.");
+                    finishSetupAndSyncModemStatus(request,
+                            SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+                    return;
+                }
+                String[] fplmns = (String[]) ar.result;
+                Set<String> currentFplmnSet = new HashSet<>(Arrays.asList(fplmns));
+                String satellitePlmnForSimFplmnManagement =
+                        request.mSatellitePlmnForSimFplmnManagement;
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                        + ", subId=" + subId
+                        + ", isEnabled=" + isEnabled
+                        + ", satellitePlmnForSimFplmnManagement="
+                        + satellitePlmnForSimFplmnManagement
+                        + ", currentFplmnSet=" + currentFplmnSet);
+
+                if (isEnabled) {
+                    // During enablement, remove the managed PLMN from the forbidden list
+                    if (!currentFplmnSet.remove(satellitePlmnForSimFplmnManagement)) {
+                        Log.d(TAG, "handleMessage:"
+                                + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                                + ", subId=" + subId
+                                + ", isEnabled=true"
+                                + ", removedList=[]"
+                                + " Skipping SIM update.");
+                        finishSetupAndSyncModemStatus(request,
+                                SatelliteManager.SATELLITE_RESULT_SUCCESS);
+                        return;
+                    }
+                } else {
+                    // During disablement, add the managed PLMN to the forbidden list
+                    currentFplmnSet.add(satellitePlmnForSimFplmnManagement);
+                }
+
+                List<String> updatedFplmnList = new ArrayList<>(currentFplmnSet);
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                        + ", subId=" + subId
+                        + ", isEnabled=" + isEnabled
+                        + ", updatedFplmnList=" + updatedFplmnList);
+                IccRecords iccRecords = phone.getIccRecords();
+                if (iccRecords instanceof SIMRecords) {
+                    ((SIMRecords) iccRecords)
+                            .setForbiddenPlmns(
+                                    obtainMessage(EVENT_SET_FORBIDDEN_PLMNS_DONE, request),
+                                    updatedFplmnList);
+                    return;
+                }
+                Log.e(TAG, "handleMessage:"
+                        + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                        + ", subId=" + subId
+                        + ", isEnabled=" + isEnabled
+                        + ", error=No SIMRecords available");
+                finishSetupAndSyncModemStatus(request,
+                        SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+                break;
+            }
+
             default:
                 Log.w(TAG, "handleMessage: Unknown event=" + msg.what);
                 break;
