@@ -518,4 +518,90 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
         // Verify unregistration again (total 2 times)
         verify(mImsPhone, times(2)).unregisterForPreciseCallStateChanged(eq(handler));
     }
+
+    @Test
+    public void testOnImsUnregistered_EarlyReturnWhenNotWifiRegistered() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        // Call onImsUnregistered without prior registration
+        mTestImsNrSaModeHandler.onImsUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+
+        // Should return early and not calculate anything (N1 mode remains enabled)
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsEmergencyUnregistered_EarlyReturnWhenNotWifiRegistered() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
+                NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED, true, true, true);
+
+        // Call onImsEmergencyUnregistered without prior registration
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+
+        // Should return early and not calculate anything (N1 mode remains enabled)
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsUnregistered_EarlyReturnWhenCriteriaNull() {
+        // Set policy to NONE so mNormalCriteria becomes null
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        mTestImsNrSaModeHandler.onImsUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsEmergencyUnregistered_EarlyReturnWhenCriteriaNullOrEpdnFalse() {
+        // Case 1: mEmergencyCriteria == null
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // Case 2: mIsWfcEmergencyOverEpdn == false
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED,
+                NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED, true, true, false);
+
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsUnregistered_WithDifferentRadioTech() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        mTestImsNrSaModeHandler.updateImsCapability(IMS_MMTEL_CAPABILITY_VOICE);
+        mTestImsNrSaModeHandler.onImsRegistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertFalse(mSimulatedCommands.isN1ModeEnabled());
+
+        mTestImsNrSaModeHandler.onImsUnregistered(REGISTRATION_TECH_LTE);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsEmergencyUnregistered_WithDifferentRadioTech() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
+                NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED, true, true, true);
+
+        mTestImsNrSaModeHandler.onImsEmergencyRegistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertFalse(mSimulatedCommands.isN1ModeEnabled());
+
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_LTE);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
 }

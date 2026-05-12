@@ -189,8 +189,7 @@ public class ImsNrSaModeHandler extends Handler {
      * @param imsRadioTech The current un-registered RAT.
      */
     public void onImsUnregistered(@ImsRegistrationTech int imsRadioTech) {
-        if (mNormalCriteria == null
-                || imsRadioTech != REGISTRATION_TECH_IWLAN || !mNormalCriteria.isWifiRegistered()) {
+        if (mNormalCriteria == null || !mNormalCriteria.isWifiRegistered()) {
             return;
         }
 
@@ -232,7 +231,6 @@ public class ImsNrSaModeHandler extends Handler {
      */
     public void onImsEmergencyUnregistered(@ImsRegistrationTech int imsRadioTech) {
         if (!mIsWfcEmergencyOverEpdn || mEmergencyCriteria == null
-                || imsRadioTech != REGISTRATION_TECH_IWLAN
                 || !mEmergencyCriteria.isWifiRegistered()) {
             return;
         }
