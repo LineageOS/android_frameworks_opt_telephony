@@ -397,6 +397,39 @@ public class AutoModeConnectionController extends Handler {
                 break;
             }
 
+            case EVENT_SET_FORBIDDEN_PLMNS_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_FORBIDDEN_PLMNS_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                boolean isEnabled = request.mIsSatelliteExpectedToBeEnabled;
+                if (ar.exception != null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_FORBIDDEN_PLMNS_DONE"
+                            + ", subId=" + subId
+                            + ", isEnabled=" + isEnabled
+                            + ", error=failed to set FPLMNs with exception.", ar.exception);
+                    finishSetupAndSyncModemStatus(request,
+                            SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+                    return;
+                }
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_SET_FORBIDDEN_PLMNS_DONE"
+                        + ", subId=" + subId
+                        + ", isEnabled=" + isEnabled
+                        + ", result=success");
+                // TODO: Trigger an APM toggle or Network Preference toggle to ensure the modem
+                //  re-reads the updated FPLMN list from the SIM.
+                finishSetupAndSyncModemStatus(request, SatelliteManager.SATELLITE_RESULT_SUCCESS);
+                break;
+            }
+
             default:
                 Log.w(TAG, "handleMessage: Unknown event=" + msg.what);
                 break;
