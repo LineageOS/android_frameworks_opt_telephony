@@ -32,6 +32,8 @@ import android.util.Log;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.Flags;
+import com.android.internal.telephony.uicc.IccRecords;
+import com.android.internal.telephony.uicc.SIMRecords;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -65,6 +67,8 @@ public class AutoModeConnectionController extends Handler {
     private static final int EVENT_SET_SATELLITE_NETWORK_INFO_DONE = 3;
     private static final int EVENT_SATELLITE_ENABLEMENT_DONE = 4;
     private static final int EVENT_SET_PRIORITIZED_NETWORK_SCAN_DONE = 5;
+    private static final int EVENT_GET_FORBIDDEN_PLMNS_DONE = 6;
+    private static final int EVENT_SET_FORBIDDEN_PLMNS_DONE = 7;
 
     private static AutoModeConnectionController sInstance;
 
@@ -133,7 +137,8 @@ public class AutoModeConnectionController extends Handler {
                 Phone phone = (Phone) msg.obj;
                 subId = phone.getSubId();
                 int simSlot = SubscriptionManager.getSlotIndex(subId);
-                Log.d(TAG, "handleMessage: event=CMD_GET_SATELLITE_ENABLED_FOR_CARRIER"
+                Log.d(TAG, "handleMessage:"
+                        + " event=CMD_GET_SATELLITE_ENABLED_FOR_CARRIER"
                         + ", subId=" + subId
                         + ", simSlot=" + simSlot);
                 Message onCompleted = obtainMessage(EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE,
@@ -149,23 +154,22 @@ public class AutoModeConnectionController extends Handler {
                     Log.e(TAG, "handleMessage:"
                             + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
                             + ", result=" + null);
+                    return;
+                }
+                subId = (int) ar.userObj;
+                error = SatelliteServiceUtils.getSatelliteError(ar, "isSatelliteEnabledForCarrier");
+                boolean isEnabled = (Boolean) ar.result;
+                if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
+                    Log.d(TAG, "handleMessage:"
+                            + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
+                            + ", subId=" + subId
+                            + ", isEnabled=" + isEnabled);
+                    updateSatelliteAttachEnabledStatusForSubId(subId, isEnabled);
                 } else {
-                    subId = (int) ar.userObj;
-                    error = SatelliteServiceUtils.getSatelliteError(
-                            ar, "isSatelliteEnabledForCarrier");
-                    boolean isEnabled = (Boolean) ar.result;
-                    if (error == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
-                        Log.d(TAG, "handleMessage:"
-                                + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
-                                + ", subId=" + subId
-                                + ", isEnabled=" + isEnabled);
-                        updateSatelliteAttachEnabledStatusForSubId(subId, isEnabled);
-                    } else {
-                        Log.e(TAG, "handleMessage:"
-                                + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
-                                + ", subId=" + subId
-                                + ", error=" + error);
-                    }
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE"
+                            + ", subId=" + subId
+                            + ", error=" + error);
                 }
                 break;
             }
@@ -239,6 +243,7 @@ public class AutoModeConnectionController extends Handler {
                     return;
                 }
                 subId = request.mSubId;
+                Phone phone = request.mPhone;
                 // Determine the satellite error code from the final enablement step
                 error = SatelliteServiceUtils.getSatelliteError(ar,
                         "setSatelliteEnabledForCarrier");
@@ -249,23 +254,27 @@ public class AutoModeConnectionController extends Handler {
                             + ", result=success");
                     updateSatelliteAttachEnabledStatusForSubId(subId,
                             request.mIsSatelliteExpectedToBeEnabled);
-                    obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
+                    obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, phone)
                             .sendToTarget();
                     if (request.mIsPrioritized) {
                         setPrioritizedNetworkScan(request);
                         return;
                     }
+                    request.mCallback.accept(error);
+                } else if (error == SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
+                            + ", subId=" + subId
+                            + ", error=" + error);
+                    addOrRemoveSatellitePlmnFromSimFplmn(request);
+                    return;
                 } else {
                     Log.e(TAG, "handleMessage:"
                             + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
                             + ", subId=" + subId
                             + ", error=" + error);
-                    obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone)
-                            .sendToTarget();
+                    finishSetupAndSyncModemStatus(request, error);
                 }
-
-                // Invoke the callback with the resulting error code to finalize the request
-                request.mCallback.accept(error);
                 break;
             }
 
@@ -301,6 +310,126 @@ public class AutoModeConnectionController extends Handler {
                 break;
             }
 
+            case EVENT_GET_FORBIDDEN_PLMNS_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                Phone phone = request.mPhone;
+                boolean isEnabled = request.mIsSatelliteExpectedToBeEnabled;
+                if (ar.exception != null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                            + ", subId=" + subId
+                            + ", isEnabled=" + isEnabled
+                            + ", error=failed to get FPLMNs with exception.", ar.exception);
+                    finishSetupAndSyncModemStatus(request,
+                            SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+                    return;
+                }
+                if (ar.result == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                            + ", subId=" + subId
+                            + ", isEnabled=" + isEnabled
+                            + ", error=failed to get FPLMNs.");
+                    finishSetupAndSyncModemStatus(request,
+                            SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+                    return;
+                }
+                String[] fplmns = (String[]) ar.result;
+                Set<String> currentFplmnSet = new HashSet<>(Arrays.asList(fplmns));
+                String satellitePlmnForSimFplmnManagement =
+                        request.mSatellitePlmnForSimFplmnManagement;
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                        + ", subId=" + subId
+                        + ", isEnabled=" + isEnabled
+                        + ", satellitePlmnForSimFplmnManagement="
+                        + satellitePlmnForSimFplmnManagement
+                        + ", currentFplmnSet=" + currentFplmnSet);
+
+                if (isEnabled) {
+                    // During enablement, remove the managed PLMN from the forbidden list
+                    if (!currentFplmnSet.remove(satellitePlmnForSimFplmnManagement)) {
+                        Log.d(TAG, "handleMessage:"
+                                + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                                + ", subId=" + subId
+                                + ", isEnabled=true"
+                                + ", removedList=[]"
+                                + " Skipping SIM update.");
+                        finishSetupAndSyncModemStatus(request,
+                                SatelliteManager.SATELLITE_RESULT_SUCCESS);
+                        return;
+                    }
+                } else {
+                    // During disablement, add the managed PLMN to the forbidden list
+                    currentFplmnSet.add(satellitePlmnForSimFplmnManagement);
+                }
+
+                List<String> updatedFplmnList = new ArrayList<>(currentFplmnSet);
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                        + ", subId=" + subId
+                        + ", isEnabled=" + isEnabled
+                        + ", updatedFplmnList=" + updatedFplmnList);
+                IccRecords iccRecords = phone.getIccRecords();
+                if (iccRecords instanceof SIMRecords) {
+                    ((SIMRecords) iccRecords)
+                            .setForbiddenPlmns(
+                                    obtainMessage(EVENT_SET_FORBIDDEN_PLMNS_DONE, request),
+                                    updatedFplmnList);
+                    return;
+                }
+                Log.e(TAG, "handleMessage:"
+                        + " event=EVENT_GET_FORBIDDEN_PLMNS_DONE"
+                        + ", subId=" + subId
+                        + ", isEnabled=" + isEnabled
+                        + ", error=No SIMRecords available");
+                finishSetupAndSyncModemStatus(request,
+                        SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+                break;
+            }
+
+            case EVENT_SET_FORBIDDEN_PLMNS_DONE: {
+                ar = (AsyncResult) msg.obj;
+                AutoModeConnectionControllerRequest request =
+                        (AutoModeConnectionControllerRequest) ar.userObj;
+                if (request == null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_FORBIDDEN_PLMNS_DONE"
+                            + ", request=null");
+                    return;
+                }
+                subId = request.mSubId;
+                boolean isEnabled = request.mIsSatelliteExpectedToBeEnabled;
+                if (ar.exception != null) {
+                    Log.e(TAG, "handleMessage:"
+                            + " event=EVENT_SET_FORBIDDEN_PLMNS_DONE"
+                            + ", subId=" + subId
+                            + ", isEnabled=" + isEnabled
+                            + ", error=failed to set FPLMNs with exception.", ar.exception);
+                    finishSetupAndSyncModemStatus(request,
+                            SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+                    return;
+                }
+                Log.d(TAG, "handleMessage:"
+                        + " event=EVENT_SET_FORBIDDEN_PLMNS_DONE"
+                        + ", subId=" + subId
+                        + ", isEnabled=" + isEnabled
+                        + ", result=success");
+                // TODO: Trigger an APM toggle or Network Preference toggle to ensure the modem
+                //  re-reads the updated FPLMN list from the SIM.
+                finishSetupAndSyncModemStatus(request, SatelliteManager.SATELLITE_RESULT_SUCCESS);
+                break;
+            }
+
             default:
                 Log.w(TAG, "handleMessage: Unknown event=" + msg.what);
                 break;
@@ -317,31 +446,31 @@ public class AutoModeConnectionController extends Handler {
      * 3. Waiting for asynchronous configuration results.
      * 4. Triggering the final modem enablement command.
      *
-     * @param subId                          The subscription ID for which to set up the connection.
-     * @param allPlmnList                    A complete list of known satellite PLMNs.
-     * @param allowedPlmnList                The list of satellite PLMNs the modem is allowed to
-     *                                       use.
-     * @param isSatelliteExpectedToBeEnabled {@code true} to enable satellite attach,
-     *                                       {@code false} to disable.
-     * @param isPrioritized                  {@code true} if a prioritized scan should be
-     *                                       triggered after enablement.
-     * @param searchIntervalMs               The search interval in milliseconds for prioritized
-     *                                       network scan.
-     *                                       Unit: milliseconds. -1 for default interval. Callers
-     *                                       are recommended to retrieve this
-     *                                       value from
-     *                                       {@link android.telephony.CarrierConfigManager} using
-     *                                       use-case specific keys
-     *                                       (e.g. PURCHASE).
-     * @param validDurationSec               The valid duration in seconds for prioritized network
-     *                                       scan. Unit:
-     *                                       seconds. 0 for one-shot duration. Callers are
-     *                                       recommended to retrieve this value from
-     *                                       {@link android.telephony.CarrierConfigManager} using
-     *                                       use-case specific keys (e.g.
-     *                                       PURCHASE).
-     * @param supportedTechMap               Map of PLMN to its supported technologies.
-     * @param callback                       Callback to receive the final result code.
+     * @param subId                              The subscription ID for which to set up the
+     *                                           connection.
+     * @param allPlmnList                        A complete list of known satellite PLMNs.
+     * @param allowedPlmnList                    The list of satellite PLMNs the modem is allowed to
+     *                                           use.
+     * @param isSatelliteExpectedToBeEnabled     {@code true} to enable satellite attach,
+     *                                           {@code false} to disable.
+     * @param isPrioritized                      {@code true} if a prioritized scan should be
+     *                                           triggered after enablement.
+     * @param searchIntervalMs                   The search interval in milliseconds for prioritized
+     *                                           network scan. Unit: milliseconds. -1 for default
+     *                                           interval. Callers are recommended to retrieve this
+     *                                           value from
+     *                                           {@link android.telephony.CarrierConfigManager}
+     *                                           using use-case specific keys (e.g. PURCHASE).
+     * @param validDurationSec                   The valid duration in seconds for prioritized
+     *                                           network scan. Unit: seconds. 0 for one-shot
+     *                                           duration. Callers are recommended to retrieve this
+     *                                           value from
+     *                                           {@link android.telephony.CarrierConfigManager}
+     *                                           using use-case specific keys (e.g. PURCHASE).
+     * @param supportedTechMap                   Map of PLMN to its supported technologies.
+     * @param satellitePlmnForSimFplmnManagement The satellite PLMN to be managed on the SIM's
+     *                                           forbidden list.
+     * @param callback                           Callback to receive the final result code.
      */
     public void setupSatelliteConnection(
             int subId,
@@ -352,6 +481,7 @@ public class AutoModeConnectionController extends Handler {
             int searchIntervalMs,
             int validDurationSec,
             @NonNull Map<String, List<Integer>> supportedTechMap,
+            @NonNull String satellitePlmnForSimFplmnManagement,
             @NonNull Consumer<Integer> callback
     ) {
         if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
@@ -379,7 +509,7 @@ public class AutoModeConnectionController extends Handler {
         AutoModeConnectionControllerRequest request = new AutoModeConnectionControllerRequest(
                 subId, allPlmnList, allowedPlmnList, isSatelliteExpectedToBeEnabled,
                 isPrioritized, searchIntervalMs, validDurationSec,
-                supportedTechMap, phone, callback);
+                supportedTechMap, satellitePlmnForSimFplmnManagement, phone, callback);
 
         // Configure the satellite PLMNs and Network Info for the carrier.
         // Both commands are dispatched asynchronously.
@@ -570,10 +700,43 @@ public class AutoModeConnectionController extends Handler {
         } catch (Exception e) {
             Log.e(TAG, "setPrioritizedNetworkScan: Failed to dispatch prioritized scan request: "
                     + e.getMessage(), e);
-            // Finalize the orchestration by manually sending the completion message.
+            // Finish the orchestration by manually sending the completion message.
             AsyncResult.forMessage(onCompleted, null, e);
             onCompleted.sendToTarget();
         }
+    }
+
+    /**
+     * Updates the forbidden PLMN list on the SIM.
+     *
+     * @param request The current orchestration request state.
+     */
+    private void addOrRemoveSatellitePlmnFromSimFplmn(AutoModeConnectionControllerRequest request) {
+        Log.d(TAG, "addOrRemoveSatellitePlmnFromSimFplmn: Initiating FPLMN update for"
+                + " subId=" + request.mSubId);
+        Phone phone = request.mPhone;
+        IccRecords iccRecords = phone.getIccRecords();
+        if (iccRecords instanceof SIMRecords) {
+            ((SIMRecords) iccRecords)
+                    .getForbiddenPlmns(obtainMessage(EVENT_GET_FORBIDDEN_PLMNS_DONE, request));
+        } else {
+            Log.e(TAG, "addOrRemoveSatellitePlmnFromSimFplmn: No SIMRecords available");
+            request.mCallback.accept(SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
+        }
+    }
+
+    /**
+     * Finishes the satellite orchestration request by updating the local enablement cache from the
+     * modem and notifying the caller with the final result.
+     *
+     * @param request    The orchestration request state.
+     * @param resultCode The result code to return to the caller.
+     */
+    private void finishSetupAndSyncModemStatus(
+            @NonNull AutoModeConnectionControllerRequest request,
+            int resultCode) {
+        obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone).sendToTarget();
+        request.mCallback.accept(resultCode);
     }
 
     /**
@@ -595,6 +758,8 @@ public class AutoModeConnectionController extends Handler {
         @NonNull
         private final Map<String, List<Integer>> mSupportedTechMap;
         @NonNull
+        private final String mSatellitePlmnForSimFplmnManagement;
+        @NonNull
         private final Phone mPhone;
         @NonNull
         private final Consumer<Integer> mCallback;
@@ -614,6 +779,7 @@ public class AutoModeConnectionController extends Handler {
                 int searchIntervalMs,
                 int validDurationSec,
                 @NonNull Map<String, List<Integer>> supportedTechMap,
+                @NonNull String satellitePlmnForSimFplmnManagement,
                 @NonNull Phone phone,
                 @NonNull Consumer<Integer> callback
         ) {
@@ -626,6 +792,7 @@ public class AutoModeConnectionController extends Handler {
             this.mSearchIntervalMs = searchIntervalMs;
             this.mValidDurationSec = validDurationSec;
             this.mSupportedTechMap = supportedTechMap;
+            this.mSatellitePlmnForSimFplmnManagement = satellitePlmnForSimFplmnManagement;
             this.mPhone = phone;
             this.mCallback = callback;
         }
@@ -664,6 +831,7 @@ public class AutoModeConnectionController extends Handler {
                     + ", mSearchIntervalMs=" + mSearchIntervalMs
                     + ", mValidDurationSec=" + mValidDurationSec
                     + ", mSupportedTechMap=" + mSupportedTechMap
+                    + ", mSatellitePlmnForSimFplmnManagement=" + mSatellitePlmnForSimFplmnManagement
                     + ", mPhone=" + mPhone.getPhoneId()
                     + ", mPlmnDone=" + mPlmnDone
                     + ", mNetworkInfoDone=" + mNetworkInfoDone
