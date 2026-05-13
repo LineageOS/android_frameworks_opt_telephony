@@ -35,6 +35,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.net.ConnectivityManager;
 import android.os.Handler;
 import android.os.HandlerExecutor;
 import android.os.Looper;
@@ -76,9 +77,12 @@ public class UpsellNotificationController extends Handler {
     private final SubscriptionManager mSubscriptionManager;
     private final NotificationManager mNotificationManager;
     private final SatelliteController mSatelliteController;
+    private final ConnectivityManager mConnectivityManager;
     private final FeatureFlags mFeatureFlags;
     private final AtomicInteger mActiveDataSubId = new AtomicInteger(INVALID_SUBSCRIPTION_ID);
     private final AtomicBoolean mIsSatelliteUpsellNotificationShowing = new AtomicBoolean(false);
+    private final AtomicBoolean mIsWifiConnected = new AtomicBoolean(false);
+    private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
 
     /** Event definitions */
     private static final int EVENT_SERVICE_STATE_CHANGED = 1;
@@ -91,6 +95,7 @@ public class UpsellNotificationController extends Handler {
     private static final int EVENT_SCAN_RETRY_TIMER_EXPIRED = 8;
     private static final int EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED = 9;
     private static final int EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT = 10;
+    private static final int EVENT_WIFI_CONNECTIVITY_CHANGED = 11;
 
     /** Notification constants */
     private static final int NOTIFICATION_ID = SatelliteController.NOTIFICATION_ID;
@@ -113,6 +118,7 @@ public class UpsellNotificationController extends Handler {
         INELIGIBLE_ALREADY_HAS_PLAN,
         INELIGIBLE_NO_ENROLLABLE_PLANS,
         INELIGIBLE_CELLULAR_IN_SERVICE,
+        INELIGIBLE_WIFI_ON,
         INELIGIBLE_USER_SUPPRESSED,
         INELIGIBLE_THROTTLED
     }
@@ -142,6 +148,7 @@ public class UpsellNotificationController extends Handler {
         mCarrierConfigManager = context.getSystemService(CarrierConfigManager.class);
         mSubscriptionManager = context.getSystemService(SubscriptionManager.class);
         mNotificationManager = context.getSystemService(NotificationManager.class);
+        mConnectivityManager = context.getSystemService(ConnectivityManager.class);
         mSatelliteController = SatelliteController.getInstance();
         mFeatureFlags = featureFlags;
         mPersistentLogger = SatelliteServiceUtils.getPersistentLogger(context);
@@ -225,6 +232,11 @@ public class UpsellNotificationController extends Handler {
                 handleEventSatelliteUpsellTnRestoredStabilityTimerExpired(subId);
             }
 
+            case EVENT_WIFI_CONNECTIVITY_CHANGED -> {
+                logd("EVENT_WIFI_CONNECTIVITY_CHANGED: connected=" + mIsWifiConnected.get());
+                evaluateSatelliteUpsellNotification(mActiveDataSubId.get());
+            }
+
             case EVENT_SCAN_RETRY_TIMER_EXPIRED -> logd("EVENT_SCAN_RETRY_TIMER_EXPIRED");
             default -> loge("Unexpected message: " + msg.what);
         }
@@ -236,6 +248,37 @@ public class UpsellNotificationController extends Handler {
         registerActiveDataSubIdListener();
         registerCarrierConfigChangeListener();
         registerNotificationInteractionReceiver();
+        registerWifiConnectivityCallback();
+    }
+
+    /** Registers a network callback to monitor Wi-Fi connectivity changes in real-time */
+    private void registerWifiConnectivityCallback() {
+        if (mConnectivityManager == null) {
+            loge("registerWifiConnectivityCallback: ConnectivityManager is null");
+            return;
+        }
+
+        android.net.NetworkRequest request = new android.net.NetworkRequest.Builder()
+                .addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addTransportType(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                .build();
+
+        mWifiNetworkCallback = new ConnectivityManager.NetworkCallback() {
+            @Override
+            public void onAvailable(@NonNull android.net.Network network) {
+                mIsWifiConnected.set(true);
+                sendMessage(obtainMessage(EVENT_WIFI_CONNECTIVITY_CHANGED));
+            }
+
+            @Override
+            public void onLost(@NonNull android.net.Network network) {
+                mIsWifiConnected.set(false);
+                sendMessage(obtainMessage(EVENT_WIFI_CONNECTIVITY_CHANGED));
+            }
+        };
+
+        mConnectivityManager.registerNetworkCallback(request, mWifiNetworkCallback, this);
+        logd("registerWifiConnectivityCallback: registered.");
     }
 
     /** Registers for service state change monitoring across all Phone objects (slots). */
@@ -384,26 +427,24 @@ public class UpsellNotificationController extends Handler {
     }
 
     /** Handles processing when the satellite upsell notification eligibility is INELIGIBLE. */
-    private void startCellularServiceStabilityTimer(int subId) {
-        logd("startCellularServiceStabilityTimer: subId=" + subId);
+    private void startInServiceStabilityTimer(int subId) {
+        logd("startInServiceStabilityTimer: subId=" + subId);
         // Cancel the OOS hysteresis timer as the terrestrial network is in service
         removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED);
 
         // No further action is required if the notification is not currently showing.
         if (!mIsSatelliteUpsellNotificationShowing.get()) {
-            logd("startCellularServiceStabilityTimer: "
-                    + "Satellite upsell notification is not showing");
+            logd("startInServiceStabilityTimer: Satellite upsell notification is not showing");
             return;
         }
 
         // Start the TN stability timer to ensure TN connection is stable
         if (hasMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED)) {
-            logd("startCellularServiceStabilityTimer: "
-                    + "TN restored stability timer is already running");
+            logd("startInServiceStabilityTimer: TN restored stability timer is already running");
             return;
         }
         long tnStabilityMillis = getTnStabilityDurationMillis();
-        plogd("startCellularServiceStabilityTimer: TN restored. Starting stability timer "
+        plogd("startInServiceStabilityTimer: TN restored. Starting stability timer "
                 + tnStabilityMillis + "ms for subId=" + subId);
         sendMessageDelayed(
                 obtainMessage(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED,
@@ -477,12 +518,16 @@ public class UpsellNotificationController extends Handler {
             logd("getUpsellEligibilityStatus: INELIGIBLE_THROTTLED");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_THROTTLED;
         }
+        // Checks if Wi-Fi is connected.
+        if (mIsWifiConnected.get()) {
+            logd("getUpsellEligibilityStatus: INELIGIBLE_WIFI_ON.");
+            return SatelliteUpsellNotificationEligibility.INELIGIBLE_WIFI_ON;
+        }
         // Checks if the device is in cellular service.
         if (isCellularInService()) {
             logd("getUpsellEligibilityStatus: INELIGIBLE_CELLULAR_IN_SERVICE");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_CELLULAR_IN_SERVICE;
         }
-
         logd("getUpsellEligibilityStatus: ELIGIBLE");
         return SatelliteUpsellNotificationEligibility.ELIGIBLE;
     }
@@ -615,27 +660,6 @@ public class UpsellNotificationController extends Handler {
         return isApmOn;
     }
 
-    /**
-     * Updates the visibility of the upsell notification for a specific subscription ID.
-     *
-     * @param subId The subscription ID for which to update notification visibility.
-     * @param shouldShowNotification {@code true} to display the notification, {@code false} to
-     *                               cancel it.
-     */
-    public void updateSatelliteUpsellNotificationVisibility(
-            int subId, boolean shouldShowNotification) {
-        logd("updateSatelliteUpsellNotificationVisibility: " + shouldShowNotification);
-        if (shouldShowNotification) {
-            if (!isSatelliteUpsellNotificationEligible(subId)) {
-                logd("Not allowed for subId: " + subId);
-                return;
-            }
-            displaySatelliteUpsellNotification(subId);
-        } else {
-            cancelSatelliteUpsellNotification(subId);
-        }
-    }
-
     private void createSatelliteUpsellNotificationChannel() {
         logd("createSatelliteUpsellNotificationChannel");
         if (mNotificationManager == null) {
@@ -691,8 +715,9 @@ public class UpsellNotificationController extends Handler {
                 removeMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED);
                 break;
 
+            case INELIGIBLE_WIFI_ON:
             case INELIGIBLE_CELLULAR_IN_SERVICE:
-                startCellularServiceStabilityTimer(subId);
+                startInServiceStabilityTimer(subId);
                 break;
 
             case INELIGIBLE_CARRIER_NOT_SUPPORTED:
@@ -701,7 +726,7 @@ public class UpsellNotificationController extends Handler {
             case INELIGIBLE_NO_ENROLLABLE_PLANS:
             case INELIGIBLE_USER_SUPPRESSED:
             case INELIGIBLE_THROTTLED:
-                updateSatelliteUpsellNotificationVisibility(subId, false);
+                cancelSatelliteUpsellNotification(subId);
                 break;
 
             case ELIGIBLE:
@@ -736,20 +761,12 @@ public class UpsellNotificationController extends Handler {
     private void handleEventSatelliteUpsellTnRestoredStabilityTimerExpired(int subId) {
         SatelliteUpsellNotificationEligibility currentStatus = getUpsellEligibilityStatus(subId);
         logd("Current eligibility status after TN stability timer: " + currentStatus);
-        if (currentStatus == SatelliteUpsellNotificationEligibility
-                .INELIGIBLE_CELLULAR_IN_SERVICE) {
+        if ((currentStatus == SatelliteUpsellNotificationEligibility
+                .INELIGIBLE_CELLULAR_IN_SERVICE)
+                || (currentStatus == SatelliteUpsellNotificationEligibility
+                .INELIGIBLE_WIFI_ON)) {
             cancelSatelliteUpsellNotification(subId);
         }
-    }
-
-    /**
-     * Verifies overall eligibility for displaying a satellite upsell notification by validating
-     * carrier support, entitlement status, network conditions, and user preferences.
-     */
-    private boolean isSatelliteUpsellNotificationEligible(int subId) {
-        logd("isSatelliteUpsellNotificationEligible: subId=" + subId);
-        // TODO :: implement on next CL.
-        return false;
     }
 
     private void cancelSatelliteUpsellNotification(int subId) {
