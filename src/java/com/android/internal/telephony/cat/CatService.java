@@ -688,16 +688,19 @@ public class CatService extends Handler implements AppInterface {
             return;
         }
 
+        int pendingIntentFlags = Flags.stkSmsPacking()
+                ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE
+                : PendingIntent.FLAG_MUTABLE;
         PendingIntent sentPendingIntent = PendingIntent.getBroadcast(mContext, 0,
                 new Intent(SMS_SENT_ACTION)
                         .putExtra("cmdDetails", cmdParams.mCmdDet)
                         .setPackage(mContext.getPackageName()),
-                PendingIntent.FLAG_MUTABLE);
+                pendingIntentFlags);
         PendingIntent deliveryPendingIntent = PendingIntent.getBroadcast(mContext, 0,
                 new Intent(SMS_DELIVERY_ACTION)
                         .putExtra("cmdDetails", cmdParams.mCmdDet)
                         .setPackage(mContext.getPackageName()),
-                PendingIntent.FLAG_MUTABLE);
+                pendingIntentFlags);
 
         ProxyController proxyController = ProxyController.getInstance(
                 mContext, mFeatureFlags);
