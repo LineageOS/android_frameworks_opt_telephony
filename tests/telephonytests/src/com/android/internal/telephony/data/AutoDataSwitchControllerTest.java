@@ -1995,4 +1995,106 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
         // 7. Verify NO switch is attempted (because it's a preferred standalone opportunistic)
         verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
     }
+    @Test
+    public void testCancelSwitch_onPrimary_Satellite() {
+        prepareIdealUsesNonDdsCondition();
+        processAllFutureMessages();
+        clearInvocations(mMockedPhoneSwitcherCallback);
+
+        // Default network becomes active on Satellite transport
+        NetworkCapabilities satelliteCapabilities = new NetworkCapabilities();
+        satelliteCapabilities.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
+        mAutoDataSwitchControllerUT.updateDefaultNetworkCapabilities(satelliteCapabilities);
+        processAllFutureMessages();
+
+        // Verify attempting to switch is NOT canceled (unlike WIFI)
+        verify(mMockedPhoneSwitcherCallback, never())
+                .onRequireCancelAnyPendingAutoSwitchValidation();
+    }
+
+    @Test
+    public void testOnNonDdsSwitchBackToPrimary_Satellite() {
+        // Disable Rat/SignalStrength based switch to test primary OOS based switch
+        doReturn(-1).when(mDataConfigManager).getAutoDataSwitchScoreTolerance();
+        mAutoDataSwitchControllerUT = new AutoDataSwitchController(mContext, Looper.myLooper(),
+                mPhoneSwitcher, mFeatureFlags, mMockedPhoneSwitcherCallback);
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        prepareIdealUsesNonDdsCondition();
+        clearInvocations(mMockedPhoneSwitcherCallback);
+
+        // Default network is active on Satellite transport
+        NetworkCapabilities satelliteCapabilities = new NetworkCapabilities();
+        satelliteCapabilities.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
+        mAutoDataSwitchControllerUT.updateDefaultNetworkCapabilities(satelliteCapabilities);
+        processAllFutureMessages();
+
+        // Verify it does NOT require validation to switch back to default (unlike WIFI)
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(DEFAULT_PHONE_INDEX,
+                false/*needValidation*/);
+    }
+
+    @Test
+    public void testDefaultNetworkChangedUpdateListener_Satellite() {
+        setDefaultDataSubId(SUB_1); // Phone 1 is default
+
+        logd("Scenario: Default network becomes SATELLITE");
+        NetworkCapabilities satelliteCapabilities = new NetworkCapabilities();
+        satelliteCapabilities.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
+
+        mAutoDataSwitchControllerUT.updateDefaultNetworkCapabilities(satelliteCapabilities);
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(AutoDataSwitchController
+                .EVALUATION_REASON_DEFAULT_NETWORK_CHANGED);
+        processAllMessages();
+
+        // Because listeners are already registered in setUp() and invocations were cleared,
+        // we just verify they are NOT unregistered (unlike WiFi which unregisters them).
+        verify(mDisplayInfoController, never()).unregisterForTelephonyDisplayInfoChanged(any());
+        verify(mSignalStrengthController, never()).unregisterForSignalStrengthChanged(any());
+        verify(mSST, never()).unregisterForServiceStateChanged(any());
+
+        // Also verify no duplicate/redundant registrations happened
+        verify(mDisplayInfoController, never()).registerForTelephonyDisplayInfoChanged(
+                any(), anyInt(), any());
+        verify(mSignalStrengthController, never()).registerForSignalStrengthChanged(
+                any(), anyInt(), any());
+        verify(mSST, never()).registerForServiceStateChanged(
+                any(), anyInt(), any());
+    }
+
+    @Test
+    public void testEvaluateSwitch_defaultNetworkIsSatellite_switchToCellular() {
+        setDefaultDataSubId(SUB_1); // Primary is default
+        doReturn(PHONE_1).when(mPhoneSwitcher).getPreferredDataPhoneId(); // Currently on primary
+
+        // 1. Simulate default network active on SATELLITE transport
+        NetworkCapabilities satelliteCapabilities = new NetworkCapabilities();
+        satelliteCapabilities.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
+        mAutoDataSwitchControllerUT.updateDefaultNetworkCapabilities(satelliteCapabilities);
+
+        // 2. Set Phone 1 (Default) to Satellite (NON_TERRESTRIAL)
+        mIsNonTerrestrialNetwork = true;
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+
+        // 3. Set Phone 2 (Candidate) to Terrestrial Cellular (HOME)
+        mIsNonTerrestrialNetwork = false;
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        // Ensure data settings are enabled
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        DataSettingsManager dsmPhone2 = mPhone2.getDataSettingsManager();
+        doReturn(true).when(dsmPhone2).isDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // 4. Trigger evaluation
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                AutoDataSwitchController.EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        // 5. Verify it successfully evaluates and triggers a switch to Phone 2
+        // (Without the patch, this would fail because the transport block would skip evaluation)
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
+    }
 }
