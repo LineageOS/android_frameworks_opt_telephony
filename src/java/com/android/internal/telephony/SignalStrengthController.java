@@ -161,6 +161,7 @@ public class SignalStrengthController extends Handler {
 
     @NonNull
     private final LocalLog mLocalLog = new LocalLog(64);
+    private final LocalLog mSignalStrengthLog = new LocalLog(100);
 
     private final AtomicBoolean mIsCarrierRoamingNtnModeActive = new AtomicBoolean(false);
     // Track the active NR RSRP boost for dynamic thresholding
@@ -987,6 +988,17 @@ public class SignalStrengthController extends Handler {
     void notifySignalStrength() {
         int subId = mPhone.getSubId();
         if (!mSignalStrength.equals(mLastSignalStrength) || subId != mLastSubId) {
+            if (isSignificantChange(mSignalStrength, mLastSignalStrength) || subId != mLastSubId) {
+                android.telephony.ServiceState serviceState = mPhone.getServiceState();
+                String ratInfo = serviceState != null ? " voiceRat=" +
+                       TelephonyManager.getNetworkTypeName(serviceState.getVoiceNetworkType())
+                       + " dataRat=" +
+                       TelephonyManager.getNetworkTypeName(serviceState.getDataNetworkType()) : "";
+                String str = "notifySignalStrength: level=" + mSignalStrength.getLevel()
+                                + " subId=" + subId + ratInfo + " ss=" + mSignalStrength;
+                mSignalStrengthLog.log(str);
+                Rlog.d(mLogTag, str);
+            }
             try {
                 mSignalStrengthChangedRegistrants.notifyRegistrants();
                 mPhone.notifySignalStrength();
@@ -997,6 +1009,75 @@ public class SignalStrengthController extends Handler {
                         + "SignalStrength not notified");
             }
         }
+    }
+
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    public boolean isSignificantChange(SignalStrength newSs, SignalStrength oldSs) {
+        if (newSs == null) return oldSs != null;
+        if (oldSs == null) return true;
+        if (newSs.getLevel() != oldSs.getLevel()) return true;
+        int newDbm = newSs.getDbm();
+        int oldDbm = oldSs.getDbm();
+        if (newDbm != SignalStrength.INVALID && oldDbm != SignalStrength.INVALID) {
+            if (Math.abs(newDbm - oldDbm) >= 5) return true;
+        } else if (newDbm != oldDbm) {
+            return true; // Transition to/from invalid
+        }
+        // RAT-specific quality checks for LTE (4G)
+        List<CellSignalStrengthLte> newLteList =
+                                    newSs.getCellSignalStrengths(CellSignalStrengthLte.class);
+        List<CellSignalStrengthLte> oldLteList =
+                                    oldSs.getCellSignalStrengths(CellSignalStrengthLte.class);
+        if (newLteList.isEmpty() != oldLteList.isEmpty()) return true;
+        if (!newLteList.isEmpty()) {
+            CellSignalStrengthLte newLte = newLteList.get(0);
+            CellSignalStrengthLte oldLte = oldLteList.get(0);
+
+            // Check for a 5 dB delta in RSRQ (Quality)
+            int newRsrq = newLte.getRsrq();
+            int oldRsrq = oldLte.getRsrq();
+            boolean newRsrqValid = newRsrq != SignalStrength.INVALID;
+            boolean oldRsrqValid = oldRsrq != SignalStrength.INVALID;
+            if (newRsrqValid != oldRsrqValid) return true;
+            if (newRsrqValid && Math.abs(newRsrq - oldRsrq) >= 5) return true;
+
+            // Check for a 5 dB delta in RSSNR (Signal-to-Noise Ratio)
+            int newRssnr = newLte.getRssnr();
+            int oldRssnr = oldLte.getRssnr();
+            boolean newRssnrValid = newRssnr != SignalStrength.INVALID;
+            boolean oldRssnrValid = oldRssnr != SignalStrength.INVALID;
+            if (newRssnrValid != oldRssnrValid) return true;
+            if (newRssnrValid && Math.abs(newRssnr - oldRssnr) >= 5) return true;
+        }
+
+        // RAT-specific quality checks for NR (5G)
+        List<CellSignalStrengthNr> newNrList =
+                                    newSs.getCellSignalStrengths(CellSignalStrengthNr.class);
+        List<CellSignalStrengthNr> oldNrList =
+                                    oldSs.getCellSignalStrengths(CellSignalStrengthNr.class);
+        if (newNrList.isEmpty() != oldNrList.isEmpty()) return true;
+        if (!newNrList.isEmpty()) {
+            CellSignalStrengthNr newNr = newNrList.get(0);
+            CellSignalStrengthNr oldNr = oldNrList.get(0);
+
+            // Check for a 5 dB delta in SS-RSRQ
+            int newSsRsrq = newNr.getSsRsrq();
+            int oldSsRsrq = oldNr.getSsRsrq();
+            boolean newSsRsrqValid = newSsRsrq != SignalStrength.INVALID;
+            boolean oldSsRsrqValid = oldSsRsrq != SignalStrength.INVALID;
+            if (newSsRsrqValid != oldSsRsrqValid) return true;
+            if (newSsRsrqValid && Math.abs(newSsRsrq - oldSsRsrq) >= 5) return true;
+
+            // Check for a 5 dB delta in SS-SINR
+            int newSsSinr = newNr.getSsSinr();
+            int oldSsSinr = oldNr.getSsSinr();
+            boolean newSsSinrValid = newSsSinr != SignalStrength.INVALID;
+            boolean oldSsSinrValid = oldSsSinr != SignalStrength.INVALID;
+            if (newSsSinrValid != oldSsSinrValid) return true;
+            if (newSsSinrValid && Math.abs(newSsSinr - oldSsSinr) >= 5) return true;
+        }
+
+        return false;
     }
 
     /**
@@ -1030,6 +1111,10 @@ public class SignalStrengthController extends Handler {
         pw.println("SignalStrengthController - Log Begin ----");
         mLocalLog.dump(fd, pw, args);
         pw.println("SignalStrengthController - Log End ----");
+
+        pw.println("SignalStrengthController - SignalStrength History Begin ----");
+        mSignalStrengthLog.dump(fd, pw, args);
+        pw.println("SignalStrengthController - SignalStrength History End ----");
 
         final IndentingPrintWriter ipw = new IndentingPrintWriter(pw, "  ");
         ipw.increaseIndent();
