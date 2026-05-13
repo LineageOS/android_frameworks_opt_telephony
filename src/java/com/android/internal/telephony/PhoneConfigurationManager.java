@@ -485,8 +485,9 @@ public class PhoneConfigurationManager {
      * @param phoneId
      */
     public boolean getPhoneStatusFromCache(int phoneId) throws NoSuchElementException {
-        if (mPhoneStatusMap.containsKey(phoneId)) {
-            return mPhoneStatusMap.get(phoneId);
+        Boolean status = mPhoneStatusMap.get(phoneId);
+        if (status != null) {
+            return status;
         } else {
             throw new NoSuchElementException("phoneId not found: " + phoneId);
         }

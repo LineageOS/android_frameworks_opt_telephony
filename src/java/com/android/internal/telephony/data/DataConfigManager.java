@@ -599,10 +599,8 @@ public class DataConfigManager extends Handler {
      * @return The priority range from 0 ~ 100. 100 is the highest priority.
      */
     public int getNetworkCapabilityPriority(@NetCapability int capability) {
-        if (mNetworkCapabilityPriorityMap.containsKey(capability)) {
-            return mNetworkCapabilityPriorityMap.get(capability);
-        }
-        return 0;
+        // Safe because ConcurrentHashMap does not allow a null value for a non-null key.
+        return mNetworkCapabilityPriorityMap.getOrDefault(capability, 0);
     }
 
     /**
