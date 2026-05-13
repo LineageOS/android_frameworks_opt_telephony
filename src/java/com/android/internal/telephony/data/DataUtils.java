@@ -551,16 +551,17 @@ public class DataUtils {
     /**
      * Checks if two TrafficDescriptors are equal, considering the HAL version compatibility.
      *
-     * @param td1 TrafficDescriptor 1.
-     * @param td2 TrafficDescriptor 2.
-     * @param halVersion HAL version.
+     * @param storedTd TrafficDescriptor for stored TD.
+     * @param requestTd TrafficDescriptor for request TD to compare with compatibility.
+     * @param halVersion HAL version of HAL_SERVICE_DATA.
      * @return {@code true} if two traffic descriptors are equal.
      */
     public static boolean areTrafficDescriptorsEqual(
-            @Nullable TrafficDescriptor td1, @Nullable TrafficDescriptor td2,
+            @Nullable TrafficDescriptor storedTd,
+            @Nullable TrafficDescriptor requestTd,
             @NonNull HalVersion halVersion) {
         // Exact match (covers all versions including HAL > 2.4)
-        if (Objects.equals(td1, td2)) {
+        if (Objects.equals(storedTd, requestTd)) {
             return true;
         }
 
@@ -569,25 +570,24 @@ public class DataUtils {
             return false;
         }
 
-        if (td1 == null || td2 == null) {
+        if (storedTd == null || requestTd == null) {
             // HAL <= 2.4: If one is null (and not equal), they are different.
             return false;
         }
 
         // Compare DNN and OsAppId (Required for HAL <= 2.4)
-        if (!Objects.equals(td1.getDataNetworkName(), td2.getDataNetworkName())) {
+        if (!Objects.equals(storedTd.getDataNetworkName(), requestTd.getDataNetworkName())) {
             return false;
         }
-        if (!Arrays.equals(td1.getOsAppId(), td2.getOsAppId())) {
+        if (!Arrays.equals(storedTd.getOsAppId(), requestTd.getOsAppId())) {
             return false;
         }
 
         // Compare connectionCapability (HAL == 2.4)
         if (halVersion.equals(RIL.RADIO_HAL_VERSION_2_4)) {
-            // HAL 2.4: Allow mismatch only if one of them is CONNECTION_CAPABILITY_UNKNOWN
+            // HAL 2.4: Allow mismatch only if the requested one is CONNECTION_CAPABILITY_UNKNOWN
             // (Legacy compatibility)
-            return td1.getConnectionCapability() == TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN
-                    || td2.getConnectionCapability()
+            return requestTd.getConnectionCapability()
                     == TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
         }
 
