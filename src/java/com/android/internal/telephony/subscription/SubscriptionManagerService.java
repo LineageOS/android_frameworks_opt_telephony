@@ -1601,7 +1601,8 @@ public class SubscriptionManagerService extends ISub.Stub {
                         // id if there is no valid carrier id present.
                         if (carrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
                             builder.setCarrierId(CarrierResolver
-                                    .getCarrierIdFromIdentifier(mContext, cid));
+                                    .getCarrierIdFromIdentifier(
+                                            mContext, cid, true /* useParentCid */));
                         }
                         String mcc = cid.getMcc();
                         String mnc = cid.getMnc();
