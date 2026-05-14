@@ -203,19 +203,25 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testDisplayUpsellNotification() {
+    public void testDisplayUpsellNotification() throws Exception {
         logd("Request to show the notification.");
         // TODO : enable test code later
-        // Instead of mocking builder with final methods, we provided Context/Resources in setUp
-//        mUpsellNotificationController.updateSatelliteUpsellNotificationVisibility(SUB_ID, true);
+//        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+//                "displaySatelliteUpsellNotification", int.class);
+//        method.setAccessible(true);
+//        method.invoke(mUpsellNotificationController, SUB_ID);
+//
 //        logd("Check if notifyAsUser is called.");
 //        verify(mMockNotificationManager).notifyAsUser(any(), anyInt(), any(), any());
     }
 
     @Test
-    public void testCancelUpsellNotification() {
+    public void testCancelUpsellNotification() throws Exception {
         logd("Request to hide/cancel the notification.");
-        mUpsellNotificationController.updateSatelliteUpsellNotificationVisibility(SUB_ID, false);
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "cancelSatelliteUpsellNotification", int.class);
+        method.setAccessible(true);
+        method.invoke(mUpsellNotificationController, SUB_ID);
 
         logd("Confirm that the notification cancellation API is called");
         verify(mMockNotificationManager).cancelAsUser(
@@ -265,9 +271,9 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testStartCellularServiceStabilityTimer() throws Exception {
+    public void testStartInServiceStabilityTimer() throws Exception {
         Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
-                "startCellularServiceStabilityTimer", int.class);
+                "startInServiceStabilityTimer", int.class);
         method.setAccessible(true);
 
         // Case 1: Notification is not showing -> should return early
@@ -330,6 +336,14 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         assertTrue("Should be AIRPLANE_MODE", reason.toString().contains("AIRPLANE_MODE"));
         when(mTelephonyManager.isRadioOn()).thenReturn(true);
         setupOosServiceState(SUB_ID);
+
+        // Test INELIGIBLE_WIFI_ON
+        setPrivateField(mUpsellNotificationController, "mIsWifiConnected",
+                new AtomicBoolean(true));
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be WIFI_ON", reason.toString().contains("WIFI_ON"));
+        setPrivateField(mUpsellNotificationController, "mIsWifiConnected",
+                new AtomicBoolean(false));
 
         // Test INELIGIBLE_CARRIER_NOT_SUPPORTED
         setupCarrierConfig(SUB_ID, false);
