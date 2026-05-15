@@ -2335,7 +2335,8 @@ public class NetworkTypeControllerTest extends TelephonyTest {
         // Verify that the modem's opinion now takes precedence.
         assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
                 mNetworkTypeController.getOverrideNetworkType());
-        assertEquals(TelephonyManager.NETWORK_TYPE_NR, mNetworkTypeController.getDataNetworkType());
+        assertEquals(TelephonyManager.NETWORK_TYPE_LTE,
+                mNetworkTypeController.getDataNetworkType());
         // The internal state of the state machine should remain unchanged.
         assertEquals("connected", getCurrentState().getName());
 
@@ -2401,7 +2402,7 @@ public class NetworkTypeControllerTest extends TelephonyTest {
             new AsyncResult(null, DisplayNetworkType.NR_ADVANCED, null));
         processAllMessages();
 
-        // Verify override is active and forces getDataNetworkType() to report NR.
+        // Verify override is active. Note: DataNetworkType is physically NR at this stage.
         assertEquals("Override should be NR_ADVANCED",
             TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
             mNetworkTypeController.getOverrideNetworkType());
@@ -2523,6 +2524,66 @@ public class NetworkTypeControllerTest extends TelephonyTest {
 
         // Verify state changed to false
         assertFalse(mNetworkTypeController.getSatelliteConstrainedData());
+    }
+
+    @Test
+    public void testModemDisplayNetworkTypeOverride_updatesIconButPreservesRat() throws Exception {
+        // Setup a standard LTE connection (EN-DC / NSA scenario)
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Ensure modem display network type is enabled
+        mBundle.putBoolean(CarrierConfigManager.KEY_USE_MODEM_DISPLAY_NETWORK_TYPE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        // Simulate the modem sending an NR_ADVANCED override for the 5G UW icon
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.NR_ADVANCED, null));
+        processAllMessages();
+
+        // 1. Verify the visual override successfully updated to NR_ADVANCED
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // 2. Verify the underlying Data Network Type was NOT mutated to NR, and remained LTE
+        assertEquals(TelephonyManager.NETWORK_TYPE_LTE,
+                mNetworkTypeController.getDataNetworkType());
+    }
+
+    @Test
+    public void testModemDisplayNetworkTypeOverride_revokeRestoresDefault() throws Exception {
+        // Setup initial state as LTE (NSA)
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        mBundle.putBoolean(CarrierConfigManager.KEY_USE_MODEM_DISPLAY_NETWORK_TYPE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        // Send NR_ADVANCED override
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.NR_ADVANCED, null));
+        processAllMessages();
+
+        // Now revoke the override (modem sends UNKNOWN)
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.UNKNOWN, null));
+        processAllMessages();
+
+        // Verify the visual override properly falls back (is no longer NR_ADVANCED)
+        assertFalse(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED
+                == mNetworkTypeController.getOverrideNetworkType());
+
+        // Verify the data network type remains stable (LTE) throughout the transition
+        assertEquals(TelephonyManager.NETWORK_TYPE_LTE,
+                mNetworkTypeController.getDataNetworkType());
     }
 
     @Test
