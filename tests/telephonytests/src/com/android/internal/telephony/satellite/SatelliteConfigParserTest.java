@@ -117,6 +117,7 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         carrierSupportedSatelliteServiceBuilder.setEntitlementSupported(true);
         carrierSupportedSatelliteServiceBuilder.setEntitlementServerUrl("https://test.url");
         carrierSupportedSatelliteServiceBuilder.setConnectionHysteresisSec(30);
+        carrierSupportedSatelliteServiceBuilder.setSatelliteNetworkAttachControlledWithFplmn(true);
 
         // carriersupportedservices#providercapability
         TelephonyConfigData.SatelliteProviderCapabilityProto.Builder
@@ -941,6 +942,7 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         assertEquals(true, config.isSatelliteEntitlementSupportedByCarrierId(1));
         assertEquals("https://test.url", config.getSatelliteEntitlementServerUrlByCarrierId(1));
         assertEquals(Integer.valueOf(30), config.getConnectHysteresisSecByCarrierId(1));
+        assertEquals(true, config.isSatelliteNetworkAttachControlledWithFplmnByCarrierId(1));
 
         List<SatelliteConfig.PlmnConfig> plmnConfigs = config.getSatellitePlmnConfigsByCarrierId(1);
         assertNotNull(plmnConfigs);
@@ -960,6 +962,7 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         assertEquals(true, config.isSatelliteEntitlementSupportedBySubId(0));
         assertEquals("https://test.url", config.getSatelliteEntitlementServerUrlBySubId(0));
         assertEquals(Integer.valueOf(30), config.getConnectHysteresisSecBySubId(0));
+        assertEquals(true, config.isSatelliteNetworkAttachControlledWithFplmnBySubId(0));
         assertEquals(2, config.getSatellitePlmnConfigsBySubId(0).size());
         assertEquals(CARRIER_ROAMING_NTN_CONNECT_HYBRID,
                 config.getSatellitePlmnConfigBySubId(0, PLMN_310160).getNtnConnectType());
@@ -1009,6 +1012,7 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         assertNull(config.isSatelliteEntitlementSupportedByCarrierId(10));
         assertNull(config.getSatelliteEntitlementServerUrlByCarrierId(10));
         assertNull(config.getConnectHysteresisSecByCarrierId(10));
+        assertNull(config.isSatelliteNetworkAttachControlledWithFplmnByCarrierId(10));
 
         List<SatelliteConfig.PlmnConfig> plmnConfigs =
                 config.getSatellitePlmnConfigsByCarrierId(10);

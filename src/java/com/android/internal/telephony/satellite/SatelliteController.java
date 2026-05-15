@@ -43,6 +43,7 @@ import static android.telephony.CarrierConfigManager.KEY_SATELLITE_DATA_SUPPORT_
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_DISPLAY_NAME_STRING;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ESOS_SUPPORTED_BOOL;
+import static android.telephony.CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_NIDD_APN_NAME_STRING;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ROAMING_ESOS_INACTIVITY_TIMEOUT_SEC_INT;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ROAMING_P2P_SMS_INACTIVITY_TIMEOUT_SEC_INT;
@@ -6767,6 +6768,63 @@ public class SatelliteController extends Handler {
         configureSatellitePlmnForCarrier(subId);
         evaluateEnablingSatelliteForCarrier(subId,
                 SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER, null);
+    }
+
+    /**
+     * Get satellite network attach controlled with FPLMN status from SatelliteConfigParser.
+     *
+     * @param subId the subscription identifier.
+     * @return Whether satellite network attach controlled with FPLMN is enabled for the
+     * subscription id from dynamic config. Returns {@code null} if it is not set.
+     */
+    private Boolean isSatelliteNetworkAttachControlledWithFplmnViaConfigupdater(int subId) {
+        SatelliteConfig config = getSatelliteConfig();
+        if (config == null) {
+            logd("isSatelliteNetworkAttachControlledWithFplmnViaConfigupdater:"
+                    + " return null (satelliteConfig is null)");
+            return null;
+        }
+
+        return config.isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+    }
+
+    /**
+     * Checks whether satellite network attach controlled with FPLMN is enabled by the carrier for
+     * the given subscription ID.
+     *
+     * <p>This method determines the satellite network attach controlled with FPLMN status by
+     * evaluating configurations in the following order of priority:
+     *
+     * <ol>
+     *   <li>It first checks if the status defined in the {@code SatelliteConfig} ({@code
+     *   isSatelliteNetworkAttachControlledWithFplmnViaConfigupdater}).
+     *   <li>If the value is {@code null} (not configured via ConfigUpdater), it falls back to
+     *   the static carrier configuration using
+     *   {@link CarrierConfigManager#KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL}.
+     * </ol>
+     *
+     * @param subId The subscription ID for which the status is being checked.
+     * @return {@code true} if satellite network attach controlled with FPLMN is enabled by the
+     * carrier for the given {@code subId}, {@code false} otherwise.
+     */
+    public boolean isSatelliteNetworkAttachControlledWithFplmn(int subId) {
+        Boolean isNetworkAttachControlledWithFplmn =
+                isSatelliteNetworkAttachControlledWithFplmnViaConfigupdater(subId);
+        if (isNetworkAttachControlledWithFplmn != null) {
+            plogd("isSatelliteNetworkAttachControlledWithFplmn: using SatelliteConfig for"
+                    + " subId=" + subId
+                    + ", isSatelliteNetworkAttachControlledWithFplmn="
+                    + isNetworkAttachControlledWithFplmn);
+            return isNetworkAttachControlledWithFplmn;
+        }
+
+        boolean isSatelliteNetworkAttachControlledWithFplmn =
+                getConfigForSubId(subId)
+                        .getBoolean(KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL, false);
+        plogd("isSatelliteNetworkAttachControlledWithFplmn: using CarrierConfig for subId=" + subId
+                + ", isSatelliteNetworkAttachControlledWithFplmn="
+                + isSatelliteNetworkAttachControlledWithFplmn);
+        return isSatelliteNetworkAttachControlledWithFplmn;
     }
 
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)

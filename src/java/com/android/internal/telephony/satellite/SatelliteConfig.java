@@ -184,6 +184,10 @@ public class SatelliteConfig {
                 config.mConnectHysteresisSec =
                         carrierProto.getConnectionHysteresisSec();
             }
+            if (carrierProto.hasSatelliteNetworkAttachControlledWithFplmn()) {
+                config.mIsSatelliteNetworkAttachControlledWithFplmn =
+                        carrierProto.getSatelliteNetworkAttachControlledWithFplmn();
+            }
             mSatelliteCarrierConfig.put(carrierId, config);
         }
         logd("mSatelliteCarrierConfig: " + mSatelliteCarrierConfig);
@@ -512,6 +516,28 @@ public class SatelliteConfig {
     public String getSatelliteEntitlementServerUrlByCarrierId(int carrierId) {
         SatelliteCarrierConfig config = mSatelliteCarrierConfig.get(carrierId);
         return (config != null) ? config.mEntitlementServerUrl : null;
+    }
+
+    /**
+     * @param subId the subscription identifier.
+     * @return Whether satellite network attach controlled with FPLMN is enabled for the
+     * subscription id. Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Boolean isSatelliteNetworkAttachControlledWithFplmnBySubId(int subId) {
+        int carrierId = SatelliteServiceUtils.getCarrierIdFromSubscription(subId);
+        return isSatelliteNetworkAttachControlledWithFplmnByCarrierId(carrierId);
+    }
+
+    /**
+     * @param carrierId the carrier identifier.
+     * @return Whether satellite network attach controlled with FPLMN is enabled for the carrier.
+     * Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Boolean isSatelliteNetworkAttachControlledWithFplmnByCarrierId(int carrierId) {
+        SatelliteCarrierConfig config = mSatelliteCarrierConfig.get(carrierId);
+        return (config != null) ? config.mIsSatelliteNetworkAttachControlledWithFplmn : null;
     }
 
     /**
@@ -916,6 +942,8 @@ public class SatelliteConfig {
         String mEntitlementServerUrl;
         @Nullable
         Integer mConnectHysteresisSec;
+        @Nullable
+        Boolean mIsSatelliteNetworkAttachControlledWithFplmn;
 
         @Override
         public String toString() {
@@ -936,6 +964,8 @@ public class SatelliteConfig {
                     + mEntitlementServerUrl + '\''
                     + ", mConnectHysteresisSec="
                     + mConnectHysteresisSec
+                    + ", mIsSatelliteNetworkAttachControlledWithFplmn="
+                    + mIsSatelliteNetworkAttachControlledWithFplmn
                     + '}';
         }
     }

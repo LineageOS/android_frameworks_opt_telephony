@@ -343,6 +343,8 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Captor
     private ArgumentCaptor<AlarmManager.OnAlarmListener> mAlarmListenerCaptor;
+    @Captor
+    private ArgumentCaptor<ConfigProviderAdaptor.Callback> mConfigUpdateCallbackCaptor;
 
     private Semaphore mIIntegerConsumerSemaphore = new Semaphore(0);
     private IIntegerConsumer mIIntegerConsumer = new IIntegerConsumer.Stub() {
@@ -801,6 +803,8 @@ public class SatelliteControllerTest extends TelephonyTest {
                 Context.NOTIFICATION_SERVICE);
         mSatelliteControllerUT =
                 new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
+        verify(mMockTelephonyConfigUpdateInstallReceiver)
+                .registerCallback(any(Executor.class), mConfigUpdateCallbackCaptor.capture());
         verify(mMockSatelliteModemInterface).registerForPendingDatagrams(
                 any(Handler.class),
                 eq(27) /* EVENT_PENDING_DATAGRAMS */,
@@ -878,6 +882,75 @@ public class SatelliteControllerTest extends TelephonyTest {
         doReturn(new ArrayList<>()).when(mMockConfig).getDeviceSatelliteProviderList();
         assertEquals(Set.of(plmnA, plmnB, plmnC, plmnD),
                 mSatelliteControllerUT.getAllPlmnSet());
+    }
+
+    @Test
+    public void testIsSatelliteNetworkAttachControlledWithFplmnOnConfigUpdate() throws Exception {
+        logd("testIsSatelliteNetworkAttachControlledWithFplmnOnConfigUpdate");
+        int subId = 1;
+        doReturn(new int[]{subId}).when(mMockSubscriptionManagerService).getActiveSubIdList(true);
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+        doReturn(mMockConfigParser).when(mMockTelephonyConfigUpdateInstallReceiver)
+                .getConfigParser(ConfigProviderAdaptor.DOMAIN_SATELLITE);
+
+        // Case 1: satelliteNetworkAttachControlledWithFplmn is true in dynamic config
+        doReturn(true).when(mMockConfig).isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertTrue(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 2: satelliteNetworkAttachControlledWithFplmn is false in dynamic config
+        doReturn(false).when(mMockConfig).isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 3: satelliteNetworkAttachControlledWithFplmn is null in dynamic config, fallback
+        // to CarrierConfig (true)
+        doReturn(null).when(mMockConfig).isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL, true);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertTrue(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 4: satelliteNetworkAttachControlledWithFplmn is null in dynamic config, fallback
+        // to CarrierConfig (false)
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL,
+                false);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 5: SatelliteConfig is null, fallback to CarrierConfig (true)
+        doReturn(null).when(mMockConfigParser).getConfig();
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL, true);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertTrue(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 6: Dynamic config missing carrier entry, fallback to CarrierConfig (false)
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+        doReturn(null).when(mMockConfig).isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL,
+                false);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 7: Invalid subId, fallback to default CarrierConfig (false)
+        assertFalse(
+                mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(
+                        SubscriptionManager.INVALID_SUBSCRIPTION_ID));
     }
 
     @Test
