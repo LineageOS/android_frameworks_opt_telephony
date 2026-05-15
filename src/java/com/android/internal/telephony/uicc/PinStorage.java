@@ -67,6 +67,8 @@ import android.util.SparseArray;
 import com.android.internal.R;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.telephony.CommandException;
+import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.PhoneFactory;
@@ -176,6 +178,7 @@ public class PinStorage extends Handler {
     private static final int SUPPLY_PIN_COMPLETE = 5;
     private static final int DEVICE_LOCKED_EVENT = 6;
     private static final int DEVICE_UNLOCKED_EVENT = 7;
+    private static final int SUPPLY_PLATFORM_MANAGED_PIN_COMPLETE = 8;
 
     private final Context mContext;
     private final int mBootCount;
@@ -435,6 +438,15 @@ public class PinStorage extends Handler {
      * automatically-managed or not.
      */
     public synchronized String getPin(int slotId, String iccid) {
+        return getPin(slotId, iccid, /* includePlatformManagedPins= */true);
+    }
+
+    /**
+     * A variant of {@link #getPin(int, String)} that allows the caller to control whether
+     * platform-managed PINs may be returned from the method or not.
+     */
+    public synchronized String getPin(int slotId, String iccid,
+            boolean includePlatformManagedPins) {
         if (!validateSlotId(slotId) || !validateIccid(iccid)) {
             return "";
         }
@@ -446,7 +458,7 @@ public class PinStorage extends Handler {
             return pin;
         }
 
-        if (Flags.autoSimPinManagement()) {
+        if (Flags.autoSimPinManagement() && includePlatformManagedPins) {
             PlatformManagedPin platformManagedPin = readPlatformManagedPin(iccid);
             if (platformManagedPin != null) {
                 return platformManagedPin.pin;
@@ -775,9 +787,34 @@ public class PinStorage extends Handler {
             }
             logd("PIN for SIM " + slotIccId + " IS platform-managed, processing.");
             storePlatformPinAsRebootReady(editor, slotId, platformPin);
+            // In case the slot is currently locked, provide it with the PIN.
+            supplyPlatformManagedPinToSlot(slotId, platformPin.pin);
         }
         boolean commitResult = editor.commit();
         logd("Result of storing platform-managed PINs as reboot-ready? " + commitResult);
+    }
+
+    private synchronized void supplyPlatformManagedPinToSlot(int slotId, String pin) {
+        UiccProfile profile = UiccController.getInstance().getUiccProfileForPhone(slotId);
+        if (profile == null) {
+            return;
+        }
+
+        if (profile.getState() == IccCardConstants.State.PIN_REQUIRED) {
+            logd("Supplying PIN to slot " + slotId);
+            Message onComplete = obtainMessage(SUPPLY_PLATFORM_MANAGED_PIN_COMPLETE);
+            onComplete.arg2 = slotId;  // arg1 is the number of remaining attempts in the response
+            profile.supplyPin(pin, onComplete);
+        }
+    }
+
+    private synchronized void removePlatformManagedPinIfWrong(
+            int slotId, int attemptsLeft, boolean pinWrong) {
+        logd("Result of providing PIN: to slot " + slotId + ": " + attemptsLeft
+                + " pin wrong? " + pinWrong);
+        if (pinWrong) {
+            clearPlatformManagedPin(slotId);
+        }
     }
 
     /**
@@ -1019,10 +1056,28 @@ public class PinStorage extends Handler {
             case DEVICE_UNLOCKED_EVENT:
                 makePlatformManagedPinsAvailableAndUsablePostReboot();
                 break;
+            case SUPPLY_PLATFORM_MANAGED_PIN_COMPLETE:
+                removePlatformManagedPinIfWrong(/* slotId= */ msg.arg2,
+                        /* attemptsLeft= */ msg.arg1, isPinWrong(msg));
+                break;
             default:
                 // Nothing to do
                 break;
         }
+    }
+
+    private boolean isPinWrong(Message msg) {
+        if (!(msg.obj instanceof AsyncResult)) {
+            return false;
+        }
+
+        AsyncResult ar = (AsyncResult) msg.obj;
+        if (ar.exception == null || !(ar.exception instanceof CommandException)) {
+            return false;
+        }
+
+        CommandException exception = (CommandException) ar.exception;
+        return exception.getCommandError() == CommandException.Error.PASSWORD_INCORRECT;
     }
 
     /** Return if the device is secure (device PIN is enabled). */
