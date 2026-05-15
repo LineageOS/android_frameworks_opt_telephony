@@ -89,6 +89,8 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
+import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -113,6 +115,7 @@ import android.telephony.SubscriptionManager;
 import android.telephony.SubscriptionPlan;
 import android.telephony.TelephonyManager;
 import android.telephony.UiccAccessRule;
+import android.test.mock.MockContentProvider;
 import android.test.mock.MockContentResolver;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
@@ -5746,6 +5749,68 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mSubscriptionManagerServiceUT.clearImsNumberUpdateStatus(subId);
         processAllMessages();
         verify(mMockedSubscriptionManagerServiceCallback, never()).onSubscriptionChanged(anyInt());
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testUpdateEmbeddedSubscriptions_insertsTopLevelCarrierId() {
+        // Set up a custom content provider to return a parent and child carrier ID mapping
+        MockContentProvider carrierIdProvider = new MockContentProvider() {
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection,
+                    String[] selectionArgs, String sortOrder) {
+                MatrixCursor cursor = new MatrixCursor(new String[]{
+                        Telephony.CarrierId.All.MCCMNC,
+                        Telephony.CarrierId.All.IMSI_PREFIX_XPATTERN,
+                        Telephony.CarrierId.All.ICCID_PREFIX,
+                        Telephony.CarrierId.All.GID1,
+                        Telephony.CarrierId.All.GID2,
+                        Telephony.CarrierId.All.PLMN,
+                        Telephony.CarrierId.All.SPN,
+                        Telephony.CarrierId.All.APN,
+                        Telephony.CarrierId.All.PRIVILEGE_ACCESS_RULE,
+                        Telephony.CarrierId.CARRIER_ID,
+                        Telephony.CarrierId.CARRIER_NAME,
+                        Telephony.CarrierId.PARENT_CARRIER_ID
+                });
+                // Child rule matching MCCMNC, returns specific carrier ID 1234, parent is 5678
+                cursor.addRow(new Object[]{
+                        FAKE_MCC1 + FAKE_MNC1, null, null, null, null, null, null, null, null,
+                        1234, "ChildCarrier", 5678
+                });
+                // Parent rule matching MCCMNC, returns top-level carrier ID 5678, no parent
+                cursor.addRow(new Object[]{
+                        FAKE_MCC1 + FAKE_MNC1, null, null, null, null, null, null, null, null,
+                        5678, "ParentCarrier", TelephonyManager.UNKNOWN_CARRIER_ID
+                });
+                return cursor;
+            }
+        };
+        ((MockContentResolver) mContext.getContentResolver()).addProvider(
+                Telephony.CarrierId.All.CONTENT_URI.getAuthority(), carrierIdProvider);
+
+        EuiccProfileInfo profileInfo = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .setCarrierIdentifier(new CarrierIdentifier(FAKE_MCC1, FAKE_MNC1, null, null, null,
+                        null, TelephonyManager.UNKNOWN_CARRIER_ID,
+                        TelephonyManager.UNKNOWN_CARRIER_ID))
+                .build();
+
+        GetEuiccProfileInfoListResult result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+        doReturn(TelephonyManager.INVALID_PORT_INDEX).when(mUiccSlot)
+                .getPortIndexFromIccId(anyString());
+        doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
+
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(1);
+        assertThat(subInfo.getCarrierId()).isEqualTo(5678);
     }
 }
 
