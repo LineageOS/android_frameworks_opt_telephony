@@ -200,3 +200,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=donaldahn TARGET=26Q3
+flag {
+    name: "enable_vonr_provisioning_status"
+    namespace: "telephony"
+    description: "This flag enables the VoNR provisioning status checking."
+    bug:"464841258"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
