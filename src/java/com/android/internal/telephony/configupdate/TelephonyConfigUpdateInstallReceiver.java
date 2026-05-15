@@ -16,8 +16,8 @@
 
 package com.android.internal.telephony.configupdate;
 
-import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC;
 import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID;
+import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
 import static android.telephony.CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
 import static android.telephony.CarrierConfigManager.SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED;
 
@@ -272,7 +272,7 @@ public class TelephonyConfigUpdateInstallReceiver extends ConfigUpdateInstallRec
     }
 
     private boolean isValidNtnConnectType(int ntnConnectType) {
-        if (ntnConnectType < CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC
+        if (ntnConnectType < CARRIER_ROAMING_NTN_CONNECT_UNKNOWN
                 || ntnConnectType > CARRIER_ROAMING_NTN_CONNECT_HYBRID) {
             Log.e(TAG, "isValidNtnConnectType: ntnConnectType="
                     + ntnConnectType + " is not valid");
