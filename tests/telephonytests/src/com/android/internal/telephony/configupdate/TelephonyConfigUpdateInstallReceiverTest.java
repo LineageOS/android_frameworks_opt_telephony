@@ -18,6 +18,7 @@ package com.android.internal.telephony.configupdate;
 
 import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC;
 import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID;
+import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
 import static android.telephony.CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
 import static android.telephony.CarrierConfigManager.SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED;
 import static android.telephony.NetworkRegistrationInfo.FIRST_SERVICE_TYPE;
@@ -374,7 +375,7 @@ public class TelephonyConfigUpdateInstallReceiverTest extends TelephonyTest {
                 .getSatellitePlmnConfigByCarrierId(anyInt(), anyString());
 
         // Check invalid NtnConnectType (Invalid - lower bound)
-        doReturn(CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC - 1)
+        doReturn(CARRIER_ROAMING_NTN_CONNECT_UNKNOWN - 1)
                 .when(mockConfig).getSatelliteNtnConnectTypeByCarrierId(anyInt());
         assertFalse(spyReceiver
                 .isValidSatelliteCarrierConfigData(mockParser));
