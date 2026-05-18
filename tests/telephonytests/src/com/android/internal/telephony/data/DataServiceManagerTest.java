@@ -402,7 +402,6 @@ public class DataServiceManagerTest extends TelephonyTest {
 
     @Test
     public void testRequestDataCallList_ignoreInactive() throws Exception {
-        doReturn(true).when(mFeatureFlags).ignoreInactiveDataCallsInPoll();
         createDataServiceManager(true);
 
         DataCallResponse activeCall =

@@ -299,17 +299,14 @@ public class DataServiceManager extends Handler {
             // Handle data stall case on WWAN transport
             if (mTransportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN
                     && resultCode == DataServiceCallback.RESULT_SUCCESS) {
-                List<DataCallResponse> lastDataCallResponseListToCheck = mLastDataCallResponseList;
-                if (mFeatureFlags.ignoreInactiveDataCallsInPoll()) {
-                    lastDataCallResponseListToCheck =
-                            mLastDataCallResponseList.stream()
-                                    .filter(
-                                            response ->
-                                                    response.getLinkStatus()
-                                                            != DataCallResponse
-                                                                    .LINK_STATUS_INACTIVE)
-                                    .collect(Collectors.toList());
-                }
+                List<DataCallResponse> lastDataCallResponseListToCheck =
+                        mLastDataCallResponseList.stream()
+                                .filter(
+                                        response ->
+                                                response.getLinkStatus()
+                                                        != DataCallResponse
+                                                                .LINK_STATUS_INACTIVE)
+                                .collect(Collectors.toList());
 
                 if (lastDataCallResponseListToCheck.size() != dataCallList.size()
                         || !lastDataCallResponseListToCheck.containsAll(dataCallList)) {
