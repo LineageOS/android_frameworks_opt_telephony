@@ -3889,6 +3889,9 @@ public class DataNetworkController extends Handler {
             return;
         }
 
+        NetworkRequestList requestList = new NetworkRequestList(
+                dataNetwork.getAttachedNetworkRequestList());
+
         if (handoverFailureMode == DataCallResponse.HANDOVER_FAILURE_MODE_DO_FALLBACK
                 || (handoverFailureMode == DataCallResponse.HANDOVER_FAILURE_MODE_LEGACY
                 && cause == DataFailCause.HANDOFF_PREFERENCE_CHANGED)) {
@@ -3914,7 +3917,7 @@ public class DataNetworkController extends Handler {
 
             int targetTransport = DataUtils.getTargetTransport(dataNetwork.getTransport());
             mDataRetryManager.evaluateDataSetupRetry(dataNetwork.getDataProfile(), targetTransport,
-                    dataNetwork.getAttachedNetworkRequestList(), cause, retryDelayMillis);
+                    requestList, cause, retryDelayMillis);
             // Tear down the data network on source transport. Retry manager will schedule
             // setup a new data network on the target transport.
             tearDownGracefully(dataNetwork, DataNetwork.TEAR_DOWN_REASON_HANDOVER_FAILED);
