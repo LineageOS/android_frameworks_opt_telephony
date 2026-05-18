@@ -94,3 +94,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=sivaramireddy TARGET=26Q4
+flag {
+    name: "fix_cs_fallback_ss_on_vowifi"
+    namespace: "telephony"
+    description: "Fixes CS fallback failure for Supplementary Services over VoWiFi on 5G SA networks by explicitly checking WWAN PS registration state."
+    bug: "423776768"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
