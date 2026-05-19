@@ -140,3 +140,14 @@ flag {
     description: "Add the CarrierIdentifier to the DownloadableSubscription API"
     bug:"477378293"
 }
+
+# OWNER=gargakash TARGET=26Q4
+flag {
+    name: "cat_service_coarse_lock_deadlock_fix"
+    namespace: "telephony"
+    description: "Gates the 10-second timeout in PhoneInterfaceManager and the deadlock fix in CatService."
+    bug: "502634383"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
