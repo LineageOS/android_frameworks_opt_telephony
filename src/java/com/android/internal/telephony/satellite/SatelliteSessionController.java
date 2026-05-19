@@ -194,8 +194,8 @@ public class SatelliteSessionController extends StateMachine {
     private long mWaitTimeForSatelliteSuspendingResponse;
     protected long mSuspensionIntervalMillis;
     private boolean mIgnoreCellularServiceState = false;
-    private Boolean mIsConcurrentTnScanningSupportedForCtsTest = null;
-    private Boolean mIsTnScanningDuringSatelliteSessionAllowedForCtsTest = null;
+    private volatile Boolean mIsConcurrentTnScanningSupportedForCtsTest = null;
+    private volatile Boolean mIsTnScanningDuringSatelliteSessionAllowedForCtsTest = null;
     private final ConcurrentHashMap<IBinder, ISatelliteModemStateCallback> mListeners;
     @SatelliteManager.SatelliteModemState private int mCurrentState;
     @SatelliteManager.SatelliteModemState private int mPreviousState;
@@ -2294,10 +2294,13 @@ public class SatelliteSessionController extends StateMachine {
     }
 
     private boolean isConcurrentTnScanningSupported() {
-        if (mIsConcurrentTnScanningSupportedForCtsTest != null) {
+        // Read to a local variable to prevent NullPointerException due to
+        // concurrent resets from CTS tearDown threads.
+        Boolean isSupported = mIsConcurrentTnScanningSupportedForCtsTest;
+        if (isSupported != null) {
             plogd("isConcurrentTnScanningSupported: mIsConcurrentTnScanningSupportedForCtsTest="
-                    + mIsConcurrentTnScanningSupportedForCtsTest);
-            return mIsConcurrentTnScanningSupportedForCtsTest;
+                    + isSupported);
+            return isSupported;
         }
         try {
             return mContext.getResources().getBoolean(
@@ -2309,11 +2312,14 @@ public class SatelliteSessionController extends StateMachine {
     }
 
     private boolean isTnScanningAllowedDuringSatelliteSession() {
-        if (mIsTnScanningDuringSatelliteSessionAllowedForCtsTest != null) {
+        // Read to a local variable to prevent NullPointerException due to
+        // concurrent resets from CTS tearDown threads.
+        Boolean isAllowed = mIsTnScanningDuringSatelliteSessionAllowedForCtsTest;
+        if (isAllowed != null) {
             plogd("isTnScanningAllowedDuringSatelliteSession: "
                     + "mIsTnScanningDuringSatelliteSessionAllowedForCtsTest="
-                    + mIsTnScanningDuringSatelliteSessionAllowedForCtsTest);
-            return mIsTnScanningDuringSatelliteSessionAllowedForCtsTest;
+                    + isAllowed);
+            return isAllowed;
         }
         try {
             return mContext.getResources().getBoolean(
