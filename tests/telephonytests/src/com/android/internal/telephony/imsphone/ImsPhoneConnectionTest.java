@@ -205,6 +205,48 @@ public class ImsPhoneConnectionTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testConsultativeTransfer() throws Exception {
+        mConnectionUT = new ImsPhoneConnection(mImsPhone, mImsCall, mImsCT, mForeGroundCall, false);
+        doReturn(Call.State.ACTIVE).when(mForeGroundCall).getState();
+
+        ImsCall bgImsCall = mock(ImsCall.class);
+        ImsPhoneConnection bgConnection = new ImsPhoneConnection(mImsPhone, bgImsCall, mImsCT,
+                                                mBackGroundCall, false);
+        doReturn(Call.State.HOLDING).when(mBackGroundCall).getState();
+
+        mConnectionUT.consultativeTransfer(bgConnection);
+
+        verify(bgImsCall).consultativeTransfer(eq(mImsCall));
+    }
+
+    @Test
+    @SmallTest
+    public void testConsultativeTransferExceptions() throws Exception {
+        mConnectionUT = new ImsPhoneConnection(mImsPhone, mImsCall, mImsCT, mForeGroundCall, false);
+        doReturn(Call.State.ACTIVE).when(mForeGroundCall).getState();
+
+        ImsCall bgImsCall = mock(ImsCall.class);
+        ImsPhoneConnection bgConnection = new ImsPhoneConnection(mImsPhone, bgImsCall, mImsCT,
+                                                    mBackGroundCall, false);
+        doReturn(Call.State.ACTIVE).when(mBackGroundCall).getState(); // Incorrect state for bg call
+
+        try {
+            mConnectionUT.consultativeTransfer(bgConnection);
+            Assert.fail("Expected CallStateException");
+        } catch (com.android.internal.telephony.CallStateException e) {
+            // expected
+        }
+
+        try {
+            mConnectionUT.consultativeTransfer(mock(Connection.class));
+            Assert.fail("Expected CallStateException");
+        } catch (com.android.internal.telephony.CallStateException e) {
+            // expected
+        }
+    }
+
+    @Test
+    @SmallTest
     public void testImsUpdateStatePendingHold() {
         mConnectionUT = new ImsPhoneConnection(mImsPhone, "+1 (700).555-41NN1234", mImsCT,
                 mForeGroundCall, false, false, new ImsDialArgs.Builder().build());
