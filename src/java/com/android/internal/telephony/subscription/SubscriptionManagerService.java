@@ -1970,8 +1970,9 @@ public class SubscriptionManagerService extends ISub.Stub {
         updateGroupDisabled();
         updateDefaultSubId();
 
-        if (mSlotIndexToSubId.containsKey(phoneId) &&
-                isEsimBootStrapProvisioningActiveForSubId(mSlotIndexToSubId.get(phoneId))) {
+        Integer subId = mSlotIndexToSubId.get(phoneId);
+        if (subId != null
+                && isEsimBootStrapProvisioningActiveForSubId(subId)) {
             startEsimBootstrapTimer();
         } else {
             cancelEsimBootstrapTimer();
@@ -2085,13 +2086,14 @@ public class SubscriptionManagerService extends ISub.Stub {
             return;
         }
 
-        if (!mSlotIndexToSubId.containsKey(phoneId)) {
+        Integer subIdObj = mSlotIndexToSubId.get(phoneId);
+        if (subIdObj == null) {
             log("updateSubscriptionByCarrierConfig: No subscription is active for phone being "
                     + "updated.");
             return;
         }
 
-        int subId = mSlotIndexToSubId.get(phoneId);
+        int subId = subIdObj;
 
         SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
                 .getSubscriptionInfoInternal(subId);
@@ -5020,11 +5022,12 @@ public class SubscriptionManagerService extends ISub.Stub {
         mHandler.post(() -> {
             logl("updateSimStateForInactivePort: slotIndex=" + slotIndex + ", iccId="
                     + SubscriptionInfo.getPrintableId(iccId));
-            if (mSlotIndexToSubId.containsKey(slotIndex)) {
+            Integer subIdObj = mSlotIndexToSubId.get(slotIndex);
+            if (subIdObj != null) {
                 // Re-enable the UICC application , so it will be in enabled state when it becomes
                 // active again. (Pre-U behavior)
                 mSubscriptionDatabaseManager.setUiccApplicationsEnabled(
-                        mSlotIndexToSubId.get(slotIndex), true);
+                        subIdObj, true);
                 updateSubscription(slotIndex);
             }
             if (!TextUtils.isEmpty(iccId)) {
