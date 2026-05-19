@@ -41,6 +41,7 @@ import android.os.HandlerExecutor;
 import android.os.Looper;
 import android.os.Message;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
 import android.telephony.PersistentLogger;
@@ -59,10 +60,12 @@ import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.util.WorkerThread;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -104,6 +107,10 @@ public class UpsellNotificationController extends Handler {
     private static final String NOTIFICATION_CHANNEL_ID =
             SatelliteController.NOTIFICATION_CHANNEL_ID;
 
+    private static final int DEFAULT_UPSELL_NOTIFICATION_THROTTLE_HOURS = 24;
+    private static final int DEFAULT_UPSELL_NOTIFICATION_MAX_DAILY_COUNT = 5;
+    private static final int DEFAULT_UPSELL_NOTIFICATION_MAX_MONTHLY_COUNT = 20;
+
     @Nullable
     private PersistentLogger mPersistentLogger;
 
@@ -138,6 +145,9 @@ public class UpsellNotificationController extends Handler {
 
     /** Map for holding carrier configs per subscription, Key: subId, Value: PersistableBundle. */
     private final Map<Integer, PersistableBundle> mCarrierConfigMap = new ConcurrentHashMap<>();
+
+    private final Map<Integer, NotificationHistory> mNotificationHistoryMap =
+            new ConcurrentHashMap<>();
 
     @VisibleForTesting
     public UpsellNotificationController(Context context, Looper looper, FeatureFlags featureFlags) {
@@ -216,9 +226,21 @@ public class UpsellNotificationController extends Handler {
                 }
             }
 
-            case EVENT_ACTION_UPSELL_CLICKED -> logd("EVENT_ACTION_UPSELL_CLICKED");
-            case EVENT_ACTION_UPSELL_DISMISSED -> logd("EVENT_ACTION_UPSELL_DISMISSED");
-            case EVENT_ACTION_UPSELL_SUPPRESSED -> logd("EVENT_ACTION_UPSELL_SUPPRESSED");
+            case EVENT_ACTION_UPSELL_CLICKED -> {
+                int subId = (int) msg.obj;
+                logd("EVENT_ACTION_UPSELL_CLICKED: subId=" + subId);
+                handleUpsellClicked(subId);
+            }
+            case EVENT_ACTION_UPSELL_DISMISSED -> {
+                int subId = (int) msg.obj;
+                logd("EVENT_ACTION_UPSELL_DISMISSED: subId=" + subId);
+                handleUpsellDismissed(subId);
+            }
+            case EVENT_ACTION_UPSELL_SUPPRESSED -> {
+                int subId = (int) msg.obj;
+                logd("EVENT_ACTION_UPSELL_SUPPRESSED: subId=" + subId);
+                handleUpsellSuppressed(subId);
+            }
 
             case EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED -> {
                 int subId = msg.arg1;
@@ -499,7 +521,7 @@ public class UpsellNotificationController extends Handler {
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_AIRPLANE_MODE;
         }
         if (mIsWifiConnected.get()) {
-            logd("getUpsellEligibilityStatus: INELIGIBLE_AIRPLANE_MODE");
+            logd("getUpsellEligibilityStatus: INELIGIBLE_WIFI_ON");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_WIFI_ON;
         }
         if (hasActiveSatellitePlan(subId)) {
@@ -546,9 +568,105 @@ public class UpsellNotificationController extends Handler {
      * {@link KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_DAILY_COUNT_INT}
      * and {@link KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT}.
      */
+    @VisibleForTesting
+    protected long getElapsedRealtime() {
+        return SystemClock.elapsedRealtime();
+    }
+
+    private void recordNotificationSent(int subId) {
+        NotificationHistory history = mNotificationHistoryMap.computeIfAbsent(
+                subId, k -> new NotificationHistory());
+        synchronized (history) {
+            history.notificationTimestamps.add(getElapsedRealtime());
+        }
+    }
+
+    private void recordUserInteraction(int subId) {
+        NotificationHistory history = mNotificationHistoryMap.computeIfAbsent(
+                subId, k -> new NotificationHistory());
+        synchronized (history) {
+            history.lastUserInteractionTimeMillis = getElapsedRealtime();
+        }
+    }
+
+    private int getUpsellNotificationThrottleHours(int subId) {
+        PersistableBundle config = mCarrierConfigMap.get(subId);
+        if (config == null) {
+            return DEFAULT_UPSELL_NOTIFICATION_THROTTLE_HOURS;
+        }
+        return config.getInt(
+                KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT,
+                DEFAULT_UPSELL_NOTIFICATION_THROTTLE_HOURS);
+    }
+
+    private int getUpsellNotificationMaxDailyCount(int subId) {
+        PersistableBundle config = mCarrierConfigMap.get(subId);
+        if (config == null) {
+            return DEFAULT_UPSELL_NOTIFICATION_MAX_DAILY_COUNT;
+        }
+        return config.getInt(
+                KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_DAILY_COUNT_INT,
+                DEFAULT_UPSELL_NOTIFICATION_MAX_DAILY_COUNT);
+    }
+
+    private int getUpsellNotificationMaxMonthlyCount(int subId) {
+        PersistableBundle config = mCarrierConfigMap.get(subId);
+        if (config == null) {
+            return DEFAULT_UPSELL_NOTIFICATION_MAX_MONTHLY_COUNT;
+        }
+        return config.getInt(
+                KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT,
+                DEFAULT_UPSELL_NOTIFICATION_MAX_MONTHLY_COUNT);
+    }
+
     private boolean isSatelliteUpsellNotificationThrottled(int subId) {
         logd("isSatelliteUpsellNotificationThrottled, subId=" + subId);
-        // TODO b/473922118: Throttling and Frequency Caps
+        NotificationHistory history = mNotificationHistoryMap.get(subId);
+        if (history == null) {
+            return false;
+        }
+
+        long currentTime = getElapsedRealtime();
+        long cooldownHours = getUpsellNotificationThrottleHours(subId);
+        long cooldownMillis = cooldownHours * 3600 * 1000L;
+
+        long maxDailyCount = getUpsellNotificationMaxDailyCount(subId);
+        long maxMonthlyCount = getUpsellNotificationMaxMonthlyCount(subId);
+
+        synchronized (history) {
+            // Clean up old timestamps
+            long monthlyCutoff = currentTime - TimeUnit.DAYS.toMillis(30);
+            history.notificationTimestamps.removeIf(timestamp -> timestamp < monthlyCutoff);
+
+            // Check cooldown
+            if ((history.lastUserInteractionTimeMillis > 0)
+                    && (currentTime - history.lastUserInteractionTimeMillis < cooldownMillis)) {
+                logd("Throttled: Cooldown active. Last interaction: "
+                        + history.lastUserInteractionTimeMillis);
+                return true;
+            }
+
+            // Check daily limit
+            long dailyCutoff = currentTime - TimeUnit.DAYS.toMillis(1);
+            long dailyCount = history.notificationTimestamps.stream()
+                    .filter(timestamp -> timestamp >= dailyCutoff)
+                    .count();
+            if (dailyCount >= maxDailyCount) {
+                logd("Throttled: Daily limit reached. Count: " + dailyCount
+                        + " (max: " + maxDailyCount + ")");
+                return true;
+            }
+
+            // Check monthly limit
+            // After cleanup, all are within monthly window
+            long monthlyCount = history.notificationTimestamps.size();
+            if (monthlyCount >= maxMonthlyCount) {
+                logd("Throttled: Monthly limit reached. Count: " + monthlyCount
+                        + " (max: " + maxMonthlyCount + ")");
+                return true;
+            }
+        }
+
         return false;
     }
 
@@ -697,6 +815,7 @@ public class UpsellNotificationController extends Handler {
         mNotificationManager.notifyAsUser(
                 NOTIFICATION_TAG, NOTIFICATION_ID, builder.build(), UserHandle.ALL);
         mIsSatelliteUpsellNotificationShowing.set(true);
+        recordNotificationSent(subId);
     }
 
     /** Checks whether the specified subscription is eligible for a satellite upsell notification */
@@ -823,6 +942,26 @@ public class UpsellNotificationController extends Handler {
             mNotificationManager.cancelAsUser(NOTIFICATION_TAG, NOTIFICATION_ID, UserHandle.ALL);
         }
         mIsSatelliteUpsellNotificationShowing.set(false);
+    }
+
+    private void handleUpsellClicked(int subId) {
+        recordUserInteraction(subId);
+        cancelSatelliteUpsellNotification(subId);
+    }
+
+    private void handleUpsellDismissed(int subId) {
+        recordUserInteraction(subId);
+        mIsSatelliteUpsellNotificationShowing.set(false);
+    }
+
+    private void handleUpsellSuppressed(int subId) {
+        setSatelliteUpsellNotificationSuppressedByUser(subId, true);
+        cancelSatelliteUpsellNotification(subId);
+    }
+
+    private static class NotificationHistory {
+        long lastUserInteractionTimeMillis = 0;
+        final List<Long> notificationTimestamps = new ArrayList<>();
     }
 
     private static void logd(@NonNull String log) {
