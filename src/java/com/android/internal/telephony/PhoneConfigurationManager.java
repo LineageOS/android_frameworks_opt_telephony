@@ -425,42 +425,12 @@ public class PhoneConfigurationManager {
      * @param enable true or false
      * @param result the message to sent back when it's done.
      */
-    public void enablePhone(Phone phone, boolean enable, Message result) {
+    public static void enablePhone(Phone phone, boolean enable, Message result) {
         if (phone == null) {
             log("enablePhone failed phone is null");
             return;
         }
         phone.mCi.enableModem(enable, result);
-    }
-
-    /**
-     * Get phone status (enabled/disabled)
-     * first query cache, if the status is not in cache,
-     * add it to cache and return a default value true (non-blocking).
-     *
-     * @param phone which phone to operate on
-     */
-    public boolean getPhoneStatus(Phone phone) {
-        if (phone == null) {
-            log("getPhoneStatus failed phone is null");
-            return false;
-        }
-
-        int phoneId = phone.getPhoneId();
-
-        //use cache if the status has already been updated/queried
-        try {
-            return getPhoneStatusFromCache(phoneId);
-        } catch (NoSuchElementException ex) {
-            // Return true if modem status cannot be retrieved. For most cases, modem status
-            // is on. And for older version modems, GET_MODEM_STATUS and disable modem are not
-            // supported. Modem is always on.
-            //TODO: this should be fixed in R to support a third status UNKNOWN b/131631629
-            return true;
-        } finally {
-            //in either case send an asynchronous request to retrieve the phone status
-            updatePhoneStatus(phone);
-        }
     }
 
     /**
@@ -473,9 +443,10 @@ public class PhoneConfigurationManager {
      * @param phone which phone to operate on
      * @param result message that will be updated with result
      */
-    public void getPhoneStatusFromModem(Phone phone, Message result) {
+    public static void getPhoneStatusFromModem(Phone phone, Message result) {
         if (phone == null) {
             log("getPhoneStatus failed phone is null");
+            return;
         }
         phone.mCi.getModemStatus(result);
     }
@@ -514,7 +485,7 @@ public class PhoneConfigurationManager {
     /**
      * Returns how many phone objects the device supports.
      */
-    public int getPhoneCount() {
+    private int getPhoneCount() {
         return mTelephonyManager.getActiveModemCount();
     }
 
