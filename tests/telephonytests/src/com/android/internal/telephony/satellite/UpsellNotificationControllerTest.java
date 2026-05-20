@@ -17,6 +17,9 @@
 package com.android.internal.telephony.satellite;
 
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT;
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_DAILY_COUNT_INT;
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT;
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL;
 import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 
@@ -25,12 +28,15 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -38,6 +44,7 @@ import static org.mockito.Mockito.when;
 import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
@@ -48,6 +55,7 @@ import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionPlan;
+import android.telephony.TelephonyManager;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.util.DisplayMetrics;
@@ -71,7 +79,9 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -88,6 +98,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     private SharedPreferences mMockSharedPreferences;
     private SatelliteController mMockSatelliteController;
     private UpsellNotificationController mUpsellNotificationController;
+    private static long sFakeElapsedRealtime = 0;
     private Resources mMockResources;
 
     private static final int EVENT_SERVICE_STATE_CHANGED = 1;
@@ -97,6 +108,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     @Before
     public void setUp() throws Exception {
         super.setUp(getClass().getSimpleName());
+        sFakeElapsedRealtime = 0;
 
         mMockNotificationManager = mock(NotificationManager.class);
         mMockSharedPreferences = mock(SharedPreferences.class);
@@ -122,11 +134,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         when(mTelephonyManager.isRadioOn()).thenReturn(true);
         replaceInstance(SatelliteController.class, "sInstance", null, mMockSatelliteController);
 
-        Constructor<UpsellNotificationController> constructor =
-                UpsellNotificationController.class.getDeclaredConstructor(
-                        Context.class, Looper.class, FeatureFlags.class);
-        constructor.setAccessible(true);
-        mUpsellNotificationController = constructor.newInstance(
+        mUpsellNotificationController = new TestUpsellNotificationController(
                 mContext, mTestableLooper.getLooper(), mFeatureFlags);
 
         syncInternalFields();
@@ -509,9 +517,20 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     private void setupCarrierConfig(int subId, boolean supported) throws Exception {
+        setupCarrierConfig(subId, supported, 24, 5, 20);
+    }
+
+    private void setupCarrierConfig(int subId, boolean supported, int throttleHours, int maxDaily,
+            int maxMonthly) throws Exception {
         PersistableBundle config = new PersistableBundle();
         config.putBoolean(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL, supported);
         config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT, 900);
+        config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT,
+                throttleHours);
+        config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_DAILY_COUNT_INT,
+                maxDaily);
+        config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT,
+                maxMonthly);
 
         Field mapField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
                 "mCarrierConfigMap");
@@ -633,6 +652,318 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         }
         throw new NoSuchMethodException("Method " + methodName
                 + " not found in " + clazz.getName());
+    }
+
+    @Test
+    public void testNotificationThrottling_Cooldown() throws Exception {
+        logd("testNotificationThrottling_Cooldown");
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        // Initially not throttled
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Trigger click via broadcast at T=1000
+        sFakeElapsedRealtime = 1000;
+        Intent intent =
+                new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Should be throttled now due to cooldown
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance time by 1 hour (cooldown is 2 hours)
+        sFakeElapsedRealtime += 3600 * 1000L;
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance time by another 1 hour (total 2 hours, cooldown expired)
+        sFakeElapsedRealtime += 3600 * 1000L;
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testNotificationThrottling_DailyLimit() throws Exception {
+        logd("testNotificationThrottling_DailyLimit");
+        setupCarrierConfig(SUB_ID, true, 0 /* throttleHours */, 3 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        sFakeElapsedRealtime = 0;
+
+        // Inject 2 notifications (at T=0, T=1h). Limit is 3.
+        List<Long> timestamps = new ArrayList<>();
+        timestamps.add(0L);
+        timestamps.add(3600 * 1000L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+
+        // Still not throttled (count is 2)
+        sFakeElapsedRealtime = 2 * 3600 * 1000L;
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Inject 3rd notification (at T=2h). Count is 3.
+        timestamps.add(2 * 3600 * 1000L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+
+        // Should be throttled now.
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance to 23 hours (from start). Still within 24h window for all 3.
+        sFakeElapsedRealtime = 23 * 3600 * 1000L;
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance to 24.1 hours. 1st notification (at T=0) is now outside 24h window.
+        // Active count: 2. Should not be throttled.
+        sFakeElapsedRealtime = (long) (24.1 * 3600 * 1000L);
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testNotificationThrottling_MonthlyLimit() throws Exception {
+        logd("testNotificationThrottling_MonthlyLimit");
+        setupCarrierConfig(SUB_ID, true, 0 /* throttleHours */, 10 /* maxDaily */,
+                2 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        sFakeElapsedRealtime = 0;
+
+        // Inject 1 notification at T=0. Limit is 2.
+        List<Long> timestamps = new ArrayList<>();
+        timestamps.add(0L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Inject 2nd at T=1 day. Count is 2.
+        timestamps.add(24 * 3600 * 1000L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+
+        // Should be throttled now.
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance to 29 days. Still within 30 days window.
+        sFakeElapsedRealtime = 29 * 24 * 3600 * 1000L;
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance to 30.1 days. 1st notification (at T=0) is now outside 30 days window.
+        sFakeElapsedRealtime = (long) (30.1 * 24 * 3600 * 1000L);
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testNotificationThrottling_Cleanup() throws Exception {
+        logd("testNotificationThrottling_Cleanup");
+        setupCarrierConfig(SUB_ID, true, 0 /* throttleHours */, 10 /* maxDaily */,
+                5 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        sFakeElapsedRealtime = 0;
+
+        // Inject 3 notifications
+        List<Long> timestamps = new ArrayList<>();
+        timestamps.add(0L);
+        timestamps.add(1000L);
+        timestamps.add(2000L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+
+        // Verify they are in history
+        Field historyMapField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mNotificationHistoryMap");
+        historyMapField.setAccessible(true);
+        Map<Integer, Object> historyMap =
+                (Map<Integer, Object>) historyMapField.get(mUpsellNotificationController);
+        assertNotNull(historyMap);
+        Object history = historyMap.get(SUB_ID);
+        assertNotNull(history);
+
+        Field timestampsField = getFieldInHierarchy(history.getClass(), "notificationTimestamps");
+        timestampsField.setAccessible(true);
+        List<Long> historyTimestamps = (List<Long>) timestampsField.get(history);
+        assertEquals(3, historyTimestamps.size());
+
+        // Advance time past 30 days (30.1 days)
+        sFakeElapsedRealtime = (long) (30.1 * 24 * 3600 * 1000L);
+
+        // Trigger throttling check which should clean up
+        throttledMethod.invoke(mUpsellNotificationController, SUB_ID);
+
+        // Verify they are cleaned up
+        assertEquals(0, historyTimestamps.size());
+    }
+
+    @Test
+    public void testHandleActionUpsellSuppressed() throws Exception {
+        logd("testHandleActionUpsellSuppressed");
+        SharedPreferences.Editor mockEditor = mock(SharedPreferences.Editor.class);
+        when(mMockSharedPreferences.edit()).thenReturn(mockEditor);
+        when(mockEditor.putBoolean(anyString(), anyBoolean())).thenReturn(mockEditor);
+
+        // Set showing state to true to verify it gets cancelled
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        // Trigger suppressed via broadcast
+        Intent intent =
+                new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_SUPPRESSED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Verify SharedPreferences is updated
+        String expectedKey = "satellite_upsell_notification_suppressed_by_user_" + SUB_ID;
+        verify(mockEditor).putBoolean(eq(expectedKey), eq(true));
+        verify(mockEditor).apply();
+
+        // Verify notification is cancelled
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+
+        // Verify showing state is false
+        AtomicBoolean isShowing = (AtomicBoolean) getPrivateField(
+                mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing");
+        assertFalse(isShowing.get());
+    }
+
+    @Test
+    public void testHandleActionUpsellClicked() throws Exception {
+        logd("testHandleActionUpsellClicked");
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        // Set showing state to true
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        sFakeElapsedRealtime = 1000;
+
+        // Trigger click via broadcast
+        Intent intent =
+                new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Verify notification is cancelled
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+
+        // Verify cooldown is active
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testHandleActionUpsellDismissed() throws Exception {
+        logd("testHandleActionUpsellDismissed");
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        // Set showing state to true
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        sFakeElapsedRealtime = 1000;
+
+        // Trigger dismiss via broadcast
+        Intent intent =
+                new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_DISMISSED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Verify showing state is false
+        AtomicBoolean isShowing = (AtomicBoolean) getPrivateField(
+                mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing");
+        assertFalse(isShowing.get());
+
+        // Verify cooldown is active
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testNotificationThrottling_InitialStateNoCooldown() throws Exception {
+        logd("testNotificationThrottling_InitialStateNoCooldown");
+        // Cooldown is 24 hours
+        setupCarrierConfig(SUB_ID, true, 24 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        // Set fake elapsed time to 1 hour (less than 24 hours cooldown)
+        sFakeElapsedRealtime = 3600 * 1000L;
+
+        // Initially, no interaction has occurred.
+        // Even though elapsed time is less than cooldown, it should NOT be throttled.
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    private void injectNotificationHistory(int subId, long lastInteraction, List<Long> timestamps)
+            throws Exception {
+        Field historyMapField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mNotificationHistoryMap");
+        historyMapField.setAccessible(true);
+        Map<Integer, Object> historyMap =
+                (Map<Integer, Object>) historyMapField.get(mUpsellNotificationController);
+
+        Class<?> historyClass = Class.forName(
+                "com.android.internal.telephony.satellite"
+                        + ".UpsellNotificationController$NotificationHistory");
+        Constructor<?> constructor = historyClass.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        Object history = constructor.newInstance();
+
+        Field lastInteractionField = getFieldInHierarchy(historyClass,
+                "lastUserInteractionTimeMillis");
+        lastInteractionField.setAccessible(true);
+        lastInteractionField.set(history, lastInteraction);
+
+        Field timestampsField = getFieldInHierarchy(historyClass, "notificationTimestamps");
+        timestampsField.setAccessible(true);
+        List<Long> historyTimestamps = (List<Long>) timestampsField.get(history);
+        historyTimestamps.addAll(timestamps);
+
+        historyMap.put(subId, history);
+    }
+
+    private BroadcastReceiver getBroadcastReceiver() throws Exception {
+        return (BroadcastReceiver) getPrivateField(
+                mUpsellNotificationController, "mNotificationInteractionBroadcastReceiver");
+    }
+
+    public static class TestUpsellNotificationController extends UpsellNotificationController {
+        public TestUpsellNotificationController(Context context, Looper looper,
+                FeatureFlags featureFlags) {
+            super(context, looper, featureFlags);
+        }
+
+        @Override
+        protected long getElapsedRealtime() {
+            return sFakeElapsedRealtime;
+        }
     }
 
     protected static void logd(String s) {
