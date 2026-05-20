@@ -26,6 +26,7 @@ import android.annotation.Nullable;
 import android.content.Context;
 import android.content.Intent;
 import android.os.FileUtils;
+import android.telephony.satellite.SatelliteManager;
 import android.text.TextUtils;
 import android.util.Log;
 import android.webkit.URLUtil;
@@ -187,6 +188,14 @@ public class TelephonyConfigUpdateInstallReceiver extends ConfigUpdateInstallRec
                                 .CONFIG_UPDATE_RESULT_CARRIER_DATA_INVALID_CONNECT_TYPE_PER_PLMN);
                         return false;
                     }
+                    if (!isValidNtnEmergencyCallToSatelliteHandover(
+                            plmnConfig.getNtnEmergencyCallToSatelliteHandover())) {
+                        Log.e(TAG, "found invalid ntnEmergencyCallToSatelliteHandover : "
+                                + plmnConfig.getNtnEmergencyCallToSatelliteHandover());
+                        mConfigUpdaterMetricsStats.reportCarrierConfigError(SatelliteConstants
+                                .CONFIG_UPDATE_RESULT_CARRIER_DATA_INVALID_HANDOVER_TYPE);
+                        return false;
+                    }
                 }
             }
 
@@ -276,6 +285,16 @@ public class TelephonyConfigUpdateInstallReceiver extends ConfigUpdateInstallRec
                 || ntnConnectType > CARRIER_ROAMING_NTN_CONNECT_HYBRID) {
             Log.e(TAG, "isValidNtnConnectType: ntnConnectType="
                     + ntnConnectType + " is not valid");
+            return false;
+        }
+        return true;
+    }
+
+    private boolean isValidNtnEmergencyCallToSatelliteHandover(int handoverType) {
+        if (handoverType < SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN
+                || handoverType > SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911) {
+            Log.e(TAG, "isValidNtnEmergencyCallToSatelliteHandover: handoverType="
+                    + handoverType + " is not valid");
             return false;
         }
         return true;

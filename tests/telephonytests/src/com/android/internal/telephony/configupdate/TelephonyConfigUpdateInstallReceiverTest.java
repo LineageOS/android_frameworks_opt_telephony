@@ -47,6 +47,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Intent;
+import android.telephony.satellite.SatelliteManager;
 import android.util.ArraySet;
 
 import androidx.annotation.Nullable;
@@ -368,6 +369,24 @@ public class TelephonyConfigUpdateInstallReceiverTest extends TelephonyTest {
 
         // Check normal NtnConnectType (Valid)
         doReturn(CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC).when(mockPlmnConfig).getNtnConnectType();
+        assertTrue(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check invalid NtnEmergencyCallToSatelliteHandover (Invalid)
+        doReturn(SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911 + 1)
+                .when(mockPlmnConfig).getNtnEmergencyCallToSatelliteHandover();
+        assertFalse(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check invalid NtnEmergencyCallToSatelliteHandover (Invalid - lower bound)
+        doReturn(SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN - 1)
+                .when(mockPlmnConfig).getNtnEmergencyCallToSatelliteHandover();
+        assertFalse(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check normal NtnEmergencyCallToSatelliteHandover (Valid)
+        doReturn(SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_SOS)
+                .when(mockPlmnConfig).getNtnEmergencyCallToSatelliteHandover();
         assertTrue(spyReceiver
                 .isValidSatelliteCarrierConfigData(mockParser));
 
