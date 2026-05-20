@@ -190,6 +190,10 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         msg.what = integerArgumentCaptor.getValue();
         mPhoneUT.sendMessage(msg);
         processAllMessages();
+
+        doReturn(IccCardConstants.State.LOADED).when(mUiccProfile).getState();
+        doReturn(IccCardConstants.State.LOADED).when(mIccCard).getState();
+        doReturn(mUiccProfile).when(mUiccController).getUiccProfileForPhone(anyInt());
     }
 
     @After
@@ -1578,6 +1582,41 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         LinkCapacityEstimate lce3 = captor.getValue().get(0);
         assertEquals(LinkCapacityEstimate.INVALID, lce3.getUplinkCapacityKbps());
         assertEquals(LinkCapacityEstimate.LCE_TYPE_COMBINED, lce3.getType());
+    }
+
+    @Test
+    public void testNrCapabilityChanged_PreventToggleDuringSimLoading() throws Exception {
+        mPhoneUT.mCi = mMockCi;
+        clearInvocations(mMockCi);
+        addRadioCapabilities(new HashSet<>());
+        doReturn(mUiccProfile).when(mUiccController).getUiccProfileForPhone(anyInt());
+
+        // 1. Initial state: SIM READY (not LOADED)
+        doReturn(IccCardConstants.State.READY).when(mUiccProfile).getState();
+        doReturn(IccCardConstants.State.READY).when(mIccCard).getState();
+
+        // 2. Trigger Carrier Config change that would disable N1 (no SA)
+        PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
+        bundle.putIntArray(
+                CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY,
+                new int[]{CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA});
+        setIsCarrierConfigForIdentifiedCarrier(bundle, true);
+
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
+        processAllMessages();
+
+        // VERIFY: No N1 commands are sent because SIM is NOT LOADED
+        verify(mMockCi, never()).isN1ModeEnabled(any());
+        verify(mMockCi, never()).setN1ModeEnabled(anyBoolean(), any());
+
+        // 3. Set SIM state to LOADED and re-trigger config processing
+        doReturn(IccCardConstants.State.LOADED).when(mUiccProfile).getState();
+        doReturn(IccCardConstants.State.LOADED).when(mIccCard).getState();
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
+        processAllMessages();
+
+        // VERIFY: Now that SIM is LOADED, it initializes and acts on the config
+        verify(mMockCi, times(1)).isN1ModeEnabled(any());
     }
 
     @Test
