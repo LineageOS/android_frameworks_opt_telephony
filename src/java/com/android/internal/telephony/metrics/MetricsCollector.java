@@ -33,7 +33,7 @@ import static com.android.internal.telephony.TelephonyStatsLog.IMS_REGISTRATION_
 import static com.android.internal.telephony.TelephonyStatsLog.IMS_REGISTRATION_STATS;
 import static com.android.internal.telephony.TelephonyStatsLog.IMS_REGISTRATION_TERMINATION;
 import static com.android.internal.telephony.TelephonyStatsLog.INCOMING_SMS;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO;
 import static com.android.internal.telephony.TelephonyStatsLog.OUTGOING_SHORT_CODE_SMS;
 import static com.android.internal.telephony.TelephonyStatsLog.OUTGOING_SMS;
 import static com.android.internal.telephony.TelephonyStatsLog.PER_SIM_STATUS;
@@ -261,7 +261,7 @@ public class MetricsCollector implements StatsManager.StatsPullAtomCallback {
             registerAtom(SATELLITE_ACCESS_CONTROLLER);
             registerAtom(SMS_OTP_EVALUATION);
             registerAtom(SMS_OTP_REDACTED);
-            registerAtom(MESSAGING_READ_RESTRICTION_REPORTED);
+            registerAtom(MESSAGING_READ_RESTRICTION_INFO);
             Rlog.d(TAG, "registered");
         } else {
             Rlog.e(TAG, "could not get StatsManager, atoms not registered");
@@ -372,8 +372,8 @@ public class MetricsCollector implements StatsManager.StatsPullAtomCallback {
                 return pullOtpEvaluationEvent(data);
             case SMS_OTP_REDACTED:
                 return pullOtpRedactionEvent(data);
-            case MESSAGING_READ_RESTRICTION_REPORTED:
-                return pullMessagingReadRestrictionReported(data);
+            case MESSAGING_READ_RESTRICTION_INFO:
+                return pullMessagingReadRestrictionInfo(data);
             default:
                 Rlog.e(TAG, String.format("unexpected atom ID %d", atomTag));
                 return StatsManager.PULL_SKIP;
@@ -1163,14 +1163,14 @@ public class MetricsCollector implements StatsManager.StatsPullAtomCallback {
         return StatsManager.PULL_SUCCESS;
     }
 
-    private int pullMessagingReadRestrictionReported(List<StatsEvent> data) {
+    private int pullMessagingReadRestrictionInfo(List<StatsEvent> data) {
         MessagingReadRestrictionEvent[] messagingReadRestrictionEvents =
                 mStorage.getMessagingReadRestrictionEventStats(MIN_COOLDOWN_MILLIS);
         if (messagingReadRestrictionEvents != null) {
             Arrays.stream(messagingReadRestrictionEvents)
                     .forEach(persistAtom -> data.add(buildStatsEvent(persistAtom)));
         } else {
-            Rlog.w(TAG, "MESSAGING_READ_RESTRICTION_REPORTED pull too frequent, skipping");
+            Rlog.w(TAG, "MESSAGING_READ_RESTRICTION_INFO pull too frequent, skipping");
             return StatsManager.PULL_SKIP;
         }
         return StatsManager.PULL_SUCCESS;
@@ -1896,7 +1896,7 @@ public class MetricsCollector implements StatsManager.StatsPullAtomCallback {
 
     private static StatsEvent buildStatsEvent(MessagingReadRestrictionEvent event) {
         return TelephonyStatsLog.buildStatsEvent(
-                MESSAGING_READ_RESTRICTION_REPORTED,
+                MESSAGING_READ_RESTRICTION_INFO,
                 event.callerUid,
                 event.contentProvider,
                 event.eventType,
