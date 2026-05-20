@@ -104,3 +104,14 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=melhuishj TARGET=26Q3
+flag {
+  name: "get_preferred_data_sub_is_opportunistic_set_data_sub"
+  namespace: "telephony"
+  description: "Switches to using the ONS-set preferred opportunistic data sub for resolving getPreferredDataSubscriptionId"
+  bug: "510863698"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
