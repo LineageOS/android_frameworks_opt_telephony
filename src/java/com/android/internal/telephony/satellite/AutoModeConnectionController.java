@@ -266,8 +266,12 @@ public class AutoModeConnectionController extends Handler {
                             + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
                             + ", subId=" + subId
                             + ", error=" + error);
-                    addOrRemoveSatellitePlmnFromSimFplmn(request);
-                    return;
+                    if (SatelliteController.getInstance()
+                            .isSatelliteNetworkAttachControlledWithFplmn(subId)) {
+                        addOrRemoveSatellitePlmnFromSimFplmn(request);
+                        return;
+                    }
+                    finishSetupAndSyncModemStatus(request, error);
                 } else {
                     Log.e(TAG, "handleMessage:"
                             + " event=EVENT_SATELLITE_ENABLEMENT_DONE"
