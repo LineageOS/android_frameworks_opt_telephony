@@ -116,3 +116,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=arunvoddu TARGET=26Q3
+flag {
+    name: "fix_inconsistent_refresh_state"
+    namespace: "telephony"
+    description: "Prevent stale SIM state broadcast during SIM refresh reset by fixing inconsistent state"
+    bug: "477596750"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}

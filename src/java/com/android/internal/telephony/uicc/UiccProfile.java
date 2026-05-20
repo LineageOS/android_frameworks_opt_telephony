@@ -1563,6 +1563,22 @@ public class UiccProfile extends IccCard {
                         isIsimRefresh = true;
                     }
 
+                    if (mFlags.fixInconsistentRefreshState()) {
+                        // Unregister handlers to prevent stale events
+                        mUiccApplications[i].unregisterForReady(mHandler);
+                        IccRecords ir = mUiccApplications[i].getIccRecords();
+                        if (ir != null) {
+                            ir.unregisterForRecordsLoaded(mHandler);
+                        }
+
+                        if (mUiccApplications[i] == mUiccApplication) {
+                            log("resetAppWithAid: clearing current application references");
+                            unregisterCurrAppEvents();
+                            mUiccApplication = null;
+                            mIccRecords = null;
+                        }
+                    }
+
                     // Delete removed applications
                     mUiccApplications[i].dispose();
                     mUiccApplications[i] = null;

@@ -20,6 +20,7 @@ import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -157,6 +158,69 @@ public class UiccProfileTest extends TelephonyTest {
                 assertFalse(mUiccProfile.isApplicationOnIcc(mAppType));
             }
         }
+    }
+
+    @Test
+    public void testSimRefreshResetRaceCondition() {
+        doReturn(true).when(mFeatureFlags).fixInconsistentRefreshState();
+        /* update app status and index */
+        IccCardApplicationStatus umtsApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_USIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA2");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{umtsApp};
+        mIccCardStatus.mGsmUmtsSubscriptionAppIndex = 0;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        // Ensure initially LOADED or READY
+        assertEquals(AppState.APPSTATE_READY, mUiccProfile.getApplication(
+                UiccController.APP_FAM_3GPP).getState());
+
+        // Simulate SIM_REFRESH (RESET) which clears applications
+        logd("Simulate SIM_REFRESH RESET");
+        mUiccProfile.resetAppWithAid(null, true);
+
+        // Verify that current application and records references are cleared
+        // synchronously (root fix)
+        assertNull(mUiccProfile.getIccRecords());
+        assertNull(mUiccProfile.getApplication(UiccController.APP_FAM_3GPP));
+
+        // With references cleared, updateExternalState() will see
+        // mUiccApplication as null and go to NOT_READY
+        mUiccProfile.updateExternalState();
+        processAllMessages();
+
+        // Verify state is NOT_READY because applications are cleared and references are nulled
+        assertEquals(State.NOT_READY, mUiccProfile.getState());
+    }
+
+    @Test
+    public void testSimRefreshResetRaceConditionFlagDisabled() {
+        doReturn(false).when(mFeatureFlags).fixInconsistentRefreshState();
+        /* update app status and index */
+        IccCardApplicationStatus umtsApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_USIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA2");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{umtsApp};
+        mIccCardStatus.mGsmUmtsSubscriptionAppIndex = 0;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        // Simulate SIM_REFRESH (RESET) which clears applications
+        mUiccProfile.resetAppWithAid(null, true);
+
+        // Verify that references are NOT cleared when flag is disabled
+        // (old buggy behavior). Array is still cleared.
+        assertNotNull(mUiccProfile.getIccRecords()); // Stale records still accessible!
+        assertNull(mUiccProfile.getApplication(UiccController.APP_FAM_3GPP));
+
+        // Before the fix (or with flag disabled), updateExternalState() would
+        // broadcast LOADED because loop is skipped but mUiccApplication is stale
+        mUiccProfile.updateExternalState();
+        processAllMessages();
+
+        // Verify state is LOADED (buggy behavior) because flag is disabled
+        assertEquals(State.LOADED, mUiccProfile.getState());
     }
 
     @Test
