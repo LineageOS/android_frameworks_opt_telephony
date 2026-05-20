@@ -23,14 +23,14 @@ import com.android.internal.telephony.nano.PersistAtomsProto.MessagingReadRestri
 import com.android.telephony.Rlog;
 import java.util.function.Supplier;
 
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED__READ_RESTRICTED_MESSAGES_APP_OP_MODE__APP_OP_MODE_ALLOWED;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED__READ_RESTRICTED_MESSAGES_APP_OP_MODE__APP_OP_MODE_IGNORED;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED__CONTENT_PROVIDER__CONTENT_PROVIDER_SMS_PROVIDER;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED__CONTENT_PROVIDER__CONTENT_PROVIDER_MMS_PROVIDER;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED__EVENT_TYPE__RESTRICTED_MESSAGE_INSERTED;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED__EVENT_TYPE__UNRESTRICTED_MESSAGE_INSERTED;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED__EVENT_TYPE__UPDATED_MESSAGE_TO_UNRESTRICTED;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED__EVENT_TYPE__QUERY_RESTRICTED_MESSAGES;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO__READ_RESTRICTED_MESSAGES_APP_OP_MODE__APP_OP_MODE_ALLOWED;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO__READ_RESTRICTED_MESSAGES_APP_OP_MODE__APP_OP_MODE_IGNORED;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO__CONTENT_PROVIDER__CONTENT_PROVIDER_SMS_PROVIDER;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO__CONTENT_PROVIDER__CONTENT_PROVIDER_MMS_PROVIDER;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO__EVENT_TYPE__RESTRICTED_MESSAGE_INSERTED;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO__EVENT_TYPE__UNRESTRICTED_MESSAGE_INSERTED;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO__EVENT_TYPE__UPDATED_MESSAGE_TO_UNRESTRICTED;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO__EVENT_TYPE__QUERY_RESTRICTED_MESSAGES;
 
 /** Utility class for logging messaging read restriction events to statsd. */
 public class ReadRestrictionStatsLogger {
@@ -87,10 +87,10 @@ public class ReadRestrictionStatsLogger {
         event.contentProvider = getContentProviderId(contentProvider);
         if (isMessageReadRestricted) {
             event.eventType =
-                    MESSAGING_READ_RESTRICTION_REPORTED__EVENT_TYPE__RESTRICTED_MESSAGE_INSERTED;
+                    MESSAGING_READ_RESTRICTION_INFO__EVENT_TYPE__RESTRICTED_MESSAGE_INSERTED;
         } else {
             event.eventType =
-                    MESSAGING_READ_RESTRICTION_REPORTED__EVENT_TYPE__UNRESTRICTED_MESSAGE_INSERTED;
+                    MESSAGING_READ_RESTRICTION_INFO__EVENT_TYPE__UNRESTRICTED_MESSAGE_INSERTED;
         }
         atomsStorage.addMessagingReadRestrictionEvent(event);
     }
@@ -105,7 +105,7 @@ public class ReadRestrictionStatsLogger {
         event.callerUid = callerUid;
         event.contentProvider = getContentProviderId(contentProvider);
         event.eventType =
-                MESSAGING_READ_RESTRICTION_REPORTED__EVENT_TYPE__UPDATED_MESSAGE_TO_UNRESTRICTED;
+                MESSAGING_READ_RESTRICTION_INFO__EVENT_TYPE__UPDATED_MESSAGE_TO_UNRESTRICTED;
         atomsStorage.addMessagingReadRestrictionEvent(event);
     }
 
@@ -120,19 +120,19 @@ public class ReadRestrictionStatsLogger {
         event.callerUid = callerUid;
         event.contentProvider = getContentProviderId(contentProvider);
         event.eventType
-            = MESSAGING_READ_RESTRICTION_REPORTED__EVENT_TYPE__QUERY_RESTRICTED_MESSAGES;
+            = MESSAGING_READ_RESTRICTION_INFO__EVENT_TYPE__QUERY_RESTRICTED_MESSAGES;
         event.readRestrictedMessagesAppOpMode = canReadRestrictedMessages
-                ? MESSAGING_READ_RESTRICTION_REPORTED__READ_RESTRICTED_MESSAGES_APP_OP_MODE__APP_OP_MODE_ALLOWED
-                : MESSAGING_READ_RESTRICTION_REPORTED__READ_RESTRICTED_MESSAGES_APP_OP_MODE__APP_OP_MODE_IGNORED;
+                ? MESSAGING_READ_RESTRICTION_INFO__READ_RESTRICTED_MESSAGES_APP_OP_MODE__APP_OP_MODE_ALLOWED
+                : MESSAGING_READ_RESTRICTION_INFO__READ_RESTRICTED_MESSAGES_APP_OP_MODE__APP_OP_MODE_IGNORED;
         atomsStorage.addMessagingReadRestrictionEvent(event);
     }
 
     private int getContentProviderId(ContentProvider contentProvider) {
         return switch (contentProvider) {
             case SMS ->
-               MESSAGING_READ_RESTRICTION_REPORTED__CONTENT_PROVIDER__CONTENT_PROVIDER_SMS_PROVIDER;
+               MESSAGING_READ_RESTRICTION_INFO__CONTENT_PROVIDER__CONTENT_PROVIDER_SMS_PROVIDER;
             case MMS ->
-               MESSAGING_READ_RESTRICTION_REPORTED__CONTENT_PROVIDER__CONTENT_PROVIDER_MMS_PROVIDER;
+               MESSAGING_READ_RESTRICTION_INFO__CONTENT_PROVIDER__CONTENT_PROVIDER_MMS_PROVIDER;
         };
     }
 
