@@ -305,7 +305,7 @@ public class AutoModeConnectionController extends Handler {
                     // TODO: Add support for internally triggered prioritized scans once use
                     //  cases are defined in the requirements documentation.
                     request.mCallback.accept(
-                            SatelliteController.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
+                            SatelliteManager.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
                 }
                 break;
             }

@@ -469,7 +469,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         // Verify that even though scan dispatch failed with exception, callback reports scan
         // failure
         verify(mCallback, times(1))
-                .accept(SatelliteController.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
+                .accept(SatelliteManager.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
     }
 
     /**
@@ -749,7 +749,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         // Verify overall failure as scan cleanup failed
         verify(mCallback, times(1))
-                .accept(SatelliteController.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
+                .accept(SatelliteManager.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
         verifyFinalStatusSync(mPhone, 1);
     }
 
@@ -777,7 +777,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
 
         // Verify prioritized scan failure
         verify(mCallback, times(1))
-                .accept(SatelliteController.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
+                .accept(SatelliteManager.SATELLITE_RESULT_PRIORITIZED_SCAN_FAILED);
         verifyFinalStatusSync(mPhone, 1);
     }
 

@@ -290,6 +290,7 @@ flag {
   metadata {
     purpose: PURPOSE_FEATURE
   }
+  is_exported: true
 }
 
 # OWNER=youngtaecha TARGET=26Q2
