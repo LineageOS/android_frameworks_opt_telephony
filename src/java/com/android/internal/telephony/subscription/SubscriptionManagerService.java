@@ -1580,7 +1580,9 @@ public class SubscriptionManagerService extends ISub.Stub {
 
                     List<UiccAccessRule> ruleList = embeddedProfile.getUiccAccessRules();
                     if (ruleList != null && !ruleList.isEmpty()) {
-                        builder.setNativeAccessRules(embeddedProfile.getUiccAccessRules());
+                        builder.setNativeAccessRules(ruleList);
+                    } else {
+                        builder.setNativeAccessRules(new byte[0]);
                     }
                     builder.setRemovableEmbedded(isRemovable);
 
