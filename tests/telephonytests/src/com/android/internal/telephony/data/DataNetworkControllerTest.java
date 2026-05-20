@@ -7123,4 +7123,62 @@ public class DataNetworkControllerTest extends TelephonyTest {
         verify(mMockedWwanDataServiceManager).deactivateDataCall(anyInt(),
                 eq(DataService.REQUEST_REASON_NORMAL), any(Message.class));
     }
+
+    @Test
+    public void testHandoverFailure_retryEntryRequestListNotCleared() throws Exception {
+        mDataNetworkControllerUT.getDataRetryManager()
+                .registerCallback(mMockedDataRetryManagerCallback);
+        testSetupDataNetwork();
+
+        DataNetwork dataNetwork = getDataNetworks().get(0);
+        NetworkRequestList originalList = new NetworkRequestList(
+                dataNetwork.getAttachedNetworkRequestList());
+        assertThat(originalList).isNotEmpty();
+
+        // Simulate handover failure with a delay
+        doAnswer(invocation -> {
+            final Message msg = (Message) invocation.getArguments()[10];
+            DataCallResponse response = new DataCallResponse.Builder()
+                    .setCause(DataFailCause.HANDOVER_FAILED)
+                    .setRetryDurationMillis(100)
+                    .setHandoverFailureMode(
+                            DataCallResponse.HANDOVER_FAILURE_MODE_NO_FALLBACK_RETRY_SETUP_NORMAL)
+                    .build();
+            msg.getData().putParcelable("data_call_response", response);
+            msg.arg1 = DataServiceCallback.RESULT_SUCCESS;
+            msg.getTarget().sendMessage(msg);
+            return null;
+        }).when(mMockedWlanDataServiceManager).setupDataCall(anyInt(), any(DataProfile.class),
+                anyBoolean(), anyBoolean(), eq(DataService.REQUEST_REASON_HANDOVER), any(),
+                anyInt(), any(), any(), anyBoolean(), any(Message.class));
+
+        updateTransport(NetworkCapabilities.NET_CAPABILITY_INTERNET,
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN);
+
+        // This schedules the retry and also calls tearDownGracefully
+        processAllMessages();
+
+        // Clear the original list in data network (simulate teardown reference sharing issue)
+        Field field = DataNetwork.class.getDeclaredField("mAttachedNetworkRequestList");
+        field.setAccessible(true);
+        ((NetworkRequestList) field.get(dataNetwork)).clear();
+
+        // Verify that the list in data network is cleared
+        assertThat(dataNetwork.getAttachedNetworkRequestList()).isEmpty();
+
+        // Now move time forward to trigger the retry callback
+        moveTimeForward(100);
+        processAllMessages();
+
+        // Capture the retry entry
+        ArgumentCaptor<DataRetryManager.DataSetupRetryEntry> retryEntryCaptor =
+                ArgumentCaptor.forClass(DataRetryManager.DataSetupRetryEntry.class);
+        verify(mMockedDataRetryManagerCallback).onDataNetworkSetupRetry(retryEntryCaptor.capture());
+
+        DataRetryManager.DataSetupRetryEntry retryEntry = retryEntryCaptor.getValue();
+
+        // Verify that the captured list in retryEntry is NOT cleared
+        assertThat(retryEntry.networkRequestList).containsExactlyElementsIn(originalList);
+        assertThat(retryEntry.networkRequestList).isNotEmpty();
+    }
 }
