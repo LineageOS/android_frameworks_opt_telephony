@@ -211,3 +211,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=shashannk TARGET=26Q3
+flag {
+    name: "stk_sms_tp_mr_handling"
+    namespace: "telephony"
+    description: "Support STK SMS retry and correct TP-MR handling for proactive command SEND SMS"
+    bug: "484292623"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
