@@ -7423,17 +7423,19 @@ public class SatelliteController extends Handler {
     }
 
     private void updateRestrictReasonForEntitlementPerCarrier(int subId) {
-        if (!isSatelliteEntitlementSupported(subId)) {
-            plogd("don't support entitlement");
-            return;
-        }
-
         IIntegerConsumer callback = new IIntegerConsumer.Stub() {
             @Override
             public void accept(int result) {
                 plogd("updateRestrictReasonForEntitlementPerCarrier:" + result);
             }
         };
+
+        if (!isSatelliteEntitlementSupported(subId)) {
+            plogd("don't support entitlement");
+            removeAttachRestrictionForCarrier(subId,
+                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
+            return;
+        }
         if (!mSatelliteEntitlementStatusPerCarrier.containsKey(subId)) {
             plogd("updateRestrictReasonForEntitlementPerCarrier: no correspondent cache, "
                     + "load from persist storage");
