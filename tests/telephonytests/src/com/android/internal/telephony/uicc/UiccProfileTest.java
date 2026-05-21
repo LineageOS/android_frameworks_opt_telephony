@@ -756,4 +756,63 @@ public class UiccProfileTest extends TelephonyTest {
         doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccCard).getCardState();
         assertTrue(mUiccProfile.hasIccCard());
     }
+
+    @Test
+    public void testUiccProfileDelegates() throws Exception {
+        // Mock UiccCardApplication and IccRecords
+        UiccCardApplication mockedApp = mock(UiccCardApplication.class);
+        IccRecords mockedRecords = mock(IccRecords.class);
+
+        // Inject mocks
+        replaceInstance(UiccProfile.class, "mUiccApplication", mUiccProfile, mockedApp);
+        replaceInstance(UiccProfile.class, "mIccRecords", mUiccProfile, mockedRecords);
+
+        // Test getIccRecordsLoaded
+        doReturn(true).when(mockedRecords).getRecordsLoaded();
+        assertTrue(mUiccProfile.getIccRecordsLoaded());
+        doReturn(false).when(mockedRecords).getRecordsLoaded();
+        assertFalse(mUiccProfile.getIccRecordsLoaded());
+
+        // Test getIccLockEnabled
+        doReturn(true).when(mockedApp).getIccLockEnabled();
+        assertTrue(mUiccProfile.getIccLockEnabled());
+        doReturn(false).when(mockedApp).getIccLockEnabled();
+        assertFalse(mUiccProfile.getIccLockEnabled());
+
+        // Test getIccFdnEnabled
+        doReturn(true).when(mockedApp).getIccFdnEnabled();
+        assertTrue(mUiccProfile.getIccFdnEnabled());
+        doReturn(false).when(mockedApp).getIccFdnEnabled();
+        assertFalse(mUiccProfile.getIccFdnEnabled());
+
+        // Test getIccFdnAvailable
+        doReturn(true).when(mockedApp).getIccFdnAvailable();
+        assertTrue(mUiccProfile.getIccFdnAvailable());
+        doReturn(false).when(mockedApp).getIccFdnAvailable();
+        assertFalse(mUiccProfile.getIccFdnAvailable());
+
+        // Test getIccPin2Blocked
+        doReturn(true).when(mockedApp).getIccPin2Blocked();
+        assertTrue(mUiccProfile.getIccPin2Blocked());
+        doReturn(false).when(mockedApp).getIccPin2Blocked();
+        assertFalse(mUiccProfile.getIccPin2Blocked());
+
+        // Test getIccPuk2Blocked
+        doReturn(true).when(mockedApp).getIccPuk2Blocked();
+        assertTrue(mUiccProfile.getIccPuk2Blocked());
+        doReturn(false).when(mockedApp).getIccPuk2Blocked();
+        assertFalse(mUiccProfile.getIccPuk2Blocked());
+
+        // Test null app behavior
+        replaceInstance(UiccProfile.class, "mUiccApplication", mUiccProfile, null);
+        assertFalse(mUiccProfile.getIccLockEnabled());
+        assertFalse(mUiccProfile.getIccFdnEnabled());
+        assertFalse(mUiccProfile.getIccFdnAvailable());
+        assertFalse(mUiccProfile.getIccPin2Blocked());
+        assertFalse(mUiccProfile.getIccPuk2Blocked());
+
+        // Test null records behavior
+        replaceInstance(UiccProfile.class, "mIccRecords", mUiccProfile, null);
+        assertFalse(mUiccProfile.getIccRecordsLoaded());
+    }
 }

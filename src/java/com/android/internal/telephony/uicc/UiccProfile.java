@@ -57,6 +57,7 @@ import android.util.ArraySet;
 import android.util.IndentingPrintWriter;
 import android.util.Log;
 
+import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CarrierAppUtils;
 import com.android.internal.telephony.CarrierPrivilegesTracker;
@@ -1553,34 +1554,22 @@ public class UiccProfile extends IccCard {
             boolean changed = false;
             boolean isIsimRefresh = false;
             for (int i = 0; i < mUiccApplications.length; i++) {
-                if (mUiccApplications[i] != null
-                        && (TextUtils.isEmpty(aid) || aid.equals(mUiccApplications[i].getAid()))) {
+                UiccCardApplication app = mUiccApplications[i];
+                if (app != null && (TextUtils.isEmpty(aid) || aid.equals(app.getAid()))) {
                     // Resetting only ISIM does not need to be treated as a change from caller
                     // perspective, as it does not affect SIM state now or even later when ISIM
                     // is re-loaded, hence return false.
                     if (!TextUtils.isEmpty(aid)
-                            && mUiccApplications[i].getType() == AppType.APPTYPE_ISIM) {
+                            && app.getType() == AppType.APPTYPE_ISIM) {
                         isIsimRefresh = true;
                     }
 
                     if (mFlags.fixInconsistentRefreshState()) {
-                        // Unregister handlers to prevent stale events
-                        mUiccApplications[i].unregisterForReady(mHandler);
-                        IccRecords ir = mUiccApplications[i].getIccRecords();
-                        if (ir != null) {
-                            ir.unregisterForRecordsLoaded(mHandler);
-                        }
-
-                        if (mUiccApplications[i] == mUiccApplication) {
-                            log("resetAppWithAid: clearing current application references");
-                            unregisterCurrAppEvents();
-                            mUiccApplication = null;
-                            mIccRecords = null;
-                        }
+                        cleanupApplicationReferences(app);
                     }
 
                     // Delete removed applications
-                    mUiccApplications[i].dispose();
+                    app.dispose();
                     mUiccApplications[i] = null;
                     changed = true;
                 }
@@ -1600,6 +1589,27 @@ public class UiccProfile extends IccCard {
                 }
             }
             return changed && !isIsimRefresh;
+        }
+    }
+
+    /**
+     * Clears references and unregisters event handlers for a disposed application.
+     */
+    @GuardedBy("mLock")
+    private void cleanupApplicationReferences(@NonNull UiccCardApplication app) {
+        // Unregister handlers to prevent stale events
+        app.unregisterForReady(mHandler);
+        IccRecords ir = app.getIccRecords();
+        if (ir != null) {
+            ir.unregisterForRecordsLoaded(mHandler);
+        }
+
+        // If we are removing the current active application, clear the references
+        if (app == mUiccApplication) {
+            log("cleanupApplicationReferences: clearing current application references");
+            unregisterCurrAppEvents();
+            mUiccApplication = null;
+            mIccRecords = null;
         }
     }
 
