@@ -33,11 +33,9 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -54,6 +52,7 @@ import android.os.Looper;
 import android.os.PersistableBundle;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
+import android.telephony.NetworkRegistrationInfo;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionPlan;
 import android.telephony.TelephonyManager;
@@ -978,6 +977,54 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     private BroadcastReceiver getBroadcastReceiver() throws Exception {
         return (BroadcastReceiver) getPrivateField(
                 mUpsellNotificationController, "mNotificationInteractionBroadcastReceiver");
+    }
+
+    @Test
+    public void testSatelliteNetworkScan_NtnLimitedService_DirectNotification() throws Exception {
+        logd("testSatelliteNetworkScan_NtnLimitedService_DirectNotification");
+
+        // 1. Setup environment and carrier config to be eligible
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        // Mock subscription plans to make it eligible
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID))
+                .thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        // Setup NTN Limited Service state
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        Phone mockPhone = mock(Phone.class);
+        when(mockPhone.getSubId()).thenReturn(SUB_ID);
+        when(mockPhone.getPhoneId()).thenReturn(0);
+
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_EMERGENCY_ONLY);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(ss.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        when(ss.getOperatorNumeric()).thenReturn("123456");
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+
+        // 2. Trigger hysteresis timer expiration
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+        processAllMessages();
+
+        // 3. Verify that notification is displayed immediately
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                any(),
+                eq(UserHandle.ALL)
+        );
+
+        // Verify that NO network scan was requested
+        verify(mTelephonyManager, times(0)).requestNetworkScan(any(), any(), any());
     }
 
     public static class TestUpsellNotificationController extends UpsellNotificationController {
