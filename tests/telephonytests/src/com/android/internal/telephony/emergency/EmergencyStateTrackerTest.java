@@ -1200,7 +1200,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testEndNewCallDuringActiveCallAndNewCall() throws Exception {
-        doReturn(true).when(mFeatureFlags).handleSecondEmergencyCall();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/* isRoaming= */ true,
