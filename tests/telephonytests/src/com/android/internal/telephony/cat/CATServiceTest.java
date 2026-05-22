@@ -383,15 +383,22 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    public void testSendUssdAndReceivesUssdResponse() {
-        ArgumentCaptor<TelephonyManager.UssdResponseCallback> callbackCaptor =
-                ArgumentCaptor.forClass(TelephonyManager.UssdResponseCallback.class);
+    public void testSendUssdAndReceivesUssdResponse() throws Exception {
         when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
                 new SubscriptionInfo.Builder().setId(1).build());
+        when(mCallManager.getPhone(anyInt())).thenReturn(mPhone);
 
         mCatService.sendUssd(mCommandDetails, "*100#", (byte) 0x04);
-        verify(mTelephonyManager).sendUssdRequest(eq("*100#"), callbackCaptor.capture(), any());
-        callbackCaptor.getValue().onReceiveUssdResponse(mTelephonyManager, "*100#", "response");
+        verify(mCallManager).dial(eq(mPhone), eq("*100#"), any());
+        verify(mCallManager).registerForMmiComplete(any(),
+                eq(1), nullable(Object.class));
+
+        Object resp = createSendUssdResponseData("response", (byte) 0x04);
+        SendUssdCommandHandler.UssdResult result = createUssdResult(
+                mCommandDetails, ResultCode.OK, resp);
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_NOTIFY_SEND_USSD_RESULT, result);
+        mCatService.handleMessage(msg);
 
         final String terminalResponseForOkWithResponse =
                 "8103011300020282818301008D0904726573706F6E7365";
@@ -400,15 +407,18 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    public void testSendUssdAndReceivesUssdResponseFailed() {
-        ArgumentCaptor<TelephonyManager.UssdResponseCallback> callbackCaptor =
-                ArgumentCaptor.forClass(TelephonyManager.UssdResponseCallback.class);
+    public void testSendUssdAndReceivesUssdResponseFailed() throws Exception {
         when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
                 new SubscriptionInfo.Builder().setId(1).build());
+        when(mCallManager.getPhone(anyInt())).thenReturn(mPhone);
 
         mCatService.sendUssd(mCommandDetails, "*100#", (byte) 0x04);
-        verify(mTelephonyManager).sendUssdRequest(eq("*100#"), callbackCaptor.capture(), any());
-        callbackCaptor.getValue().onReceiveUssdResponseFailed(mTelephonyManager, "*100#", 0);
+
+        SendUssdCommandHandler.UssdResult result = createUssdResult(
+                mCommandDetails, ResultCode.USSD_RETURN_ERROR, null);
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_NOTIFY_SEND_USSD_RESULT, result);
+        mCatService.handleMessage(msg);
 
         final String terminalResponseForUssdReturnError = "810301130002028281830137";
         verify(mSimulatedCommands, atLeastOnce()).sendTerminalResponse(
@@ -483,6 +493,7 @@ public class CATServiceTest extends TelephonyTest {
 
         when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
                 new SubscriptionInfo.Builder().setId(1).build());
+        when(mCallManager.getPhone(anyInt())).thenReturn(mPhone);
         mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
         mCommandDetails.commandNumber = 1;
         mCommandDetails.compRequired = true;
@@ -497,8 +508,8 @@ public class CATServiceTest extends TelephonyTest {
         mCatService.handleMessage(msg);
         processAllMessages();
 
-        // Verify that sendUssdRequest was called on TelephonyManager
-        verify(mTelephonyManager, atLeastOnce()).sendUssdRequest(eq("*123#"), any(), any());
+        // Verify that dial was called on CallManager
+        verify(mCallManager, atLeastOnce()).dial(eq(mPhone), eq("*123#"), any());
     }
 
     @Test
@@ -527,8 +538,8 @@ public class CATServiceTest extends TelephonyTest {
         mCatService.handleMessage(msg);
         processAllMessages();
 
-        // Verify that sendUssdRequest was NOT called on TelephonyManager
-        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+        // Verify that dial was NOT called on CallManager
+        verify(mCallManager, never()).dial(any(), anyString(), any());
     }
 
     @Test
@@ -557,8 +568,8 @@ public class CATServiceTest extends TelephonyTest {
         mCatService.handleMessage(msg);
         processAllMessages();
 
-        // Verify that sendUssdRequest was NOT called on TelephonyManager
-        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+        // Verify that dial was NOT called on CallManager
+        verify(mCallManager, never()).dial(any(), anyString(), any());
     }
 
     @Test
@@ -587,8 +598,36 @@ public class CATServiceTest extends TelephonyTest {
         mCatService.handleMessage(msg);
         processAllMessages();
 
-        // Verify that sendUssdRequest was NOT called on TelephonyManager
-        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+        // Verify that dial was NOT called on CallManager
+        verify(mCallManager, never()).dial(any(), anyString(), any());
+    }
+
+    private Object createSendUssdResponseData(String ussdResponse, byte codingScheme) {
+        try {
+            Class<?> clazz = Class.forName(
+                    "com.android.internal.telephony.cat.SendUssdResponseData");
+            java.lang.reflect.Constructor<?> ctor = clazz.getDeclaredConstructor(
+                    String.class, byte.class);
+            ctor.setAccessible(true);
+            return ctor.newInstance(ussdResponse, codingScheme);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to instantiate SendUssdResponseData", e);
+        }
+    }
+
+    private SendUssdCommandHandler.UssdResult createUssdResult(
+            CommandDetails cmdDet, ResultCode resultCode, Object resp) {
+        try {
+            Class<?> ussdResultClass = SendUssdCommandHandler.UssdResult.class;
+            Class<?> responseDataClass = Class.forName(
+                    "com.android.internal.telephony.cat.ResponseData");
+            java.lang.reflect.Constructor<?> ctor = ussdResultClass.getDeclaredConstructor(
+                    CommandDetails.class, ResultCode.class, responseDataClass);
+            ctor.setAccessible(true);
+            return (SendUssdCommandHandler.UssdResult) ctor.newInstance(cmdDet, resultCode, resp);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to instantiate UssdResult", e);
+        }
     }
 
     @Test
