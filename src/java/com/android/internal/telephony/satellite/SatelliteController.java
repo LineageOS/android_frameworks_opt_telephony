@@ -2204,6 +2204,7 @@ public class SatelliteController extends Handler {
 
             case EVENT_NOTIFY_NTN_HYSTERESIS_TIMED_OUT: {
                 int phoneId = (int) msg.obj;
+                plogd("EVENT_NOTIFY_NTN_HYSTERESIS_TIMED_OUT: phoneId=" + phoneId);
                 Phone phone = PhoneFactory.getPhone(phoneId);
                 updateLastNotifiedNtnModeAndNotify(phone);
                 break;
@@ -3271,8 +3272,13 @@ public class SatelliteController extends Handler {
      * @return {@code true} if the satellite modem is enabled and {@code false} otherwise.
      */
     public boolean isSatelliteEnabled() {
-        if (mIsSatelliteEnabled == null) return false;
-        return mIsSatelliteEnabled.get();
+        if (mIsSatelliteEnabled == null) {
+            ploge("isSatelliteEnabled: mIsSatelliteEnabled=null");
+            return false;
+        }
+        boolean isSatelliteEnabled = mIsSatelliteEnabled.get();
+        plogd("isSatelliteEnabled: mIsSatelliteEnabled=" + isSatelliteEnabled);
+        return isSatelliteEnabled;
     }
 
     /**
@@ -5043,6 +5049,7 @@ public class SatelliteController extends Handler {
      */
     public boolean isInSatelliteModeForCarrierRoaming(@Nullable Phone phone) {
         if (phone == null) {
+            ploge("isInSatelliteModeForCarrierRoaming: phone=null");
             return false;
         }
 
@@ -5051,45 +5058,62 @@ public class SatelliteController extends Handler {
         if (connectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL
                 || (mFeatureFlags.vzwAstSkyloFallback()
                         && connectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID)) {
+            plogd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", connectType=" + connectType);
             return isInCarrierRoamingNbIotNtn(phone);
         }
 
         if (!isSatelliteSupportedViaCarrier(subId)) {
+            plogd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", connectType=" + connectType
+                    + ", result=false");
             return false;
         }
 
         ServiceState serviceState = phone.getServiceState();
         if (serviceState == null) {
+            ploge("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", serviceState=null");
             return false;
         }
 
         if (isNonTerrestrialNetworkInService(serviceState)) {
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", isNonTerrestrialNetworkInService=true");
             return true;
         }
 
         if (getWwanIsInService(serviceState)
                 || serviceState.getState() == ServiceState.STATE_POWER_OFF) {
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", serviceState=" + serviceState.getState());
             // Device is connected to terrestrial network which has coverage or radio is turned off
             resetCarrierRoamingSatelliteModeParams(subId);
             return false;
         }
 
         Long lastDisconnectedTime = mLastSatelliteDisconnectedTimesMillis.get(subId);
-        long satelliteConnectionHysteresisTime =
-                getSatelliteConnectionHysteresisTimeMillis(subId);
-        if (lastDisconnectedTime != null
-                && (getElapsedRealtime() - lastDisconnectedTime)
-                <= satelliteConnectionHysteresisTime) {
-            logd("isInSatelliteModeForCarrierRoaming: " + "subId:" + subId
-                    + " is connected to satellite within hysteresis time");
+        if (lastDisconnectedTime == null) {
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + " lastDisconnectedTime=null");
+            resetCarrierRoamingSatelliteModeParams(subId);
+            return false;
+        }
+
+        long satelliteConnectionHysteresisTime = getSatelliteConnectionHysteresisTimeMillis(subId);
+        long elapsedMillis = getElapsedRealtime() - lastDisconnectedTime;
+        if (elapsedMillis <= satelliteConnectionHysteresisTime) {
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + " is connected to satellite within hysteresis time."
+                    + " elapsedMillis=" + elapsedMillis
+                    + ", hysteresisMillis=" + satelliteConnectionHysteresisTime);
             return true;
         } else {
-            logd(
-                    "isInSatelliteModeForCarrierRoaming: "
-                            + "subId:"
-                            + subId
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
                             + " is not connected to satellite within hysteresis time."
-                            + " Resetting carrier roaming satellite mode params");
+                            + " elapsedMillis=" + elapsedMillis
+                            + ", hysteresisMillis=" + satelliteConnectionHysteresisTime
+                            + ". Resetting carrier roaming satellite mode params");
             resetCarrierRoamingSatelliteModeParams(subId);
             return false;
         }
@@ -6710,6 +6734,9 @@ public class SatelliteController extends Handler {
         }
         if (config == null || config.isEmpty()) {
             config = CarrierConfigManager.getDefaultConfig();
+            logd("getConfigForSubId: subId= " + subId + ", defaultConfig= " + config);
+        } else {
+            logd("getConfigForSubId: subId= " + subId + ", config= " + config);
         }
         return config;
     }
@@ -7018,8 +7045,11 @@ public class SatelliteController extends Handler {
             return isAttachSupported;
         }
 
-        return getConfigForSubId(subId)
+        boolean isSatelliteSupportedViaCarrier = getConfigForSubId(subId)
                 .getBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL);
+        logd("isSatelliteSupportedViaCarrier: using CarrierConfig for subId=" + subId
+                + ", isAttachSupported=" + isSatelliteSupportedViaCarrier);
+        return isSatelliteSupportedViaCarrier;
     }
 
     private Boolean isSatelliteEntitlementSupportedViaConfigupdater(int subId) {
@@ -8336,14 +8366,19 @@ public class SatelliteController extends Handler {
 
     private long getSatelliteConnectionHysteresisTimeMillis(int subId) {
         PersistableBundle config = getPersistableBundle(subId);
-        return (config.getInt(
-                KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT) * 1000L);
+        int hysteresis_sec = config.getInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT);
+        logd("getSatelliteConnectionHysteresisTimeMillis: subId=" + subId
+                + ", hysteresis_sec=" + hysteresis_sec);
+        return (hysteresis_sec * 1000L);
     }
 
     private long getCarrierSupportedSatelliteNotificationHysteresisTimeMillis(int subId) {
         PersistableBundle config = getPersistableBundle(subId);
-        return (config.getInt(
-                KEY_CARRIER_SUPPORTED_SATELLITE_NOTIFICATION_HYSTERESIS_SEC_INT) * 1000L);
+        int hysteresis_sec =
+                config.getInt(KEY_CARRIER_SUPPORTED_SATELLITE_NOTIFICATION_HYSTERESIS_SEC_INT);
+        logd("getCarrierSupportedSatelliteNotificationHysteresisTimeMillis: subId=" + subId
+                + ", hysteresis_sec=" + hysteresis_sec);
+        return (hysteresis_sec * 1000L);
     }
 
     private void persistOemEnabledSatelliteProvisionStatus(boolean isProvisioned) {
@@ -8956,6 +8991,7 @@ public class SatelliteController extends Handler {
     protected PersistableBundle getPersistableBundle(int subId) {
         PersistableBundle config = mCarrierConfigArray.get(subId);
         if (config == null) {
+            logd("getPersistableBundle: fetching config for subId=" + subId);
             config = getConfigForSubId(subId);
             mCarrierConfigArray.put(subId, config);
         }
