@@ -123,6 +123,10 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         when(mPhone2.getSubId()).thenReturn(SUB_ID_1);
         doReturn(mSimRecords).when(mPhone).getIccRecords();
 
+        // Mock Sim Fplmn Management enabled by default for tests that rely on it
+        when(mSatelliteController.isSatelliteNetworkAttachControlledWithFplmn(anyInt()))
+                .thenReturn(true);
+
         // Default setup for satellite technology lookup using parent field
         when(mSatelliteController.getSupportedSatelliteTechnologies(anyInt(), any()))
                 .thenReturn(Collections.singletonList(SatelliteManager.NT_RADIO_TECHNOLOGY_NR_NTN));
@@ -533,7 +537,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
      * succeeds, the orchestration still proceeds.
      */
     @Test
-    public void testSetupSatelliteConnection_OldModem_simFplmnManagementWorks() {
+    public void testSetupSatelliteConnection_OldModem_SimFplmnManagementWorks() {
         // Feature setup
         mockSetSatelliteEnabledForCarrier(true);
 
@@ -562,6 +566,35 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         verify(mCallback, times(1))
                 .accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
         verify(mCallback, never()).accept(eq(SatelliteManager.SATELLITE_RESULT_MODEM_ERROR));
+    }
+
+    /**
+     * Verifies that if satellite network attach controlled with FPLMN is disabled in config, the
+     * controller returns REQUEST_NOT_SUPPORTED when the modem enablement fails.
+     */
+    @Test
+    public void testSetupSatelliteConnection_SimFplmnManagementDisabled_ReturnsError() {
+        // Disable fallback in config
+        when(mSatelliteController.isSatelliteNetworkAttachControlledWithFplmn(anyInt()))
+                .thenReturn(false);
+
+        mockSetSatellitePlmn(true);
+        // Enablement returns NOT_SUPPORTED
+        mockSetSatelliteEnabledForCarrier(
+                new CommandException(CommandException.Error.REQUEST_NOT_SUPPORTED));
+
+        // --- Act ---
+        triggerOrchestration(
+                SUB_ID_0, ALL_PLMN_LIST, ALLOWED_PLMN_LIST,
+                EXPECTED_ENABLED, NOT_PRIORITIZED, SUPPORTED_TECH_MAP);
+        processAllMessages();
+
+        // Verify fallback was NOT triggered
+        verify(mSimRecords, never()).getForbiddenPlmns(any());
+        // Verify that we still refreshed the status to keep cache in sync
+        verifyFinalStatusSync(mPhone, 1);
+        // Verify terminal error
+        verify(mCallback).accept(SatelliteManager.SATELLITE_RESULT_REQUEST_NOT_SUPPORTED);
     }
 
     /**

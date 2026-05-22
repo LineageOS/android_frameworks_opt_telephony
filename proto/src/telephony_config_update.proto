@@ -108,6 +108,10 @@ message CarrierSupportedSatelliteServicesProto {
   // period in seconds to maintain satellite mode after losing connection.
   // Mapped from: KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT
   optional int32 connection_hysteresis_sec = 9;
+
+  // Whether FPLMN fallback is enabled for satellite.
+  // Mapped from: KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL
+  optional bool satellite_network_attach_controlled_with_fplmn = 10;
 }
 
 // Detailed satellite settings per PLMN.
