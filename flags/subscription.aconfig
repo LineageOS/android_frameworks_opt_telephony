@@ -115,3 +115,12 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=ysnam TARGET=26Q3
+flag {
+  name: "hide_non_active_opportunistic_subscriptions"
+  namespace: "telephony"
+  description: "Hide signal bar and related UI for opportunistic subscriptions when they are not selected as the active data subscription."
+  bug: "511205836"
+  is_exported: false
+}
