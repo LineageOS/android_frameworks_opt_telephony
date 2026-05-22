@@ -1146,6 +1146,11 @@ public class EmergencyStateTracker {
             if (emergencyType == EMERGENCY_TYPE_CALL) {
                 phone = mPhone;
             } else if (emergencyType == EMERGENCY_TYPE_SMS) {
+                if (!mActiveEmergencyCalls.isEmpty() || mOngoingConnection != null) {
+                    Rlog.i(TAG, "onEmergencyTransportChanged: Emergency call in progress. "
+                            + "Prioritizing emergency call, skipping SMS emergency mode set.");
+                    return;
+                }
                 phone = mSmsPhone;
             }
 
