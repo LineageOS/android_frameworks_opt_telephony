@@ -124,3 +124,15 @@ flag {
   bug: "511205836"
   is_exported: false
 }
+
+# OWNER=yadavabhinav TARGET=26Q4
+flag {
+  name: "secure_remove_subscriptions_from_group"
+  namespace: "telephony"
+  description: "Verify that the callingPackage belongs to the calling UID in removeSubscriptionsFromGroup"
+  bug: "509578723"
+  is_exported: false
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}

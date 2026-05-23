@@ -3232,6 +3232,21 @@ public class SubscriptionManagerService extends ISub.Stub {
     @RequiresPermission(Manifest.permission.MODIFY_PHONE_STATE)
     public void removeSubscriptionsFromGroup(@NonNull int[] subIdList,
             @NonNull ParcelUuid groupUuid, @NonNull String callingPackage) {
+        if (mFeatureFlags.secureRemoveSubscriptionsFromGroup()) {
+            // Verify that the callingPackage belongs to the calling UID
+            int callingUid = BINDER_WRAPPER.getCallingUid();
+            try {
+                int packageUid = mContext.getPackageManager().getPackageUidAsUser(
+                        callingPackage, UserHandle.getUserId(callingUid));
+                if (packageUid != callingUid) {
+                    throw new SecurityException("packageName " + callingPackage
+                            + " does not belong to " + callingUid);
+                }
+            } catch (PackageManager.NameNotFoundException e) {
+                throw new SecurityException("packageName " + callingPackage + " does not exist");
+            }
+        }
+
         // If it doesn't have modify phone state permission, or carrier privilege permission,
         // a SecurityException will be thrown. If it's due to invalid parameter or internal state,
         // it will return null.
