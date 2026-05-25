@@ -36,6 +36,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -229,6 +230,11 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     @Test
     public void testCancelUpsellNotification() throws Exception {
         logd("testCancelUpsellNotification");
+
+        // Set showing state to true so it triggers cancellation
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
         Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
                 "cancelSatelliteUpsellNotification", int.class);
         method.setAccessible(true);
@@ -236,6 +242,26 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         logd("Confirm that the notification cancellation API is called");
         verify(mMockNotificationManager).cancelAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testCancelUpsellNotification_whenNotShowing() throws Exception {
+        logd("testCancelUpsellNotification_whenNotShowing");
+
+        // Set showing state to false so it does NOT trigger cancellation
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(false));
+
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "cancelSatelliteUpsellNotification", int.class);
+        method.setAccessible(true);
+        method.invoke(mUpsellNotificationController, SUB_ID);
+
+        logd("Confirm that the notification cancellation API is NOT called");
+        verify(mMockNotificationManager, never()).cancelAsUser(
                 eq(SatelliteController.NOTIFICATION_TAG),
                 eq(SatelliteController.NOTIFICATION_ID),
                 eq(UserHandle.ALL));

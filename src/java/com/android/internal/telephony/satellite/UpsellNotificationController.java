@@ -938,8 +938,11 @@ public class UpsellNotificationController extends Handler {
 
     private void cancelSatelliteUpsellNotification(int subId) {
         logd("cancelSatelliteUpsellNotification: " + subId);
-        if (mNotificationManager != null) {
+        if (mNotificationManager != null && mIsSatelliteUpsellNotificationShowing.get()) {
             mNotificationManager.cancelAsUser(NOTIFICATION_TAG, NOTIFICATION_ID, UserHandle.ALL);
+        } else {
+            logd("cancelSatelliteUpsellNotification: mIsSatelliteUpsellNotificationShowing="
+                    + mIsSatelliteUpsellNotificationShowing.get());
         }
         mIsSatelliteUpsellNotificationShowing.set(false);
     }
