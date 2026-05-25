@@ -85,7 +85,7 @@ public class TelephonyNetworkProvider extends NetworkProvider implements Network
 
     /** Persisted log */
     @NonNull
-    private final LocalLog mLocalLog = new LocalLog(256);
+    private final LocalLog mLocalLog = new LocalLog(256, false /* useLocalTimestamps */);
 
     /**
      * Constructor
