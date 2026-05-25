@@ -45,6 +45,7 @@ import static org.mockito.Mockito.when;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
@@ -54,10 +55,12 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Resources;
+import android.os.Bundle;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.PersistableBundle;
 import android.os.UserHandle;
+import android.service.notification.StatusBarNotification;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellIdentityLte;
 import android.telephony.CellInfoLte;
@@ -107,6 +110,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class UpsellNotificationControllerTest extends TelephonyTest {
     private static final String TAG = "UpsellNotificationControllerTest";
     private static final int SUB_ID = 1;
+    private static final String UPSELL_NOTIFICATION_TAG = "SatelliteUpsell";
 
     private NotificationManager mMockNotificationManager;
     private SharedPreferences mMockSharedPreferences;
@@ -219,7 +223,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         verify(mContext).registerReceiver(
                 any(BroadcastReceiver.class),
                 filterCaptor.capture(),
-                eq(Context.RECEIVER_EXPORTED));
+                eq(Context.RECEIVER_NOT_EXPORTED));
 
         IntentFilter filter = filterCaptor.getValue();
         assertTrue(filter.hasAction(
@@ -228,6 +232,26 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 "com.android.internal.telephony.satellite.ACTION_UPSELL_DISMISSED"));
         assertTrue(filter.hasAction(
                 "com.android.internal.telephony.satellite.ACTION_UPSELL_SUPPRESSED"));
+    }
+
+    @Test
+    public void testInit_cancelsOrphanNotification() throws Exception {
+        logd("testInit_cancelsOrphanNotification");
+
+        clearInvocations(mMockNotificationManager);
+
+        // Trigger init via reflection
+        Method initMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "init");
+        initMethod.setAccessible(true);
+        initMethod.invoke(mUpsellNotificationController);
+        processAllMessages();
+
+        // Verify cancelAsUser was called to clear orphan notification
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
     }
 
     @Ignore("enable test code after displaySatelliteUpsellNotification is referred")
@@ -278,7 +302,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         logd("Check if notifyAsUser is called.");
         verify(mMockNotificationManager).notifyAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
+                eq(UPSELL_NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
                 any(), eq(UserHandle.ALL));
     }
 
@@ -303,7 +327,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         logd("Check if notifyAsUser is called.");
         verify(mMockNotificationManager).notifyAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
+                eq(UPSELL_NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
                 any(), eq(UserHandle.ALL));
     }
 
@@ -337,7 +361,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         logd("Check if notifyAsUser is called.");
         verify(mMockNotificationManager).notifyAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
+                eq(UPSELL_NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
                 any(), eq(UserHandle.ALL));
     }
 
@@ -396,9 +420,13 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         logd("Confirm that the notification cancellation API is called");
         verify(mMockNotificationManager).cancelAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(UPSELL_NOTIFICATION_TAG),
                 eq(SatelliteController.NOTIFICATION_ID),
                 eq(UserHandle.ALL));
+
+        AtomicBoolean flag = (AtomicBoolean) getPrivateField(
+                mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing");
+        assertFalse(flag.get());
     }
 
     @Test
@@ -416,7 +444,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         logd("Confirm that the notification cancellation API is NOT called");
         verify(mMockNotificationManager, never()).cancelAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(UPSELL_NOTIFICATION_TAG),
                 eq(SatelliteController.NOTIFICATION_ID),
                 eq(UserHandle.ALL));
     }
@@ -1062,7 +1090,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         // Verify notification is cancelled
         verify(mMockNotificationManager).cancelAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(UPSELL_NOTIFICATION_TAG),
                 eq(SatelliteController.NOTIFICATION_ID),
                 eq(UserHandle.ALL));
 
@@ -1093,7 +1121,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         // Verify notification is cancelled
         verify(mMockNotificationManager).cancelAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(UPSELL_NOTIFICATION_TAG),
                 eq(SatelliteController.NOTIFICATION_ID),
                 eq(UserHandle.ALL));
 
@@ -1226,7 +1254,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         // 3. Verify that notification is displayed immediately
         verify(mMockNotificationManager).notifyAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(UPSELL_NOTIFICATION_TAG),
                 eq(SatelliteController.NOTIFICATION_ID),
                 any(),
                 eq(UserHandle.ALL)
@@ -1339,7 +1367,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         // 4. Verify that notification is displayed
         verify(mMockNotificationManager).notifyAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(UPSELL_NOTIFICATION_TAG),
                 eq(SatelliteController.NOTIFICATION_ID),
                 any(),
                 eq(UserHandle.ALL)
@@ -1422,7 +1450,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         // 4. Verify that notification is displayed
         verify(mMockNotificationManager).notifyAsUser(
-                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(UPSELL_NOTIFICATION_TAG),
                 eq(SatelliteController.NOTIFICATION_ID),
                 any(),
                 eq(UserHandle.ALL)
@@ -1868,6 +1896,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
             return mSystemProperties.get(key);
         }
     }
+
+
 
     protected static void logd(String s) {
         Log.d(TAG, s);

@@ -45,6 +45,7 @@ import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
+import android.service.notification.StatusBarNotification;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellIdentity;
 import android.telephony.CellInfo;
@@ -125,7 +126,7 @@ public class UpsellNotificationController extends Handler {
 
     /** Notification constants */
     private static final int NOTIFICATION_ID = SatelliteController.NOTIFICATION_ID;
-    private static final String NOTIFICATION_TAG = SatelliteController.NOTIFICATION_TAG;
+    private static final String NOTIFICATION_TAG = "SatelliteUpsell";
     private static final String NOTIFICATION_CHANNEL = SatelliteController.NOTIFICATION_CHANNEL;
     private static final String NOTIFICATION_CHANNEL_ID =
             SatelliteController.NOTIFICATION_CHANNEL_ID;
@@ -372,6 +373,14 @@ public class UpsellNotificationController extends Handler {
         registerCarrierConfigChangeListener();
         registerNotificationInteractionReceiver();
         registerWifiConnectivityCallback();
+
+        // When the phone process crashes and restarts, or during a system reboot,
+        // clear orphan upsell notification from previous run.
+        if (mNotificationManager != null) {
+            logd("init: Cancel orphan upsell notification from previous run");
+            mNotificationManager.cancelAsUser(
+                    NOTIFICATION_TAG, NOTIFICATION_ID, UserHandle.ALL);
+        }
     }
 
     /** Registers a network callback to monitor Wi-Fi connectivity changes in real-time */
@@ -480,7 +489,7 @@ public class UpsellNotificationController extends Handler {
         filter.addAction(ACTION_UPSELL_DISMISSED);
         filter.addAction(ACTION_UPSELL_SUPPRESSED);
         mContext.registerReceiver(mNotificationInteractionBroadcastReceiver, filter,
-                Context.RECEIVER_EXPORTED);
+                Context.RECEIVER_NOT_EXPORTED);
         logd("registerNotificationInteractionReceiver registered.");
     }
 
@@ -630,10 +639,6 @@ public class UpsellNotificationController extends Handler {
         if (isAirplaneModeOn()) {
             logd("getUpsellEligibilityStatus: INELIGIBLE_AIRPLANE_MODE");
             return SatelliteUpsellNotificationEligibility.INELIGIBLE_AIRPLANE_MODE;
-        }
-        if (mIsWifiConnected.get()) {
-            logd("getUpsellEligibilityStatus: INELIGIBLE_WIFI_ON");
-            return SatelliteUpsellNotificationEligibility.INELIGIBLE_WIFI_ON;
         }
         if (hasActiveSatellitePlan(subId)) {
             logd("getUpsellEligibilityStatus: INELIGIBLE_ALREADY_HAS_PLAN");
@@ -928,7 +933,6 @@ public class UpsellNotificationController extends Handler {
                         + satellitePurchaseAppPackage);
             }
         }
-
         Notification.Builder builder = new Notification.Builder(mContext, NOTIFICATION_CHANNEL_ID)
                 // TODO (b/473657577): Update with final strings once available.
                 .setContentTitle(mContext.getString(R.string.satellite_upsell_notification_title))
@@ -1312,10 +1316,7 @@ public class UpsellNotificationController extends Handler {
     private void handleEventSatelliteUpsellTnRestoredStabilityTimerExpired(int subId) {
         SatelliteUpsellNotificationEligibility currentStatus = getUpsellEligibilityStatus(subId);
         logd("Current eligibility status after TN stability timer: " + currentStatus);
-        if ((currentStatus == SatelliteUpsellNotificationEligibility
-                .INELIGIBLE_CELLULAR_IN_SERVICE)
-                || (currentStatus == SatelliteUpsellNotificationEligibility
-                .INELIGIBLE_WIFI_ON)) {
+        if (currentStatus != SatelliteUpsellNotificationEligibility.ELIGIBLE) {
             cancelSatelliteUpsellNotification(subId);
         }
     }
