@@ -80,9 +80,9 @@ import android.hardware.radio.V1_0.SsInfoData;
 import android.hardware.radio.V1_0.StkCcUnsolSsResult;
 import android.hardware.radio.V1_0.SuppSvcNotification;
 import android.hardware.radio.V1_6.IRadioIndication;
-import android.hardware.radio.network.NetworkSecurityEvent;
 import android.hardware.radio.V1_6.PhonebookRecordInfo;
 import android.hardware.radio.V1_6.PhysicalChannelConfig.Band;
+import android.hardware.radio.network.NetworkSecurityEvent;
 import android.os.AsyncResult;
 import android.os.RemoteException;
 import android.sysprop.TelephonyProperties;
@@ -524,6 +524,7 @@ public class RadioIndication extends IRadioIndication.Stub {
                 mRil.riljLog("newSecureSms: secure sms feature is disabled.");
             }
             newSms(indicationType, pdu);
+            return;
         }
         mRil.processIndication(HAL_SERVICE_RADIO, indicationType);
 

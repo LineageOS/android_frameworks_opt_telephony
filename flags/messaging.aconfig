@@ -63,9 +63,10 @@ flag {
  }
 }
 
-# OWNER=braydenhass TARGET=26Q2
+# OWNER=braydenhass TARGET=26Q4
 flag {
     name: "sms_network_security_events"
+    is_exported: true
     namespace: "telephony"
     description: "Guard system API for SMS network security events."
     bug: "407790397"

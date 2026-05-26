@@ -28,6 +28,7 @@ import android.os.Looper;
 import android.os.Message;
 import android.os.SystemProperties;
 import android.provider.Telephony.Sms.Intents;
+import android.telephony.NetworkSecurityEvent;
 
 import com.android.ims.ImsManager;
 import com.android.internal.telephony.CommandsInterface;
@@ -163,6 +164,12 @@ public class GsmInboundSmsHandler extends InboundSmsHandler {
     protected int dispatchMessageRadioSpecific(SmsMessageBase smsb, @SmsSource int smsSource,
             int token) {
         SmsMessage sms = (SmsMessage) smsb;
+        NetworkSecurityEvent event = null;
+        boolean flagEnabled = mFeatureFlags.smsNetworkSecurityEvents();
+        if (flagEnabled) {
+            event = sms.getNetworkSecurityEvent();
+            log("GsmInboundSmsHandler dispatchMessageRadioSpecific: event=" + event);
+        }
 
         if (sms.isTypeZero()) {
             // Some carriers will send visual voicemail SMS as type zero.
@@ -210,7 +217,7 @@ public class GsmInboundSmsHandler extends InboundSmsHandler {
             return Intents.RESULT_SMS_OUT_OF_MEMORY;
         }
 
-        return dispatchNormalMessage(smsb, smsSource);
+        return dispatchNormalMessage(smsb, smsSource, event);
     }
 
     private void updateMessageWaitingIndicator(int voicemailCount) {
