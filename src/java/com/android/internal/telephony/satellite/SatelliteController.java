@@ -2404,14 +2404,6 @@ public class SatelliteController extends Handler {
             case CMD_EVALUATE_CARRIER_ROAMING_NTN_ELIGIBILITY_CHANGE: {
                 plogd("CMD_EVALUATE_CARRIER_ROAMING_NTN_ELIGIBILITY_CHANGE");
                 evaluateCarrierRoamingNtnEligibilityChange();
-                boolean eligible = isCarrierRoamingNtnEligible(getSatellitePhone());
-                plogd("CMD_EVALUATE_CARRIER_ROAMING_NTN_ELIGIBILITY_CHANGE: eligible=" + eligible);
-                int selectedSatelliteSubId = getSelectedSatelliteSubId();
-                Phone phone = SatelliteServiceUtils.getPhone(selectedSatelliteSubId);
-                if (eligible) {
-                    setLastNotifiedNtnEligibility(eligible);
-                    phone.notifyCarrierRoamingNtnEligibleStateChanged(eligible);
-                }
                 break;
             }
 
