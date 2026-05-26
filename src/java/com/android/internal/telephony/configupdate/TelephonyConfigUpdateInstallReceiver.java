@@ -199,6 +199,17 @@ public class TelephonyConfigUpdateInstallReceiver extends ConfigUpdateInstallRec
                 }
             }
 
+            Integer connectHysteresisSec = satelliteConfig
+                    .getConnectHysteresisSecByCarrierId(carrierId);
+            if (connectHysteresisSec != null) {
+                if (connectHysteresisSec < 0) {
+                    Log.e(TAG, "found invalid connectHysteresisSec : " + connectHysteresisSec);
+                    mConfigUpdaterMetricsStats.reportCarrierConfigError(SatelliteConstants
+                            .CONFIG_UPDATE_RESULT_CARRIER_DATA_INVALID_CONNECT_HYSTERESIS);
+                    return false;
+                }
+            }
+
             Integer ntnConnectType = satelliteConfig
                     .getSatelliteNtnConnectTypeByCarrierId(carrierId);
             if (ntnConnectType != null) {

@@ -439,6 +439,18 @@ public class TelephonyConfigUpdateInstallReceiverTest extends TelephonyTest {
                 .getSatelliteEntitlementServerUrlByCarrierId(anyInt());
         assertTrue(spyReceiver
                 .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check invalid ConnectHysteresisSec (Invalid - negative)
+        doReturn(-1).when(mockConfig)
+                .getConnectHysteresisSecByCarrierId(anyInt());
+        assertFalse(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check normal ConnectHysteresisSec (Valid)
+        doReturn(10).when(mockConfig)
+                .getConnectHysteresisSecByCarrierId(anyInt());
+        assertTrue(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
     }
 
     @Test
