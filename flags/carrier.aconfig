@@ -33,3 +33,14 @@ flag {
         purpose: PURPOSE_FEATURE
     }
 }
+
+# OWNER=mloh TARGET=26Q4
+flag {
+    name: "carrier_privilege_segmentation"
+    namespace: "telephony"
+    description: "Enable granular category/segment-based filtering for carrier API privileges."
+    bug: "509967622"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
