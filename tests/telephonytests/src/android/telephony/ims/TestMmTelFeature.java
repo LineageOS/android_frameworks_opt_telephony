@@ -44,6 +44,11 @@ public class TestMmTelFeature extends MmTelFeature {
         super(Runnable::run);
     }
 
+    public TestMmTelFeature(android.content.Context context) {
+        super(Runnable::run);
+        mContext = context;
+    }
+
     private final TestImsCallSession mCallSession = new TestImsCallSession();
     private class TestImsCallSession extends ImsCallSessionImplBase {
 
