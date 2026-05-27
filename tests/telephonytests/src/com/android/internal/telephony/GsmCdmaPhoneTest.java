@@ -3598,4 +3598,25 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         assertEquals("123456789012345", mPhoneUT.getDeviceId());
         assertEquals("123456789012345", mPhoneUT.getImei());
     }
+    @Test
+    @SmallTest
+    public void testSendDialerSpecialCode() {
+        mPhoneUT.sendDialerSpecialCode("4636");
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, times(2)).sendBroadcastAsUser(intentCaptor.capture(), eq(UserHandle.ALL));
+
+        List<Intent> intents = intentCaptor.getAllValues();
+        assertEquals(2, intents.size());
+
+        Intent intent1 = intents.get(0);
+        assertEquals(TelephonyIntents.SECRET_CODE_ACTION, intent1.getAction());
+        assertEquals("android_secret_code://4636", intent1.getData().toString());
+        assertTrue((intent1.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) != 0);
+
+        Intent intent2 = intents.get(1);
+        assertEquals(TelephonyManager.ACTION_SECRET_CODE, intent2.getAction());
+        assertEquals("android_secret_code://4636", intent2.getData().toString());
+        assertTrue((intent2.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) != 0);
+    }
 }
