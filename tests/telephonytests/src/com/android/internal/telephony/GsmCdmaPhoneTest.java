@@ -3775,5 +3775,52 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         // Verify we didn't call dialGsm
         verify(mCT, never()).dialGsm(anyString(), any(PhoneInternalInterface.DialArgs.class));
     }
+
+    @Test
+    public void testUpdateVoNrSettings_visibilityFalse_ignoresUserPreference() throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreVonrUserPreferenceWhenToggleHidden();
+        mPhoneUT.mCi = mMockCi;
+
+        // SIM loaded
+        doReturn(IccCardConstants.State.LOADED).when(mUiccProfile).getState();
+        doReturn(mUiccProfile).when(mUiccController).getUiccProfileForPhone(anyInt());
+
+        PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
+        setIsCarrierConfigForIdentifiedCarrier(bundle, true);
+        bundle.putBoolean(CarrierConfigManager.KEY_VONR_ENABLED_BOOL, true);
+        bundle.putBoolean(CarrierConfigManager.KEY_VONR_SETTING_VISIBILITY_BOOL, false);
+        bundle.putBoolean(CarrierConfigManager.KEY_VONR_ON_BY_DEFAULT_BOOL, true);
+        addRadioCapabilities(new HashSet<>());
+
+        SubscriptionInfoInternal si = new SubscriptionInfoInternal.Builder()
+                .setId(1)
+                .setNrAdvancedCallingEnabled(0)
+                .build();
+        doReturn(si).when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());
+
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
+        processAllMessages();
+
+        // Verify that when KEY_VONR_SETTING_VISIBILITY_BOOL is false, user preference (0 / OFF)
+        // is ignored and KEY_VONR_ON_BY_DEFAULT_BOOL (true) is used instead.
+        verify(mMockCi, times(1)).setVoNrEnabled(eq(true), any(), any());
+
+        // Test with KEY_VONR_ON_BY_DEFAULT_BOOL as false and user preference as ON (1)
+        org.mockito.Mockito.clearInvocations(mMockCi);
+        bundle.putBoolean(CarrierConfigManager.KEY_VONR_ON_BY_DEFAULT_BOOL, false);
+
+        si = new SubscriptionInfoInternal.Builder()
+                .setId(1)
+                .setNrAdvancedCallingEnabled(1)
+                .build();
+        doReturn(si).when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());
+
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
+        processAllMessages();
+
+        // Verify that user preference (1 / ON) is ignored and KEY_VONR_ON_BY_DEFAULT_BOOL (false)
+        // is used instead.
+        verify(mMockCi, times(1)).setVoNrEnabled(eq(false), any(), any());
+    }
 }
 
