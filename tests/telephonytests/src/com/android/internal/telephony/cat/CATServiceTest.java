@@ -51,6 +51,7 @@ import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 
 import com.android.internal.telephony.ProxyController;
+import com.android.internal.telephony.SMSDispatcher;
 import com.android.internal.telephony.SimulatedCommands;
 import com.android.internal.telephony.SmsController;
 import com.android.internal.telephony.TelephonyTest;
@@ -146,6 +147,8 @@ public class CATServiceTest extends TelephonyTest {
     @Before
     public void setUp() throws Exception {
         super.setUp(getClass().getSimpleName());
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_sms_tp_mr_handling, true);
         mRilMessageDecoder = mock(RilMessageDecoder.class);
         mIccFileHandler = mock(IccFileHandler.class);
         mSmsController = mock(SmsController.class);
@@ -586,6 +589,39 @@ public class CATServiceTest extends TelephonyTest {
 
         // Verify that sendUssdRequest was NOT called on TelephonyManager
         verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+    }
+
+    @Test
+    public void testSendSTKSmsTpMrHandling_Enabled_3gpp_SubmitPdu() throws Exception {
+        TextMessage textMsg = createTextMessage();
+        textMsg.text = "test";
+        TextMessage destAddr = createTextMessage();
+        destAddr.text = "12345";
+        byte[] rawTpdu = new byte[] { 0x01, 0x00, 0x03 }; // SUBMIT PDU
+        SendSMSParams cmdPrms = new SendSMSParams(mCommandDetails, textMsg, destAddr, null,
+                rawTpdu);
+
+        when(mProxyController.getSmsController()).thenReturn(mSmsController);
+        replaceInstance(ProxyController.class, "sProxyController", null, mProxyController);
+
+        SubscriptionManager sm = mContext.getSystemService(SubscriptionManager.class);
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(1).when(subInfo).getSubscriptionId();
+        doReturn(subInfo).when(sm).getActiveSubscriptionInfoForSimSlotIndex(anyInt());
+
+        when(mFeatureFlags.stkSmsTpMrHandling()).thenReturn(true);
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_sms_tp_mr_handling, true);
+        when(mSmsDispatchersController.is3gppFormatAndSmsSubmitOrCommandPdu(any()))
+                .thenReturn(true);
+        SMSDispatcher mockGsmDispatcher = mock(SMSDispatcher.class);
+        when(mSmsDispatchersController.getGsmDispatcher()).thenReturn(mockGsmDispatcher);
+        when(mockGsmDispatcher.nextMessageRef()).thenReturn(25);
+
+        mCatService.sendStkSms(cmdPrms);
+        verify(mSmsController, Mockito.times(1)).sendRawPduForSubscriber(anyInt(),
+                anyString(), anyString(), nullable(String.class), any(byte[].class), any(), any());
+        assertEquals(25, cmdPrms.mRawTpdu[1]);
     }
 
     private TextMessage createTextMessage() {

@@ -50,9 +50,14 @@ import android.telephony.ims.feature.ImsFeature;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CommandsInterface;
+import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
+import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.ProxyController;
+import com.android.internal.telephony.SMSDispatcher;
+import com.android.internal.telephony.SmsConstants;
 import com.android.internal.telephony.SmsController;
+import com.android.internal.telephony.SmsDispatchersController;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.FeatureFlagsImpl;
 import com.android.internal.telephony.flags.Flags;
@@ -129,6 +134,7 @@ public class CatService extends Handler implements AppInterface {
     private boolean mStkAppInstalled = false;
     private boolean mSupportSendUssd = false;
     private boolean mSupportSetUpCall = false;
+    private boolean mSupportStkSmsTpMrHandling = false;
 
     @UnsupportedAppUsage
     private UiccController mUiccController;
@@ -198,6 +204,12 @@ public class CatService extends Handler implements AppInterface {
                     com.android.internal.R.bool.config_stk_set_up_call_by_telephony);
         } catch (NotFoundException e) {
             CatLog.e(this, "config_stk_set_up_call_by_telephony resource is not found");
+        }
+        try {
+            mSupportStkSmsTpMrHandling = mContext.getResources().getBoolean(
+                    com.android.internal.R.bool.config_stk_sms_tp_mr_handling);
+        } catch (NotFoundException e) {
+            CatLog.e(this, "config_stk_sms_tp_mr_handling resource is not found");
         }
         CatLog.d(this, "Support SEND USSD:" + mSupportSendUssd
                 + " Support SET UP CALL:" + mSupportSetUpCall);
@@ -550,7 +562,8 @@ public class CatService extends Handler implements AppInterface {
                  */
                 if (cmdParams instanceof SendSMSParams) {
                     sendStkSms((SendSMSParams) cmdParams);
-                    return;
+                    // Execution must continue to broadcast the intent to the STK application to
+                    // display the alpha identifier popup to the user.
                 } else {
                     if ((((DisplayTextParams) cmdParams).mTextMsg.text != null)
                             && (((DisplayTextParams) cmdParams).mTextMsg.text.equals(
@@ -705,6 +718,19 @@ public class CatService extends Handler implements AppInterface {
         ProxyController proxyController = ProxyController.getInstance(
                 mContext, mFeatureFlags);
         SmsController smsController = proxyController.getSmsController();
+
+        if (mFeatureFlags.stkSmsTpMrHandling() && mSupportStkSmsTpMrHandling) {
+            Phone phone = PhoneFactory.getPhone(mSlotId);
+            // TODO(b/517547666): Create an API to get the next message reference.
+            SmsDispatchersController sdc = phone != null
+                    && phone.getIccSmsInterfaceManager() != null
+                    ? phone.getIccSmsInterfaceManager().mDispatchersController : null;
+            if (sdc != null && sdc.is3gppFormatAndSmsSubmitOrCommandPdu(cmdParams.mRawTpdu)
+                    && sdc.getGsmDispatcher() != null) {
+                cmdParams.mRawTpdu[1] = (byte) sdc.getGsmDispatcher().nextMessageRef();
+            }
+        }
+
         smsController.sendRawPduForSubscriber(subInfo.getSubscriptionId(),
                 mContext.getOpPackageName(), destAddr, cmdParams.mSmscAddress, cmdParams.mRawTpdu,
                 sentPendingIntent, deliveryPendingIntent);
