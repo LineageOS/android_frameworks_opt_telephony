@@ -523,7 +523,7 @@ public abstract class SMSDispatcher extends Handler {
      *
      * @return messageRef TP message Reference value
      */
-    public int nextMessageRef() {
+    public synchronized int nextMessageRef() {
         if (!isMessageRefIncrementViaTelephony()) {
             return 0;
         }
@@ -2108,6 +2108,11 @@ public abstract class SMSDispatcher extends Handler {
 
         HashMap<String, Object> map = getSmsTrackerMap(destAddr, scAddr, -1, null, submitPdu);
         String format = getFormat();
+        int messageRef = 0;
+        if (mFeatureFlags.stkSmsTpMrHandling()
+                && mSmsDispatchersController.is3gppFormatAndSmsSubmitOrCommandPdu(pdu)) {
+            messageRef = pdu[1] & 0xFF;
+        }
         SmsTracker tracker;
         if (mFeatureFlags.skipStkShortCodeCheck()) {
             tracker = getSmsTracker(callingPackage, callingUser, map, sentIntent,
@@ -2115,14 +2120,14 @@ public abstract class SMSDispatcher extends Handler {
                     null /*fullMessageText*/, false /*isText*/,
                     true /*persistMessage*/, SMS_MESSAGE_PRIORITY_NOT_SPECIFIED,
                     SMS_MESSAGE_PERIOD_NOT_SPECIFIED, false /*isForVvm*/, 0L /* messageId */,
-                    0 /* messageRef */, true /*skipShortCodeDestAddrCheck*/,
+                    messageRef, true /*skipShortCodeDestAddrCheck*/,
                     PendingRequest.getNextUniqueMessageId(), uid);
         } else {
             tracker = getSmsTracker(callingPackage, callingUser, map, sentIntent,
                     deliveryIntent, format, null /*messageUri*/, false /*expectMore*/,
                     null /*fullMessageText*/, false /*isText*/,
                     true /*persistMessage*/, false /*isForVvm*/, 0L /* messageId */,
-                    0 /* messageRef */, PendingRequest.getNextUniqueMessageId(), uid);
+                    messageRef, PendingRequest.getNextUniqueMessageId(), uid);
 
         }
         sendSubmitPdu(tracker);
