@@ -4705,10 +4705,12 @@ public class SatelliteController extends Handler {
     private int getCarrierRoamingNtnConnectTypeForPlmn(int subId, String plmn) {
         plogd("getCarrierRoamingNtnConnectTypeForPlmn: subId=" + subId + ", plmn=" + plmn);
         // get from configupdater
-        Integer ntnConnectTypePerPlmnViaConfigUpdater =
+        int ntnConnectTypePerPlmnViaConfigUpdater =
                 getNtnConnectTypeViaConfigupdater(subId, plmn);
-        if (ntnConnectTypePerPlmnViaConfigUpdater != null) {
-            logd("getCarrierRoamingNtnConnectTypeForPlmn: ntnConnectTypePerPlmnViaConfigUpdater="
+        if (ntnConnectTypePerPlmnViaConfigUpdater
+                != CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN) {
+            plogd("getCarrierRoamingNtnConnectTypeForPlmn: "
+                    + "ntnConnectTypePerPlmnViaConfigUpdater="
                     + ntnConnectTypePerPlmnViaConfigUpdater);
             return ntnConnectTypePerPlmnViaConfigUpdater;
         }
@@ -4728,6 +4730,39 @@ public class SatelliteController extends Handler {
         return plmnSpecificConfig.getInt(
                         CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
                         CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN);
+    }
+
+    private int getEmergencyCallToSatelliteHandoverTypeForPlmn(int subId, String plmn) {
+        plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: subId=" + subId + ", plmn=" + plmn);
+        // get from configupdater
+        int handoverTypePerPlmnViaConfigUpdater =
+                getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater(subId, plmn);
+        if (handoverTypePerPlmnViaConfigUpdater
+                != SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN) {
+            plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: "
+                    + "handoverTypePerPlmnViaConfigUpdater="
+                    + handoverTypePerPlmnViaConfigUpdater);
+            return handoverTypePerPlmnViaConfigUpdater;
+        }
+
+        // get from carrierconfig
+        PersistableBundle perPlmnConfigs = getPersistableBundle(subId)
+                .getPersistableBundle(CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE);
+        if (perPlmnConfigs == null) {
+            plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: "
+                    + "perPlmnConfigs is null");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+        PersistableBundle plmnSpecificConfig = perPlmnConfigs.getPersistableBundle(plmn);
+        if (plmnSpecificConfig == null) {
+            plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: "
+                    + "plmnSpecificConfig is null");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+        return plmnSpecificConfig.getInt(
+                CarrierConfigManager
+                        .KEY_CARRIER_ROAMING_NTN_EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_INT,
+                SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN);
     }
 
     /**
@@ -8018,29 +8053,57 @@ public class SatelliteController extends Handler {
         return mSatelliteTechPerPlmnForActiveSubId.getOrDefault(subId, new HashMap<>());
     }
 
-    @Nullable
-    private Integer getNtnConnectTypeViaConfigupdater(int subId, String plmn) {
+    private int getNtnConnectTypeViaConfigupdater(int subId, String plmn) {
         if (TextUtils.isEmpty(plmn)) {
-            logd("getNtnConnectTypeViaConfigupdater: return null (empty plmn)");
-            return null;
+            logd("getNtnConnectTypeViaConfigupdater: return UNKNOWN (empty plmn)");
+            return CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
         }
 
         SatelliteConfig satelliteConfig = getSatelliteConfig();
         if (satelliteConfig == null) {
-            logd("getNtnConnectTypeViaConfigupdater: return null (satelliteConfig is null)");
-            return null;
+            logd("getNtnConnectTypeViaConfigupdater: return UNKNOWN (satelliteConfig is null)");
+            return CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
         }
 
         SatelliteConfig.PlmnConfig plmnConfig =
                 satelliteConfig.getSatellitePlmnConfigBySubId(subId, plmn);
 
         if (plmnConfig == null) {
-            logd("getNtnConnectTypeViaConfigupdater: return null (plmnConfig is null)");
-            return null;
+            logd("getNtnConnectTypeViaConfigupdater: return UNKNOWN (plmnConfig is null)");
+            return CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
         }
 
         plogd("getNtnConnectTypeViaConfigupdater: connectType=" + plmnConfig.getNtnConnectType());
         return plmnConfig.getNtnConnectType();
+    }
+
+    private int getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater(
+            int subId, String plmn) {
+        if (TextUtils.isEmpty(plmn)) {
+            logd("getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater: "
+                    + "return UNKNOWN (empty plmn)");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+
+        SatelliteConfig satelliteConfig = getSatelliteConfig();
+        if (satelliteConfig == null) {
+            logd("getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater: "
+                    + "return UNKNOWN (satelliteConfig is null)");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+
+        SatelliteConfig.PlmnConfig plmnConfig =
+                satelliteConfig.getSatellitePlmnConfigBySubId(subId, plmn);
+
+        if (plmnConfig == null) {
+            logd("getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater: "
+                    + "return UNKNOWN (plmnConfig is null)");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+
+        plogd("getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater: handoverType="
+                + plmnConfig.getNtnEmergencyCallToSatelliteHandover());
+        return plmnConfig.getNtnEmergencyCallToSatelliteHandover();
     }
 
 
@@ -8060,50 +8123,33 @@ public class SatelliteController extends Handler {
             return;
         }
 
-        plogd("updateCurrentSatellitePerPlmnConfiguration: device is in NTN mode, with subId: "
-            + subId + " with plmn: " + plmn);
+        plogd("updateCurrentSatellitePerPlmnConfiguration: device is in NTN mode, subId="
+            + subId + ", plmn=" + plmn);
 
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = plmn;
         config.currentSatelliteTechnology = currentSatelliteTechnology;
 
+        // 1. Get handover type (ConfigUpdater takes precedence, falls back to CarrierConfig)
+        config.handoverType =
+                getEmergencyCallToSatelliteHandoverTypeForPlmn(subId, plmn);
+
+        // 2. Get connect type (ConfigUpdater takes precedence, falls back to CarrierConfig)
+        config.connectType = getCarrierRoamingNtnConnectTypeForPlmn(subId, plmn);
+
+        // 3. Get supported technologies (only available in CarrierConfig)
         PersistableBundle perPlmnConfigs = getPersistableBundle(subId).getPersistableBundle(
             CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE);
-        PersistableBundle plmnSpecificConfig = perPlmnConfigs.getPersistableBundle(plmn);
-        if (plmnSpecificConfig == null) {
-            plogd("updateCurrentSatellitePerPlmnConfiguration: plmnSpecificConfig is null");
-            Integer ntnConnectTypePerPlmnViaConfigupdater =
-                    getNtnConnectTypeViaConfigupdater(subId, plmn);
-            if (ntnConnectTypePerPlmnViaConfigupdater != null) {
-                logd("updateCurrentSatellitePerPlmnConfiguration: "
-                        + "ntnConnectTypePerPlmnViaConfigupdater="
-                        + ntnConnectTypePerPlmnViaConfigupdater);
-                config.connectType = ntnConnectTypePerPlmnViaConfigupdater;
-            } else {
-                config.connectType = CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
-            }
-            mCurrentSatellitePerPlmnConfigurations.put(subId, config);
-            return;
-        }
-
-        config.handoverType =
-                plmnSpecificConfig.getInt(
-                        CarrierConfigManager
-                            .KEY_CARRIER_ROAMING_NTN_EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_INT,
-                        SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN);
-
-        if (config.connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN) {
-            config.connectType = getCarrierRoamingNtnConnectTypeForPlmn(subId, plmn);
-            plogd("updateCurrentSatellitePerPlmnConfiguration: using CarrierConfig for subId="
-                    + subId + ", plmn=" + plmn + ", connectType=" + config.connectType);
-        }
-
-        int[] supportedSatelliteTechs = plmnSpecificConfig.getIntArray(
-                CarrierConfigManager.KEY_SATELLITE_TECHNOLOGY_INT_ARRAY);
-        if (supportedSatelliteTechs != null) {
-            for (int satelliteTech : supportedSatelliteTechs) {
-                if (SatelliteServiceUtils.isSatelliteTechSupported(satelliteTech)) {
-                    config.supportedSatelliteTechs.add(satelliteTech);
+        PersistableBundle plmnSpecificConfig = (perPlmnConfigs != null)
+                ? perPlmnConfigs.getPersistableBundle(plmn) : null;
+        if (plmnSpecificConfig != null) {
+            int[] supportedSatelliteTechs = plmnSpecificConfig.getIntArray(
+                    CarrierConfigManager.KEY_SATELLITE_TECHNOLOGY_INT_ARRAY);
+            if (supportedSatelliteTechs != null) {
+                for (int satelliteTech : supportedSatelliteTechs) {
+                    if (SatelliteServiceUtils.isSatelliteTechSupported(satelliteTech)) {
+                        config.supportedSatelliteTechs.add(satelliteTech);
+                    }
                 }
             }
         }
@@ -8357,6 +8403,16 @@ public class SatelliteController extends Handler {
     }
 
     private long getSatelliteConnectionHysteresisTimeMillis(int subId) {
+        SatelliteConfig satelliteConfig = getSatelliteConfig();
+        if (satelliteConfig != null) {
+            Integer hysteresisSec = satelliteConfig.getConnectHysteresisSecBySubId(subId);
+            if (hysteresisSec != null) {
+                plogd("getSatelliteConnectionHysteresisTimeMillis: subId=" + subId
+                        + ", use satellite config hysteresis_sec=" + hysteresisSec);
+                return hysteresisSec * 1000L;
+            }
+        }
+
         PersistableBundle config = getPersistableBundle(subId);
         int hysteresis_sec = config.getInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT);
         logd("getSatelliteConnectionHysteresisTimeMillis: subId=" + subId

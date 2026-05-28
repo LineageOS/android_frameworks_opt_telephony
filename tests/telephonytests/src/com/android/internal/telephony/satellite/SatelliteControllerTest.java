@@ -5163,6 +5163,246 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testSatellitePerPlmnConfigurationUpdateViaConfigupdater() throws Exception {
+        when(mFeatureFlags.vzwAstSkyloFallback()).thenReturn(true);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+
+        // Mock ConfigUpdater for PLMN "00101"
+        SatelliteConfig.PlmnConfig mockPlmnConfig = mock(SatelliteConfig.PlmnConfig.class);
+        when(mockPlmnConfig.getPlmn()).thenReturn("00101");
+        when(mockPlmnConfig.getNtnConnectType()).thenReturn(
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        when(mockPlmnConfig.getNtnEmergencyCallToSatelliteHandover()).thenReturn(
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911);
+
+        when(mMockConfig.getSatellitePlmnConfigBySubId(eq(SUB_ID), eq("00101")))
+                .thenReturn(mockPlmnConfig);
+
+        doReturn(mSignalStrength).when(mPhone).getSignalStrength();
+        doReturn(mSignalStrength).when(mPhone2).getSignalStrength();
+        List<CellSignalStrength> cellSignalStrengthList = new ArrayList<>();
+        cellSignalStrengthList.add(mCellSignalStrength);
+        doReturn(cellSignalStrengthList).when(mSignalStrength).getCellSignalStrengths();
+        mSatelliteControllerUT.elapsedRealtime = 0;
+
+        // Device connects to auto satellite PLMN "00101"
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE,
+                new PersistableBundle());
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        invokeCarrierConfigChanged();
+
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        when(mServiceState.getOperatorNumeric()).thenReturn("00101");
+
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        SatellitePerPlmnConfiguration expectedConfig = new SatellitePerPlmnConfiguration();
+        expectedConfig.plmn = "00101";
+        expectedConfig.connectType = CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC;
+        expectedConfig.handoverType = EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911;
+
+        SatellitePerPlmnConfiguration actualConfig =
+                mSatelliteControllerUT.getSatellitePerPlmnConfiguration(SUB_ID);
+        assertNotNull(actualConfig);
+        assertEquals(expectedConfig.plmn, actualConfig.plmn);
+        assertEquals(expectedConfig.connectType, actualConfig.connectType);
+        assertEquals(expectedConfig.handoverType, actualConfig.handoverType);
+
+        assertEquals(
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911,
+                mSatelliteControllerUT
+                        .getCarrierRoamingNtnEmergencyCallToSatelliteHandoverType(SUB_ID));
+    }
+
+    @Test
+    public void testSatellitePerPlmnConfigurationUpdateViaConfigupdaterOverridesCarrierConfig()
+            throws Exception {
+        when(mFeatureFlags.vzwAstSkyloFallback()).thenReturn(true);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+
+        // 1. Setup CarrierConfig for PLMN "00101"
+        // ConnectType = MANUAL, HandoverType = SOS
+        PersistableBundle satelliteConfigsPerPlmnBundle = new PersistableBundle();
+        PersistableBundle plmnConfigBundle = new PersistableBundle();
+        plmnConfigBundle.putInt(
+                CarrierConfigManager
+                        .KEY_CARRIER_ROAMING_NTN_EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_INT,
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_SOS);
+        plmnConfigBundle.putInt(
+                CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+        satelliteConfigsPerPlmnBundle.putPersistableBundle("00101", plmnConfigBundle);
+
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE,
+                satelliteConfigsPerPlmnBundle);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        invokeCarrierConfigChanged();
+
+        // 2. Setup ConfigUpdater for PLMN "00101"
+        // ConnectType = AUTOMATIC, HandoverType = T911
+        SatelliteConfig.PlmnConfig mockPlmnConfig = mock(SatelliteConfig.PlmnConfig.class);
+        when(mockPlmnConfig.getPlmn()).thenReturn("00101");
+        when(mockPlmnConfig.getNtnConnectType()).thenReturn(
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        when(mockPlmnConfig.getNtnEmergencyCallToSatelliteHandover()).thenReturn(
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911);
+
+        when(mMockConfig.getSatellitePlmnConfigBySubId(eq(SUB_ID), eq("00101")))
+                .thenReturn(mockPlmnConfig);
+
+        doReturn(mSignalStrength).when(mPhone).getSignalStrength();
+        doReturn(mSignalStrength).when(mPhone2).getSignalStrength();
+        List<CellSignalStrength> cellSignalStrengthList = new ArrayList<>();
+        cellSignalStrengthList.add(mCellSignalStrength);
+        doReturn(cellSignalStrengthList).when(mSignalStrength).getCellSignalStrengths();
+        mSatelliteControllerUT.elapsedRealtime = 0;
+
+        // Device connects to satellite PLMN "00101"
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        when(mServiceState.getOperatorNumeric()).thenReturn("00101");
+
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify that ConfigUpdater values (AUTOMATIC, T911) are used
+        // instead of CarrierConfig (MANUAL, SOS)
+        SatellitePerPlmnConfiguration expectedConfig = new SatellitePerPlmnConfiguration();
+        expectedConfig.plmn = "00101";
+        expectedConfig.connectType = CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC;
+        expectedConfig.handoverType = EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911;
+
+        SatellitePerPlmnConfiguration actualConfig =
+                mSatelliteControllerUT.getSatellitePerPlmnConfiguration(SUB_ID);
+        assertNotNull(actualConfig);
+        assertEquals(expectedConfig.plmn, actualConfig.plmn);
+        assertEquals(expectedConfig.connectType, actualConfig.connectType);
+        assertEquals(expectedConfig.handoverType, actualConfig.handoverType);
+
+        assertEquals(
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911,
+                mSatelliteControllerUT
+                        .getCarrierRoamingNtnEmergencyCallToSatelliteHandoverType(SUB_ID));
+    }
+
+    @Test
+    public void testSatelliteConnectionHysteresisTimeViaConfigupdater() throws Exception {
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+
+        // Set carrier config hysteresis to 1 minute
+        mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 1 * 60);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair
+                : mCarrierConfigChangedListenerList) {
+            pair.first.execute(() -> pair.second.onCarrierConfigChanged(
+                    /*slotIndex*/ 0, /*subId*/ SUB_ID, /*carrierId*/ 0, /*specificCarrierId*/ 0)
+            );
+        }
+
+        // Set ConfigUpdater hysteresis to 2 minutes (takes precedence)
+        doReturn(2 * 60).when(mMockConfig).getConnectHysteresisSecBySubId(anyInt());
+
+        doReturn(mSignalStrength).when(mPhone).getSignalStrength();
+        doReturn(mSignalStrength).when(mPhone2).getSignalStrength();
+        List<CellSignalStrength> cellSignalStrengthList = new ArrayList<>();
+        cellSignalStrengthList.add(mCellSignalStrength);
+        doReturn(cellSignalStrengthList).when(mSignalStrength).getCellSignalStrengths();
+        processAllMessages();
+        mSatelliteControllerUT.elapsedRealtime = 0;
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+        verify(mPhone, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone2, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        clearInvocations(mPhone);
+        clearInvocations(mPhone2);
+
+        // Connect Phone2 to NTN
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        mSatelliteControllerUT.elapsedRealtime = 0;
+        assertTrue(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone2, times(1)).notifyCarrierRoamingNtnModeChanged(eq(true));
+        clearInvocations(mPhone);
+        clearInvocations(mPhone2);
+
+        // Disconnect Phone2 from NTN
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // 1.5 minutes later: within ConfigUpdater hysteresis (2 mins)
+        // but past carrier config hysteresis (1 min)
+        mSatelliteControllerUT.elapsedRealtime = 90 * 1000;
+        assertTrue(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone2, times(0)).notifyCarrierRoamingNtnModeChanged(anyBoolean());
+        clearInvocations(mPhone);
+        clearInvocations(mPhone2);
+
+        // 2.5 minutes later: past both hysteresis
+        mSatelliteControllerUT.elapsedRealtime = 150 * 1000;
+        moveTimeForward(150 * 1000);
+        processAllMessages();
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone2, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+    }
+
+    @Test
     public void testNotifyCarrierRoamingNtnSignalStrengthChanged() {
         sendSignalStrengthChangedEvent(mPhone.getPhoneId());
         processAllMessages();
