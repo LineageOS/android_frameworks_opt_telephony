@@ -1370,8 +1370,10 @@ public class CatService extends Handler implements AppInterface {
                             }
 
                             SubscriptionInfo subInfo = getSubscriptionInfo(mSlotId);
-                            if (subInfo == null) {
-                                CatLog.d(this, "Subscription info is null");
+                            if (subInfo == null
+                                    || subInfo.getSubscriptionId()
+                                            == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                                CatLog.e(this, "Invalid subscription info");
                                 sendTerminalResponse(cmdDet, ResultCode.CMD_DATA_NOT_UNDERSTOOD,
                                         false, 0, null);
                                 mCurrntCmd = null;

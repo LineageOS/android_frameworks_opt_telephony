@@ -43,6 +43,7 @@ public class SetUpCallCommandHandler extends Handler {
     private final Handler mCaller;
     private final Context mContext;
     private final int mSubId;
+    private final TelephonyManager mTelephonyManager;
 
     private CallStateCallback mCallback;
     private CatCmdMessage.CallSettings mSettings;
@@ -55,6 +56,7 @@ public class SetUpCallCommandHandler extends Handler {
         mCaller = caller;
         mContext = context;
         mSubId = subId;
+        mTelephonyManager = TelephonyManager.from(mContext).createForSubscriptionId(mSubId);
     }
 
     /**
@@ -73,7 +75,7 @@ public class SetUpCallCommandHandler extends Handler {
         mSettings = settings;
         mCallback = new CallStateCallback();
         try {
-            TelephonyManager.from(mContext).registerTelephonyCallback(super::post, mCallback);
+            mTelephonyManager.registerTelephonyCallback(super::post, mCallback);
         } catch (IllegalStateException e) {
             CatLog.e(this, "Failed to register TelephonyCallback: " + e.getMessage());
             mCallback = null;
@@ -84,7 +86,7 @@ public class SetUpCallCommandHandler extends Handler {
             startRedialTimer(settings.duration);
         }
         if (settings.setUpCallType == CatCmdMessage.SetUpCallType.DISCONNECT_ALL_OTHERS
-                && TelephonyManager.from(mContext).getCallStateForSubscription()
+                && mTelephonyManager.getCallStateForSubscription()
                         != TelephonyManager.CALL_STATE_IDLE) {
             CatLog.d(this, "Wait for disconnecting other calls");
             disconnectAll();
@@ -95,7 +97,7 @@ public class SetUpCallCommandHandler extends Handler {
     }
 
     private void dial(CatCmdMessage.CallSettings settings) {
-        final PhoneAccountHandle handle = getPhoneAccountHandle();
+        final PhoneAccountHandle handle = mTelephonyManager.getPhoneAccountHandle();
         if (handle == null) {
             CatLog.e(this, "No PhoneAccountHandle found for subId: " + mSubId);
             finishAndNotifyResult(ResultCode.TERMINAL_CRNTLY_UNABLE_TO_PROCESS);
@@ -168,16 +170,12 @@ public class SetUpCallCommandHandler extends Handler {
         CatLog.d(this, "Finishing with result: " + resultCode);
         stopRedialTimer();
         if (mCallback != null) {
-            TelephonyManager.from(mContext).unregisterTelephonyCallback(mCallback);
+            mTelephonyManager.unregisterTelephonyCallback(mCallback);
             mCallback = null;
         }
 
         mCaller.obtainMessage(CatService.MSG_ID_NOTIFY_COMMAND_RESULT, resultCode)
                 .sendToTarget();
-    }
-
-    private PhoneAccountHandle getPhoneAccountHandle() {
-        return TelephonyManager.from(mContext).getPhoneAccountHandleForSubscriptionId(mSubId);
     }
 
     private class CallStateCallback extends TelephonyCallback implements
