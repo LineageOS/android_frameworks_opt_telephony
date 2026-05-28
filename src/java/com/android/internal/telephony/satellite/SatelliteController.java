@@ -5086,10 +5086,17 @@ public class SatelliteController extends Handler {
 
         Long lastDisconnectedTime = mLastSatelliteDisconnectedTimesMillis.get(subId);
         if (lastDisconnectedTime == null) {
-            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
-                    + " lastDisconnectedTime=null");
-            resetCarrierRoamingSatelliteModeParams(subId);
-            return false;
+            if (mWasSatelliteConnectedViaCarrier.getOrDefault(subId, false)) {
+                logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                        + " transient state, setting lastDisconnectedTime to now");
+                mLastSatelliteDisconnectedTimesMillis.put(subId, getElapsedRealtime());
+                return true;
+            } else {
+                logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                        + " lastDisconnectedTime=null");
+                resetCarrierRoamingSatelliteModeParams(subId);
+                return false;
+            }
         }
 
         long satelliteConnectionHysteresisTime = getSatelliteConnectionHysteresisTimeMillis(subId);
@@ -5101,7 +5108,10 @@ public class SatelliteController extends Handler {
                     + ", hysteresisMillis=" + satelliteConnectionHysteresisTime);
             return true;
         } else {
-            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+            logd(
+                    "isInSatelliteModeForCarrierRoaming: "
+                            + "subId:"
+                            + subId
                             + " is not connected to satellite within hysteresis time."
                             + " elapsedMillis=" + elapsedMillis
                             + ", hysteresisMillis=" + satelliteConnectionHysteresisTime
