@@ -172,3 +172,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=tgunn TARGET=26Q3
+flag {
+    name: "propagate_conference_video_state_to_participants"
+    namespace: "telephony"
+    description: "Synchronize conference participant video state with conference host connection."
+    bug: "516602296"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
