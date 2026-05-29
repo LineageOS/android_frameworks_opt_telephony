@@ -3318,27 +3318,6 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
     }
 
-    // This test only validates whether the keyCarrier2gToggle flag is functional by disabling it.
-    // If the flag is removed from the system, we should remove these test cases.
-    @Test
-    public void testUpdateDefaultEnable2gSettings_disabledFlagKeyCarrier2gToggle()
-            throws Exception {
-        mPhoneUT.mCi = mMockCi;
-        int subId = 1;
-        doReturn(subId).when(mSubscriptionManagerService).getSubId(anyInt());
-        doReturn(false).when(mFeatureFlags).keyCarrier2gToggle();
-        RadioInterfaceCapabilityController radioController = mock(
-                RadioInterfaceCapabilityController.class);
-        replaceInstance(RadioInterfaceCapabilityController.class, "sInstance", null,
-                radioController);
-
-        // Update cc settings
-        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
-        processAllMessages();
-
-        verify(radioController, never()).getCapabilities();
-    }
-
     @Test
     public void testUpdateDefaultEnable2gSettings_InvalidSubcriptionId() throws Exception {
         doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
