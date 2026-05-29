@@ -554,7 +554,10 @@ public class UiccProfile extends IccCard {
         CharSequence oldSubName = subInfo.getDisplayName();
         String newCarrierName = mTelephonyManager.getSimOperatorName(subId);
 
-        if (!TextUtils.isEmpty(newCarrierName) && !newCarrierName.equals(oldSubName)) {
+        // Removed the !newCarrierName.equals(oldSubName) check to allow
+        // SubscriptionManagerService to update the source priority even
+        // if the display name string remains the same.
+        if (!TextUtils.isEmpty(newCarrierName)) {
             log("sim name[" + mPhoneId + "] = " + newCarrierName);
             SubscriptionManagerService.getInstance().setDisplayNameUsingSrc(
                     newCarrierName, subId, nameSource);

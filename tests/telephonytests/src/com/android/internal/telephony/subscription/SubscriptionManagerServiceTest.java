@@ -1212,6 +1212,38 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testSetDisplayNameUsingSrcSameNameHigherPriority() {
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1); // SIM_SPN (3), FAKE_CARRIER_NAME1
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        // Same name, but higher priority source (USER_INPUT = 5).
+        // It SHOULD update the source in the database.
+        assertThat(mSubscriptionManagerServiceUT.setDisplayNameUsingSrc(FAKE_CARRIER_NAME1,
+                1, SubscriptionManager.NAME_SOURCE_USER_INPUT)).isEqualTo(1);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfo(1)
+                .getDisplayName().toString()).isEqualTo(FAKE_CARRIER_NAME1);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfo(1).getDisplayNameSource())
+                .isEqualTo(SubscriptionManager.NAME_SOURCE_USER_INPUT);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testSetDisplayNameUsingSrcSamePriorityDifferentName() {
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1); // SIM_SPN (3), FAKE_CARRIER_NAME1
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        // Same priority (SIM_SPN), but different name.
+        // It SHOULD update.
+        assertThat(mSubscriptionManagerServiceUT.setDisplayNameUsingSrc(FAKE_CARRIER_NAME2,
+                1, SubscriptionManager.NAME_SOURCE_SIM_SPN)).isEqualTo(1);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfo(1)
+                .getDisplayName().toString()).isEqualTo(FAKE_CARRIER_NAME2);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testGetActiveSubInfoCount() {
         insertSubscription(FAKE_SUBSCRIPTION_INFO1);
         insertSubscription(FAKE_SUBSCRIPTION_INFO2);
