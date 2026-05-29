@@ -162,3 +162,14 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=nagendranb TARGET=26Q4
+flag {
+  name: "ignore_network_suggested_retry_fallback"
+  namespace: "telephony"
+  description: "Support falling back to other matched APNs when network-suggested retry is ignored."
+  bug: "295114604"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}

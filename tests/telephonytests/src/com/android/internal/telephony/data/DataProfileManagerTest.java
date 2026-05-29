@@ -2179,4 +2179,33 @@ public class DataProfileManagerTest extends TelephonyTest {
         assertThat(dataProfile.getApnSetting().getApnName()).isEqualTo(IMS_APN);
         assertThat(td.getDataNetworkName()).isEqualTo(IMS_APN);
     }
+
+    @Test
+    public void testGetSuitableDataProfileCount_excludesPermanentFailures() {
+        doReturn(TelephonyManager.NETWORK_TYPE_LTE).when(mServiceState).getDataNetworkType();
+        doReturn(false).when(mServiceState).isUsingNonTerrestrialNetwork();
+
+        TelephonyNetworkRequest tnr = new TelephonyNetworkRequest(new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build(), mPhone, mFeatureFlags);
+
+        // Initially both GENERAL_PURPOSE_APN and GENERAL_PURPOSE_APN1 are suitable.
+        assertThat(mDataProfileManagerUT.getSuitableDataProfileCount(tnr,
+                TelephonyManager.NETWORK_TYPE_LTE, false)).isEqualTo(2);
+
+        // Get one of the profiles and mark it as permanently failed.
+        DataProfile dp = mDataProfileManagerUT.getDataProfileForNetworkRequest(
+                tnr, TelephonyManager.NETWORK_TYPE_LTE, false, false, false);
+        assertThat(dp).isNotNull();
+        assertThat(dp.getApnSetting().getApnName()).isEqualTo(GENERAL_PURPOSE_APN);
+
+        dp.getApnSetting().setPermanentFailed(true);
+
+        // Now it should only count the other one (GENERAL_PURPOSE_APN1).
+        assertThat(mDataProfileManagerUT.getSuitableDataProfileCount(tnr,
+                TelephonyManager.NETWORK_TYPE_LTE, false)).isEqualTo(1);
+
+        // Clean up
+        dp.getApnSetting().setPermanentFailed(false);
+    }
 }

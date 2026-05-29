@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.anyInt;
 
 import android.net.NetworkCapabilities;
 import android.os.Looper;
@@ -29,6 +30,7 @@ import android.os.PersistableBundle;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.CarrierConfigManager;
+import android.telephony.DataFailCause;
 import android.telephony.SignalStrength;
 import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
@@ -698,5 +700,26 @@ public class DataConfigManagerTest extends TelephonyTest {
         assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
         // Hardcoded defaults should NOT be there because dynamic config is present
         assertThat(homeCaps).doesNotContain(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+    }
+
+    @Test
+    public void testShouldIgnoreNetworkSuggestedRetry() {
+        doReturn(true).when(mFeatureFlags).ignoreNetworkSuggestedRetryFallback();
+        mBundle.putIntArray(CarrierConfigManager
+                        .KEY_TELEPHONY_DATA_SETUP_IGNORE_NETWORK_SUGGESTED_RETRY_CAUSES_INT_ARRAY,
+                new int[] {
+                        DataFailCause.MISSING_UNKNOWN_APN,
+                        DataFailCause.USER_AUTHENTICATION
+                });
+        doReturn(mBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt());
+        mDataConfigManagerUT.sendEmptyMessage(1/*EVENT_CARRIER_CONFIG_CHANGED*/);
+        processAllMessages();
+
+        assertThat(mDataConfigManagerUT.shouldIgnoreNetworkSuggestedRetry(
+                DataFailCause.MISSING_UNKNOWN_APN)).isTrue();
+        assertThat(mDataConfigManagerUT.shouldIgnoreNetworkSuggestedRetry(
+                DataFailCause.USER_AUTHENTICATION)).isTrue();
+        assertThat(mDataConfigManagerUT.shouldIgnoreNetworkSuggestedRetry(
+                DataFailCause.SERVICE_OPTION_NOT_SUBSCRIBED)).isFalse();
     }
 }

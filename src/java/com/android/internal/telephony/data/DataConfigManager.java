@@ -29,6 +29,7 @@ import android.os.Message;
 import android.os.PersistableBundle;
 import android.provider.DeviceConfig;
 import android.telephony.Annotation.ApnType;
+import android.telephony.Annotation.DataFailureCause;
 import android.telephony.Annotation.NetCapability;
 import android.telephony.Annotation.NetworkType;
 import android.telephony.CarrierConfigManager;
@@ -295,6 +296,13 @@ public class DataConfigManager extends Handler {
     /** The data handover retry rules */
     @NonNull
     private final List<DataHandoverRetryRule> mDataHandoverRetryRules = new ArrayList<>();
+    /**
+     * Data failure causes for which the network-suggested retry timer should be ignored,
+     * falling back to the framework's own retry rules (DataSetupRetryRule) to schedule
+     * proactive retries with other suitable data profiles.
+     */
+    @NonNull
+    private volatile Set<Integer> mIgnoreNetworkSuggestedRetryCauses = Collections.emptySet();
     /** The metered APN types for home network */
     @NonNull
     @ApnType
@@ -633,6 +641,15 @@ public class DataConfigManager extends Handler {
                     }
                 }
             }
+
+            Set<Integer> causesSet = Collections.emptySet();
+            int[] causes = mCarrierConfig.getIntArray(
+                    CarrierConfigManager
+                      .KEY_TELEPHONY_DATA_SETUP_IGNORE_NETWORK_SUGGESTED_RETRY_CAUSES_INT_ARRAY);
+            if (causes != null) {
+                causesSet = Arrays.stream(causes).boxed().collect(Collectors.toUnmodifiableSet());
+            }
+            mIgnoreNetworkSuggestedRetryCauses = causesSet;
         }
     }
 
@@ -650,6 +667,25 @@ public class DataConfigManager extends Handler {
     @NonNull
     public List<DataHandoverRetryRule> getDataHandoverRetryRules() {
         return Collections.unmodifiableList(mDataHandoverRetryRules);
+    }
+
+    /**
+     * Check if the framework should ignore the network-suggested retry timer for the failure cause
+     * and instead fall back to the framework's own retry rules (DataSetupRetryRule).
+     *
+     * When ignored, the failed data profile is still throttled for the network-suggested duration
+     * to avoid infinite retry loops on that profile, while the framework proactively schedules
+     * retry setup attempts with other suitable profiles based on its own retry rules.
+     * Note that if the cause is ignored but no framework retry rule is configured for it,
+     * no retry will be scheduled.
+     *
+     * @param cause Data failure cause
+     * @return {@code true} if the network-suggested retry timer should be ignored and the framework
+     * should fall back to its own retry rules for scheduling attempts on other profiles.
+     */
+    public boolean shouldIgnoreNetworkSuggestedRetry(@DataFailureCause int cause) {
+        return mFeatureFlags.ignoreNetworkSuggestedRetryFallback()
+                && mIgnoreNetworkSuggestedRetryCauses.contains(cause);
     }
 
     /**
