@@ -20,7 +20,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import android.database.Cursor;
 import android.database.MatrixCursor;
@@ -110,6 +112,53 @@ public class CarrierResolverTest extends TelephonyTest {
         mCarrierResolver.removeCallbacksAndMessages(null);
         mCarrierResolver = null;
         super.tearDown();
+    }
+
+    @Test
+    @SmallTest
+    public void testResolveSubscriptionCarrierIdRefresh() {
+        when(mFeatureFlags.resetCarrierIdOnSimRefresh()).thenReturn(true);
+
+        // Initial setup to have a valid carrier id
+        int phoneId = mPhone.getPhoneId();
+        doReturn(MCCMNC).when(mTelephonyManager).getSimOperatorNumericForPhone(eq(phoneId));
+        mCarrierResolver.sendEmptyMessage(SIM_LOAD_EVENT);
+        processAllMessages();
+        assertEquals(CID_VZW, mCarrierResolver.getCarrierId());
+
+        // Trigger SIM refresh
+        mCarrierResolver.resolveSubscriptionCarrierId(CarrierResolver.SIM_STATE_REFRESH_RESET);
+        processAllMessages();
+
+        // Verify carrier id is reset to unknown
+        assertEquals(CID_UNKNOWN, mCarrierResolver.getCarrierId());
+
+        // Reload SIM after refresh
+        mCarrierResolver.sendEmptyMessage(SIM_LOAD_EVENT);
+        processAllMessages();
+
+        // Verify carrier id is resolved back to VZW
+        assertEquals(CID_VZW, mCarrierResolver.getCarrierId());
+    }
+
+    @Test
+    @SmallTest
+    public void testResolveSubscriptionCarrierIdRefreshFlagDisabled() {
+        when(mFeatureFlags.resetCarrierIdOnSimRefresh()).thenReturn(false);
+
+        // Initial setup
+        int phoneId = mPhone.getPhoneId();
+        doReturn(MCCMNC).when(mTelephonyManager).getSimOperatorNumericForPhone(eq(phoneId));
+        mCarrierResolver.sendEmptyMessage(SIM_LOAD_EVENT);
+        processAllMessages();
+        assertEquals(CID_VZW, mCarrierResolver.getCarrierId());
+
+        // Trigger SIM refresh
+        mCarrierResolver.resolveSubscriptionCarrierId(CarrierResolver.SIM_STATE_REFRESH_RESET);
+        processAllMessages();
+
+        // Verify carrier id is NOT reset because flag is disabled
+        assertEquals(CID_VZW, mCarrierResolver.getCarrierId());
     }
 
     @Test
