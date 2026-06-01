@@ -3606,6 +3606,48 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testCarrierRoamingHysteresis_RaceCondition() throws Exception {
+        // 1. Setup Carrier Config with 1-minute hysteresis
+        mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 1 * 60);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        invokeCarrierConfigChanged();
+        processAllMessages();
+
+        // 2. Connect to Carrier Roaming Satellite
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+
+        // 3. Disconnect occurs (modem reports OOS, SST updates state)
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
+
+        // Trigger disconnect event (this queues the message in SatelliteController's Handler)
+        sendServiceStateChangedEvent();
+
+        // --- THE RACE CONDITION SIMULATION ---
+        // Simulating an external component (like ServiceStateStats) querying the state
+        // synchronously BEFORE SatelliteController processes the queued disconnect event.
+        // We call the method to trigger the buggy code path, but we DO NOT assert the transient
+        // value since its timing is non-deterministic across fast/slow execution environments.
+        mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone);
+
+        // 4. Now allow SatelliteController to process the disconnect event
+        processAllMessages();
+
+        // 5. Verification: Since we are still within the 1-minute hysteresis window,
+        // querying the state now MUST return true.
+        // (Buggy code will return false here because step 3 wiped the state prematurely)
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+    }
+
+    @Test
     public void testSatellitePerPlmnConfigurationUpdate_ForCarrierWithBothAutoAndManualSatellite() {
         when(mFeatureFlags.vzwAstSkyloFallback()).thenReturn(true);
         mSatelliteControllerUT.setCallOnlySuperMethod();
