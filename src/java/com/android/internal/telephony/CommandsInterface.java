@@ -885,6 +885,12 @@ public interface CommandsInterface {
     @UnsupportedAppUsage
     void getSignalStrength (Message response);
 
+    /**
+     * response.obj is an AsyncResult
+     * response.obj.result contains the queried {@link android.telephony.SignalStrength} object.
+     */
+    default void getSignalStrength(Message response, WorkSource workSource) {}
+
 
     /**
      * response.obj.result is an int[3]
