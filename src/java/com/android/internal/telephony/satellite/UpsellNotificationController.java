@@ -31,20 +31,22 @@ import android.annotation.Nullable;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.ConnectivityManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerExecutor;
 import android.os.Looper;
 import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
-import android.telephony.NetworkRegistrationInfo;
 import android.telephony.PersistentLogger;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionManager;
@@ -73,6 +75,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class UpsellNotificationController extends Handler {
     private static final String TAG = "UpsellNotificationController";
     private static UpsellNotificationController sInstance;
+
+    public static final String KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE =
+            "persist.telephony.satellite.purchasetestapp";
+    public static final String EXTRA_SUB_ID = "sub_id";
 
     private final Context mContext;
     private final Executor mExecutor;
@@ -802,6 +808,23 @@ public class UpsellNotificationController extends Handler {
     private void displaySatelliteUpsellNotification(int subId) {
         logd("displaySatelliteUpsellNotification: " + subId);
         createSatelliteUpsellNotificationChannel();
+
+        String satellitePurchaseAppPackage = getSatellitePurchaseAppPackage();
+        logd("displaySatelliteUpsellNotification:"
+                + " satellitePurchaseAppPackage=" + satellitePurchaseAppPackage);
+
+        Intent intent = null;
+        if (!TextUtils.isEmpty(satellitePurchaseAppPackage)) {
+            intent = mContext.getPackageManager()
+                    .getLaunchIntentForPackage(satellitePurchaseAppPackage);
+            if (intent != null) {
+                intent.putExtra(EXTRA_SUB_ID, subId);
+            } else {
+                loge("displaySatelliteUpsellNotification: Failed to resolve launch intent for: "
+                        + satellitePurchaseAppPackage);
+            }
+        }
+
         Notification.Builder builder = new Notification.Builder(mContext, NOTIFICATION_CHANNEL_ID)
                 // TODO (b/473657577): Update with final strings once available.
                 .setContentTitle(mContext.getString(R.string.satellite_upsell_notification_title))
@@ -811,12 +834,62 @@ public class UpsellNotificationController extends Handler {
                 .setColor(mContext.getColor(
                         com.android.internal.R.color.system_notification_accent_color))
                 .setVisibility(Notification.VISIBILITY_PUBLIC);
+        if (intent != null) {
+            PendingIntent contentIntent = getActivityPendingIntent(intent);
+            builder.setContentIntent(contentIntent);
+        }
         // TODO (b/473922125) :
         //  Action 1: 'Learn More', Action 2: 'Don't show again', Action 3: Dismissing/swiping out
         mNotificationManager.notifyAsUser(
                 NOTIFICATION_TAG, NOTIFICATION_ID, builder.build(), UserHandle.ALL);
         mIsSatelliteUpsellNotificationShowing.set(true);
         recordNotificationSent(subId);
+    }
+
+    /**
+     * Resolves the target application package name to be used for satellite upsell
+     * notification click redirection.
+     *
+     * <p>Redirection package resolution is strictly conditional:
+     * <ul>
+     *   <li>In debuggable builds, it checks if the system property
+     *       {@link #KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE} is set and non-empty. If so,
+     *       it returns the property-defined package name.</li>
+     *   <li>In non-debuggable builds or when the system property is unset, it returns {@code null}.
+     * </ul>
+     *
+     * @return The package name to redirect notification clicks to, or {@code null} if fallback
+     * default browser behavior should be used.
+     */
+    protected String getSatellitePurchaseAppPackage() {
+        String packageName = getSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE);
+        if (isDebuggable() && !TextUtils.isEmpty(packageName)) {
+            return packageName;
+        }
+        // TODO(b/473922125): Return correct package in production
+        return null;
+    }
+
+    /**
+     * Returns whether the current build is debuggable.
+     */
+    @VisibleForTesting
+    protected boolean isDebuggable() {
+        return Build.isDebuggable();
+    }
+
+    /**
+     * Returns the value of the specified system property.
+     */
+    @VisibleForTesting
+    protected String getSystemProperty(String key) {
+        return SystemProperties.get(key);
+    }
+
+    protected PendingIntent getActivityPendingIntent(Intent intent) {
+        return PendingIntent.getActivity(
+                mContext, 0, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     /** Checks whether the specified subscription is eligible for a satellite upsell notification */
