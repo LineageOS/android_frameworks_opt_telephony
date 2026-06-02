@@ -44,6 +44,7 @@ import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
+import android.telephony.NetworkRegistrationInfo;
 import android.telephony.PersistentLogger;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionManager;
@@ -916,9 +917,40 @@ public class UpsellNotificationController extends Handler {
         logd("Current eligibility status after Oos hysteresis timer: " + currentStatus);
         if (currentStatus == SatelliteUpsellNotificationEligibility.ELIGIBLE) {
             logd("Current eligibility status is eligible");
-            // TODO b/473922118 :
-            //  Notification throttle and NtnLimitedService or trigger network scan.
+            if (isNtnLimitedService(subId)) {
+                logd("Device is in NTN limited service mode, showing notification immediately");
+                displaySatelliteUpsellNotification(subId);
+            } else {
+                logd("NTN not registered in limited mode. ");
+                // Scan is required (to be implemented in next CL).
+            }
         }
+    }
+
+    private boolean isNtnLimitedService(int subId) {
+        Phone phone = getPhoneForSubId(subId);
+        ServiceState ss = (phone != null) ? phone.getServiceState() : null;
+        if (ss == null) {
+            plogd("isNtnLimitedService: ServiceState is null");
+            return false;
+        }
+        if (!ss.isUsingNonTerrestrialNetwork()) {
+            plogd("isNtnLimitedService: isUsingNonTerrestrialNetwork() is false");
+            return false;
+        }
+        boolean isEmergency = ss.getState() == ServiceState.STATE_EMERGENCY_ONLY
+                || ss.getDataRegistrationState() == ServiceState.STATE_EMERGENCY_ONLY;
+        plogd("isNtnLimitedService: isEmergency=" + isEmergency);
+        return isEmergency;
+    }
+
+    private Phone getPhoneForSubId(int subId) {
+        for (Phone phone : PhoneFactory.getPhones()) {
+            if (phone.getSubId() == subId) {
+                return phone;
+            }
+        }
+        return null;
     }
 
     /**
