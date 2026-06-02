@@ -2206,6 +2206,7 @@ public class SatelliteController extends Handler {
                 int phoneId = (int) msg.obj;
                 plogd("EVENT_NOTIFY_NTN_HYSTERESIS_TIMED_OUT: phoneId=" + phoneId);
                 Phone phone = PhoneFactory.getPhone(phoneId);
+                resetCarrierRoamingSatelliteModeParams(phone.getSubId());
                 updateLastNotifiedNtnModeAndNotify(phone);
                 break;
             }
@@ -5084,7 +5085,7 @@ public class SatelliteController extends Handler {
         int connectType = getCarrierRoamingNtnConnectType(subId);
         if (connectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL
                 || (mFeatureFlags.vzwAstSkyloFallback()
-                        && connectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID)) {
+                && connectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID)) {
             plogd("isInSatelliteModeForCarrierRoaming: subId=" + subId
                     + ", connectType=" + connectType);
             return isInCarrierRoamingNbIotNtn(phone);
@@ -5129,7 +5130,6 @@ public class SatelliteController extends Handler {
             } else {
                 logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
                         + " lastDisconnectedTime=null");
-                resetCarrierRoamingSatelliteModeParams(subId);
                 return false;
             }
         }
@@ -5143,15 +5143,11 @@ public class SatelliteController extends Handler {
                     + ", hysteresisMillis=" + satelliteConnectionHysteresisTime);
             return true;
         } else {
-            logd(
-                    "isInSatelliteModeForCarrierRoaming: "
-                            + "subId:"
-                            + subId
-                            + " is not connected to satellite within hysteresis time."
-                            + " elapsedMillis=" + elapsedMillis
-                            + ", hysteresisMillis=" + satelliteConnectionHysteresisTime
-                            + ". Resetting carrier roaming satellite mode params");
-            resetCarrierRoamingSatelliteModeParams(subId);
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + " is not connected to satellite within hysteresis time."
+                    + " elapsedMillis=" + elapsedMillis
+                    + ", hysteresisMillis=" + satelliteConnectionHysteresisTime
+                    + ". Resetting carrier roaming satellite mode params");
             return false;
         }
     }
@@ -9033,6 +9029,7 @@ public class SatelliteController extends Handler {
     }
 
     private void resetCarrierRoamingSatelliteModeParams(int subId) {
+        plogd("resetCarrierRoamingSatelliteModeParams: subId=" + subId);
         mLastSatelliteDisconnectedTimesMillis.remove(subId);
         mSatModeCapabilitiesForCarrierRoaming.remove(subId);
         mWasSatelliteConnectedViaCarrier.put(subId, false);
