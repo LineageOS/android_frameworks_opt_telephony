@@ -22,6 +22,8 @@ import static android.security.keystore.KeyProperties.KEY_ALGORITHM_AES;
 import static android.security.keystore.KeyProperties.PURPOSE_DECRYPT;
 import static android.security.keystore.KeyProperties.PURPOSE_ENCRYPT;
 
+import static com.android.internal.telephony.IccCardConstants.State.PIN_REQUIRED;
+import static com.android.internal.telephony.IccCardConstants.State.READY;
 import static com.android.internal.telephony.uicc.IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -30,11 +32,17 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.os.AsyncResult;
 import android.os.Looper;
+import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.WorkSource;
 import android.platform.test.annotations.RequiresFlagsEnabled;
@@ -52,6 +60,7 @@ import android.testing.TestableLooper;
 import androidx.test.InstrumentationRegistry;
 
 import com.android.internal.R;
+import com.android.internal.telephony.CommandException;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.nano.StoredPinProto;
@@ -736,5 +745,98 @@ public class PinStorageTest extends TelephonyTest {
         assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo(PIN_1);
         assertThat(mPinStorage.getPin(0, ICCID_2)).isEqualTo(PIN_2);
         assertThat(mPinStorage.getPin(0, ICCID_3)).isEqualTo(PIN_3);
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void storePin_platformManaged_doesNotReturnIfRequested() {
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+
+        assertThat(mPinStorage.getPin(0, ICCID_1, true)).isEqualTo("1234");
+        assertThat(mPinStorage.getPin(0, ICCID_1, false)).isEmpty();
+    }
+
+    private SharedPreferences getPrefs() {
+        return mContext.getSharedPreferences("pinstorage_prefs", 0);
+    }
+
+    private void markDeviceSecureAndSimulateReboot() throws Exception {
+        when(mKeyguardManager.isDeviceSecure()).thenReturn(true);
+        when(mKeyguardManager.isDeviceLocked()).thenReturn(true);
+        simulateReboot();
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void deviceLocked_postRebootPinNotAvailable() throws Exception {
+        mPinStorage.storePlatformManagedPin(0, PIN_1, "0000");
+
+        markDeviceSecureAndSimulateReboot();
+
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(4 /* USER_UNLOCKED_EVENT */));
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(6 /* DEVICE_LOCKED_EVENT */));
+        processAllMessages();
+
+        SharedPreferences preferences = getPrefs();
+        assertThat(preferences.getString("encrypted_pin_reboot_0", "")).isEmpty();
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void deviceUnlocked_postRebootPinAvailable() throws Exception {
+        mPinStorage.storePlatformManagedPin(0, PIN_1, "0000");
+
+        markDeviceSecureAndSimulateReboot();
+
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+        processAllMessages();
+
+        SharedPreferences preferences = getPrefs();
+        assertThat(preferences.getString("encrypted_pin_reboot_0", "")).isNotEmpty();
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void deviceUnlocked_pinSuppliedToLockedSim() throws Exception {
+        mPinStorage.storePlatformManagedPin(0, PIN_1, "0000");
+        when(mUiccController.getUiccProfileForPhone(anyInt())).thenReturn(mUiccProfile);
+        when(mUiccProfile.getState()).thenReturn(PIN_REQUIRED);
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+        processAllMessages();
+
+        verify(mUiccProfile, times(1)).supplyPin(eq(PIN_1), any());
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void deviceUnlocked_pinNotSuppliedToReadySim() throws Exception {
+        mPinStorage.storePlatformManagedPin(0, PIN_1, "0000");
+        when(mUiccController.getUiccProfileForPhone(anyInt())).thenReturn(mUiccProfile);
+        when(mUiccProfile.getState()).thenReturn(READY);
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+        processAllMessages();
+
+        verify(mUiccProfile, never()).supplyPin(eq(PIN_1), any());
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void deviceUnlocked_pinSuppliedToLockedSimButIsIncorrect() throws Exception {
+        mPinStorage.storePlatformManagedPin(0, PIN_1, "0000");
+        when(mUiccController.getUiccProfileForPhone(anyInt())).thenReturn(mUiccProfile);
+        when(mUiccProfile.getState()).thenReturn(PIN_REQUIRED);
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+        processAllMessages();
+
+        verify(mUiccProfile, times(1)).supplyPin(eq(PIN_1), any());
+
+        Message message = mPinStorage.obtainMessage(8 /* SUPPLY_PLATFORM_MANAGED_PIN_COMPLETE */);
+        message.arg1 = 3;
+        message.arg2 = 0;
+        CommandException ex = CommandException.fromRilErrno(3);
+        AsyncResult.forMessage(message, null, ex);
+        mPinStorage.handleMessage(message);
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isEqualTo(false);
     }
 }
