@@ -286,6 +286,39 @@ public class SatelliteController extends Handler {
      */
     private static final long DEBOUNCE_DELAY_MILLIS = 100;
 
+    private static class EntitlementStatusArgs {
+        private final int mSubId;
+        private final boolean mEntitlementEnabled;
+        private final List<String> mAllowedPlmnList;
+        private final List<String> mBarredPlmnList;
+        private final Map<String, Integer> mPlmnDataPlanMap;
+        private final Map<String, List<Integer>> mPlmnServiceTypeMap;
+        private final Map<String, Integer> mPlmnDataServicePolicyMap;
+        private final Map<String, Integer> mPlmnVoiceServicePolicyMap;
+        private final List<String> mPurchaseCapablePLMNList;
+        private final IIntegerConsumer mCallback;
+
+        EntitlementStatusArgs(int subId, boolean entitlementEnabled,
+                List<String> allowedPlmnList, List<String> barredPlmnList,
+                Map<String, Integer> plmnDataPlanMap,
+                Map<String, List<Integer>> plmnServiceTypeMap,
+                Map<String, Integer> plmnDataServicePolicyMap,
+                Map<String, Integer> plmnVoiceServicePolicyMap,
+                List<String> purchaseCapablePLMNList,
+                IIntegerConsumer callback) {
+            this.mSubId = subId;
+            this.mEntitlementEnabled = entitlementEnabled;
+            this.mAllowedPlmnList = allowedPlmnList;
+            this.mBarredPlmnList = barredPlmnList;
+            this.mPlmnDataPlanMap = plmnDataPlanMap;
+            this.mPlmnServiceTypeMap = plmnServiceTypeMap;
+            this.mPlmnDataServicePolicyMap = plmnDataServicePolicyMap;
+            this.mPlmnVoiceServicePolicyMap = plmnVoiceServicePolicyMap;
+            this.mPurchaseCapablePLMNList = purchaseCapablePLMNList;
+            this.mCallback = callback;
+        }
+    }
+
     /** Message codes used in handleMessage() */
     //TODO: Move the Commands and events related to position updates to PointingAppController
     private static final int CMD_START_SATELLITE_TRANSMISSION_UPDATES = 1;
@@ -807,6 +840,9 @@ public class SatelliteController extends Handler {
             new ConcurrentHashMap<>();
     /** Key Subscription ID, value : map to plmn info with related service policy for voice service */
     ConcurrentHashMap<Integer, Map<String, Integer>> mEntitlementVoiceServicePolicyMapPerCarrier =
+            new ConcurrentHashMap<>();
+    /** Key Subscription ID, value : map to plmn info with related purchase-capable state. */
+    ConcurrentHashMap<Integer, List<String>> mEntitlementPlmnPurchaseCapableMapPerCarrier =
             new ConcurrentHashMap<>();
     /** Key : Subscription ID, value : satellite eligibility source. */
     ConcurrentHashMap<Integer, Integer> mSatelliteEligibilitySource = new ConcurrentHashMap<>();
@@ -2771,24 +2807,18 @@ public class SatelliteController extends Handler {
 
             case EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED: {
                 plogd("EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED");
-                SomeArgs args = (SomeArgs) msg.obj;
-                int subId = args.argi1;
-                boolean entitlementEnabled = args.argi2 == TRUE ? true : false;
-                List<String> allowedPlmnList = (List<String>) args.arg1;
-                List<String> barredPlmnList = (List<String>) args.arg2;
-                Map<String, Integer> plmnDataPlanMap = (Map<String, Integer>) args.arg3;
-                Map<String, List<Integer>> plmnServiceTypeMap =
-                    (Map<String, List<Integer>>) args.arg4;
-                Map<String, Integer> plmnDataServicePolicyMap = (Map<String, Integer>) args.arg5;
-                Map<String, Integer> plmnVoiceServicePolicyMap = (Map<String, Integer>) args.arg6;
-                IIntegerConsumer callback = (IIntegerConsumer) args.arg7;
-                try {
-                    handleSatelliteEntitlementStatusUpdated(subId, entitlementEnabled,
-                        allowedPlmnList, barredPlmnList, plmnDataPlanMap, plmnServiceTypeMap,
-                        plmnDataServicePolicyMap, plmnVoiceServicePolicyMap, callback);
-                } finally {
-                    args.recycle();
-                }
+                EntitlementStatusArgs entitlementStatusArgs = (EntitlementStatusArgs) msg.obj;
+                handleSatelliteEntitlementStatusUpdated(
+                        entitlementStatusArgs.mSubId,
+                        entitlementStatusArgs.mEntitlementEnabled,
+                        entitlementStatusArgs.mAllowedPlmnList,
+                        entitlementStatusArgs.mBarredPlmnList,
+                        entitlementStatusArgs.mPlmnDataPlanMap,
+                        entitlementStatusArgs.mPlmnServiceTypeMap,
+                        entitlementStatusArgs.mPlmnDataServicePolicyMap,
+                        entitlementStatusArgs.mPlmnVoiceServicePolicyMap,
+                        entitlementStatusArgs.mPurchaseCapablePLMNList,
+                        entitlementStatusArgs.mCallback);
                 break;
             }
 
@@ -5366,27 +5396,30 @@ public class SatelliteController extends Handler {
             @Nullable Map<String, List<Integer>> plmnServiceTypeMap,
             @Nullable Map<String, Integer> plmnDataServicePolicyMap,
             @Nullable Map<String, Integer> plmnVoiceServicePolicyMap,
+            @Nullable List<String> purchaseCapablePLMNList,
             @Nullable IIntegerConsumer callback) {
         plogd("onSatelliteEntitlementStatusUpdated: subId=" + subId
                 + ", entitlementEnabled=" + entitlementEnabled);
         if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.argi1 = subId;
-            args.argi2 = entitlementEnabled ? TRUE : FALSE;
-            args.arg1 = allowedPlmnList;
-            args.arg2 = barredPlmnList;
-            args.arg3 = plmnDataPlanMap;
-            args.arg4 = plmnServiceTypeMap;
-            args.arg5 = plmnDataServicePolicyMap;
-            args.arg6 = plmnVoiceServicePolicyMap;
-            args.arg7 = callback;
-            sendMessage(obtainMessage(EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED, args));
+            EntitlementStatusArgs entitlementStatusArgs = new EntitlementStatusArgs(
+                    subId,
+                    entitlementEnabled,
+                    allowedPlmnList,
+                    barredPlmnList,
+                    plmnDataPlanMap,
+                    plmnServiceTypeMap,
+                    plmnDataServicePolicyMap,
+                    plmnVoiceServicePolicyMap,
+                    purchaseCapablePLMNList,
+                    callback);
+            sendMessage(obtainMessage(EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED,
+                    entitlementStatusArgs));
             return;
         }
 
         handleSatelliteEntitlementStatusUpdated(subId, entitlementEnabled, allowedPlmnList,
                 barredPlmnList, plmnDataPlanMap, plmnServiceTypeMap, plmnDataServicePolicyMap,
-                plmnVoiceServicePolicyMap, callback);
+                plmnVoiceServicePolicyMap, purchaseCapablePLMNList, callback);
     }
 
     private void handleSatelliteEntitlementStatusUpdated(int subId, boolean entitlementEnabled,
@@ -5395,6 +5428,7 @@ public class SatelliteController extends Handler {
             @Nullable Map<String, List<Integer>> plmnServiceTypeMap,
             @Nullable Map<String, Integer> plmnDataServicePolicyMap,
             @Nullable Map<String, Integer> plmnVoiceServicePolicyMap,
+            @Nullable List<String> purchaseCapablePLMNList,
             @Nullable IIntegerConsumer callback) {
         if (callback == null) {
             callback = new IIntegerConsumer.Stub() {
@@ -5422,6 +5456,9 @@ public class SatelliteController extends Handler {
         if (plmnVoiceServicePolicyMap == null) {
             plmnVoiceServicePolicyMap = new HashMap<>();
         }
+        if (purchaseCapablePLMNList == null) {
+            purchaseCapablePLMNList = new ArrayList<>();
+        }
         logd("handleSatelliteEntitlementStatusUpdated: "
                 + "subId=" + subId + ", entitlementEnabled="
                 + entitlementEnabled + ", allowedPlmnList=["
@@ -5430,7 +5467,8 @@ public class SatelliteController extends Handler {
                 + ", plmnDataPlanMap =" + plmnDataPlanMap.toString()
                 + ", plmnServiceTypeMap =" + plmnServiceTypeMap.toString()
                 + ", plmnDataServicePolicyMap=" + plmnDataServicePolicyMap.toString()
-                + ", plmnVoiceServicePolicyMap=" + plmnVoiceServicePolicyMap.toString());
+                + ", plmnVoiceServicePolicyMap=" + plmnVoiceServicePolicyMap.toString()
+                + ", purchaseCapablePLMNList=" + purchaseCapablePLMNList.toString());
 
         if (mSatelliteEntitlementStatusPerCarrier.computeIfAbsent(
                 subId, k -> false) != entitlementEnabled) {
@@ -5451,6 +5489,7 @@ public class SatelliteController extends Handler {
             mEntitlementDataPlanMapPerCarrier.put(subId, plmnDataPlanMap);
             mEntitlementDataServicePolicyMapPerCarrier.put(subId, plmnDataServicePolicyMap);
             mEntitlementVoiceServicePolicyMapPerCarrier.put(subId, plmnVoiceServicePolicyMap);
+            mEntitlementPlmnPurchaseCapableMapPerCarrier.put(subId, purchaseCapablePLMNList);
             updateAndNotifyChangesInCarrierRoamingNtnAvailableServices(subId,
                     plmnServiceTypeMap);
             updatePlmnListPerCarrier(subId);
@@ -6899,6 +6938,7 @@ public class SatelliteController extends Handler {
             mEntitlementServiceTypeMapPerCarrier.remove(subId);
             mEntitlementDataServicePolicyMapPerCarrier.remove(subId);
             mEntitlementVoiceServicePolicyMapPerCarrier.remove(subId);
+            mEntitlementPlmnPurchaseCapableMapPerCarrier.remove(subId);
             return;
         }
 
