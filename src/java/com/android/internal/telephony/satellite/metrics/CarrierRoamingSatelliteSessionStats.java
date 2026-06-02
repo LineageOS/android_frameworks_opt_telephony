@@ -20,7 +20,6 @@ import static android.telephony.TelephonyManager.ACTION_DATA_STALL_DETECTED;
 import static android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN;
 
 import android.annotation.NonNull;
-import android.annotation.Nullable;
 import android.app.usage.NetworkStats;
 import android.app.usage.NetworkStatsManager;
 import android.content.BroadcastReceiver;
@@ -519,6 +518,11 @@ public class CarrierRoamingSatelliteSessionStats {
             logd("subscriber id for data consumed:" + subscriberId);
 
             if (!TextUtils.isEmpty(subscriberId)) {
+                try {
+                    networkStatsManager.forceUpdate();
+                } catch (Exception e) {
+                    loge("Failed to force update network stats: " + e);
+                }
                 builder.setSubscriberIds(Set.of(subscriberId));
                 // Consider data usage calculation of only metered capabilities / data network
                 builder.setMeteredness(android.net.NetworkStats.METERED_YES);
@@ -947,6 +951,11 @@ public class CarrierRoamingSatelliteSessionStats {
                             new NetworkTemplate.Builder(NetworkTemplate.MATCH_MOBILE);
                     logd("subscriber id for data consumed: " + subscriberId);
                     try {
+                        try {
+                            networkStatsManager.forceUpdate();
+                        } catch (Exception e) {
+                            loge("Failed to force update network stats: " + e);
+                        }
                         builder.setSubscriberIds(Set.of(subscriberId));
                         // Consider data usage calculation of only metered capabilities
                         // data network
@@ -1068,6 +1077,22 @@ public class CarrierRoamingSatelliteSessionStats {
         int totalSatelliteModeTimeSec =
                 mSessionStartTimeSec > 0 ? getElapsedRealtimeInSec() - mSessionStartTimeSec : 0;
         int numberOfSatelliteConnections = getNumberOfSatelliteConnections();
+
+        if (mSatelliteAppsPackageNameArray == null) {
+            mSatelliteAppsPackageNameArray = new String[0];
+        }
+        if (mSatelliteAppsUidArray == null) {
+            mSatelliteAppsUidArray = new int[0];
+        }
+        if (mPerAppSatelliteDataConsumedBytesArray == null) {
+            mPerAppSatelliteDataConsumedBytesArray = new long[0];
+        }
+        if (mPerAppRxDataConsumedBytesArray == null) {
+            mPerAppRxDataConsumedBytesArray = new long[0];
+        }
+        if (mPerAppTxDataConsumedBytesArray == null) {
+            mPerAppTxDataConsumedBytesArray = new long[0];
+        }
 
         List<Integer> connectionGapList =
                 getSatelliteConnectionGapList(numberOfSatelliteConnections);
