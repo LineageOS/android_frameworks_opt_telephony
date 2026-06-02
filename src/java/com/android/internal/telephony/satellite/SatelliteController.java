@@ -1043,6 +1043,30 @@ public class SatelliteController extends Handler {
     }
 
     /**
+     * Clean up the static instance and unregister listeners for testing.
+     */
+    @com.android.internal.annotations.VisibleForTesting(
+            visibility = com.android.internal.annotations.VisibleForTesting.Visibility.PACKAGE)
+    public void cleanUp() {
+        if (mCountryDetector != null) {
+            mCountryDetector.unregisterForWifiConnectivityStateChanged(this);
+        }
+        if (mCi != null) {
+            mCi.unregisterForRadioStateChanged(this);
+        }
+        try {
+            for (Phone phone : PhoneFactory.getPhones()) {
+                if (phone.getSignalStrengthController() != null) {
+                    phone.getSignalStrengthController().unregisterForSignalStrengthChanged(this);
+                }
+            }
+        } catch (IllegalStateException e) {
+            plogd("cleanUp: PhoneFactory is not initialized: " + e);
+        }
+        sInstance = null;
+    }
+
+    /**
      * Create the SatelliteController singleton instance.
      * @param context The Context to use to create the SatelliteController.
      * @param featureFlags The feature flag.

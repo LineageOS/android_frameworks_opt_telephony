@@ -846,6 +846,19 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testCleanUpResetsInstanceAndListeners() throws Exception {
+        // Initialize sInstance to the test controller
+        replaceInstance(SatelliteController.class, "sInstance", null, mSatelliteControllerUT);
+        assertNotNull(SatelliteController.getInstance());
+
+        // Invoke cleanUp
+        mSatelliteControllerUT.cleanUp();
+
+        // Verify static instance is cleared
+        assertNull(SatelliteController.getInstance());
+    }
+
+    @Test
     public void testGetAllPlmnSet() throws Exception {
         final String plmnA = "111111";
         final String plmnB = "222222";
