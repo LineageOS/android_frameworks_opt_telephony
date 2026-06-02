@@ -60,6 +60,7 @@ public class TelephonyFrameworkInitializerTest {
 
     private int mOriginalVendorApiLevel;
     private Field mVendorApiLevelField;
+    private Field mForcePhoneGlobalsField;
 
     @Before
     public void setUp() throws Exception {
@@ -75,12 +76,22 @@ public class TelephonyFrameworkInitializerTest {
                 .getDeclaredField("sVendorApiLevel");
         mVendorApiLevelField.setAccessible(true);
         mOriginalVendorApiLevel = (int) mVendorApiLevelField.get(null);
+
+        // Reflectively look up the force phone globals cache field and reset it
+        // to prevent cross-test state leakage
+        mForcePhoneGlobalsField = TelephonyFrameworkInitializer.class
+                .getDeclaredField("sForcePhoneGlobalsCreation");
+        mForcePhoneGlobalsField.setAccessible(true);
+        mForcePhoneGlobalsField.set(null, null);
     }
 
     @After
     public void tearDown() throws Exception {
         if (mVendorApiLevelField != null) {
             mVendorApiLevelField.set(null, mOriginalVendorApiLevel);
+        }
+        if (mForcePhoneGlobalsField != null) {
+            mForcePhoneGlobalsField.set(null, null);
         }
     }
 
@@ -97,9 +108,27 @@ public class TelephonyFrameworkInitializerTest {
 
     @Test
     @EnableCompatChanges({ENABLE_CHECKING_TELEPHONY_FEATURES})
-    public void testHasSystemFeature_BypassedWhenVendorApiLevelLow() throws Exception {
-        // vendor API = low, compat = true (enabled),
+    public void testHasSystemFeature_BypassedWhenConfigEnabled() throws Exception {
+        // config = true, vendor API = high, compat = true (enabled),
         // feature = false -> returns true
+        when(mMockResources.getBoolean(
+                com.android.internal.R.bool.config_force_phone_globals_creation))
+                .thenReturn(true);
+        when(mMockPackageManager.hasSystemFeature(anyString())).thenReturn(false);
+
+        assertTrue("Should return true when force config is enabled",
+                invokeHasSystemFeature(mMockContext, FEATURE_TELEPHONY_MESSAGING,
+                        Build.VENDOR_API_2024_Q2));
+    }
+
+    @Test
+    @EnableCompatChanges({ENABLE_CHECKING_TELEPHONY_FEATURES})
+    public void testHasSystemFeature_BypassedWhenVendorApiLevelLow() throws Exception {
+        // config = false, vendor API = low, compat = true (enabled),
+        // feature = false -> returns true
+        when(mMockResources.getBoolean(
+                com.android.internal.R.bool.config_force_phone_globals_creation))
+                .thenReturn(false);
         when(mMockPackageManager.hasSystemFeature(anyString())).thenReturn(false);
 
         assertTrue("Should return true when vendor API level is low",
@@ -110,8 +139,11 @@ public class TelephonyFrameworkInitializerTest {
     @Test
     @DisableCompatChanges({ENABLE_CHECKING_TELEPHONY_FEATURES})
     public void testHasSystemFeature_BypassedWhenClientSdkLow() throws Exception {
-        // vendor API = high, compat = false (disabled),
+        // config = false, vendor API = high, compat = false (disabled),
         // feature = false -> returns true
+        when(mMockResources.getBoolean(
+                com.android.internal.R.bool.config_force_phone_globals_creation))
+                .thenReturn(false);
         when(mMockPackageManager.hasSystemFeature(anyString())).thenReturn(false);
 
         assertTrue("Should return true when client SDK (compat) is low",
@@ -122,8 +154,11 @@ public class TelephonyFrameworkInitializerTest {
     @Test
     @EnableCompatChanges({ENABLE_CHECKING_TELEPHONY_FEATURES})
     public void testHasSystemFeature_EnforcedAndFeatureAbsent_returnsFalse() throws Exception {
-        // vendor API = high, compat = true (enabled),
+        // config = false, vendor API = high, compat = true (enabled),
         // feature = false -> returns false
+        when(mMockResources.getBoolean(
+                com.android.internal.R.bool.config_force_phone_globals_creation))
+                .thenReturn(false);
         when(mMockPackageManager.hasSystemFeature(FEATURE_TELEPHONY_MESSAGING))
                 .thenReturn(false);
 
@@ -135,8 +170,11 @@ public class TelephonyFrameworkInitializerTest {
     @Test
     @EnableCompatChanges({ENABLE_CHECKING_TELEPHONY_FEATURES})
     public void testHasSystemFeature_EnforcedAndFeaturePresent_returnsTrue() throws Exception {
-        // vendor API = high, compat = true (enabled),
+        // config = false, vendor API = high, compat = true (enabled),
         // feature = true -> returns true
+        when(mMockResources.getBoolean(
+                com.android.internal.R.bool.config_force_phone_globals_creation))
+                .thenReturn(false);
         when(mMockPackageManager.hasSystemFeature(FEATURE_TELEPHONY_MESSAGING))
                 .thenReturn(true);
 
