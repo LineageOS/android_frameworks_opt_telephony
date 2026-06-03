@@ -3429,6 +3429,13 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         }
 
         switch (code) {
+            case ImsReasonInfo.CODE_SIP_USER_MARKED_UNWANTED:
+                if (android.telecom.flags.Flags.unwantedCallIndication()
+                        && mFeatureFlags.unwantedCallIndication()) {
+                    return DisconnectCause.UNWANTED;
+                }
+                break;
+
             case ImsReasonInfo.CODE_SIP_ALTERNATE_EMERGENCY_CALL:
                 return DisconnectCause.IMS_SIP_ALTERNATE_EMERGENCY_CALL;
             case ImsReasonInfo.CODE_SIP_BAD_ADDRESS:
@@ -3859,7 +3866,10 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                     cause = DisconnectCause.NOT_DISCONNECTED;
 
                 } else if (conn.isIncoming() && conn.getConnectTime() == 0
-                        && cause != DisconnectCause.ANSWERED_ELSEWHERE) {
+                        && cause != DisconnectCause.ANSWERED_ELSEWHERE
+                        && !(android.telecom.flags.Flags.unwantedCallIndication()
+                                && mFeatureFlags.unwantedCallIndication()
+                                && cause == DisconnectCause.UNWANTED)) {
                     // Two cases where the call is declared as rejected.
                     // 1. The disconnect was initiated by the user.  I.e. the connection's
                     // disconnect cause is LOCAL at this point.
