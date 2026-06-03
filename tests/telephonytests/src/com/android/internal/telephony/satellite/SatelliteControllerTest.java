@@ -1843,7 +1843,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         clearInvocations(mPhone);
@@ -2968,7 +2968,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         logd("Trigger satellite entitlement status updated");
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mPhone, times(9)).setSatellitePlmn(anyInt(),
                 configuredCarrierPlmnListCaptor.capture(), configuredAllPlmnListCaptor.capture(),
@@ -3912,7 +3912,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         // satellite service is enabled by entitlement server.
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertTrue(waitForIIntegerConsumerResult(1));
@@ -3935,7 +3935,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         setUpResponseForRequestSetSatelliteEnabledForCarrier(false, SATELLITE_RESULT_SUCCESS);
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertTrue(waitForIIntegerConsumerResult(1));
@@ -3967,7 +3967,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         List<String> barredPlmnList = new ArrayList<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -4034,7 +4034,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         entitlementPlmnList = Arrays.stream(new String[]{"00101", "00102", ""}).toList();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -4045,7 +4045,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         entitlementPlmnList = Arrays.stream(new String[]{"00101", "00102", "123456789"}).toList();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -4056,7 +4056,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         entitlementPlmnList = Arrays.stream(new String[]{"00101", "00102", "12"}).toList();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -4067,7 +4067,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         entitlementPlmnList = Arrays.stream(new String[]{"00101", "00102", "1234"}).toList();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -4078,7 +4078,7 @@ public class SatelliteControllerTest extends TelephonyTest {
             List<String> barredPlmnList, boolean isEntitled) {
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<String> plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(
@@ -4311,7 +4311,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         // Change SUB_ID's EntitlementStatus to true
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertEquals(true, satelliteEnabledPerCarrier.get(SUB_ID));
@@ -4320,7 +4320,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         // Change SUB_ID1's EntitlementStatus to true
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID1, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertEquals(true, satelliteEnabledPerCarrier.get(SUB_ID));
@@ -4329,7 +4329,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         // Change SUB_ID's EntitlementStatus to false
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertEquals(false, satelliteEnabledPerCarrier.get(SUB_ID));
@@ -7933,7 +7933,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", SATELLITE_DATA_PLAN_UNMETERED);
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, dataPlanListMap, new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         int dataPlanForPlmn;
@@ -7965,7 +7965,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         Map<String, Integer> dataPlanListMap = new HashMap<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, dataPlanListMap, new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         int dataPlanForPlmn = mSatelliteControllerUT.getSatelliteDataPlanForPlmn(SUB_ID, "00101");
@@ -8013,7 +8013,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", List.of());
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<Integer> allowedServiceForPlmn;
@@ -8072,7 +8072,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", List.of());
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<Integer> allowedServiceForPlmn;
@@ -8134,7 +8134,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", List.of());
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<Integer> allowedServiceForPlmn;
@@ -8193,7 +8193,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", List.of());
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<Integer> allowedServiceForPlmn;
@@ -8234,7 +8234,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         Map<String, List<Integer>> allowedServiceListMap = new HashMap<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, dataPlanListMap, allowedServiceListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         // Verify whether the carrier config plmn list is returned with conditions below
@@ -8290,7 +8290,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         );
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                dataServicePolicyMap, new HashMap<>(), mIIntegerConsumer);
+                dataServicePolicyMap, new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         int dataSupportModeForPlmn;
@@ -8339,7 +8339,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         dataServicePolicyMap = new HashMap<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                dataServicePolicyMap, new HashMap<>(), mIIntegerConsumer);
+                dataServicePolicyMap, new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         mCarrierConfigBundle.putInt(
                 CarrierConfigManager.KEY_SATELLITE_DATA_SUPPORT_MODE_INT,
@@ -8420,6 +8420,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 new HashMap<>(),
                 dataServicePolicyMap,
                 new HashMap<>(),
+                new ArrayList<>(),
                 mIIntegerConsumer);
         processAllMessages();
 
@@ -8519,7 +8520,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         Map<String, Integer> dataServicePolicyMap = new HashMap<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                dataServicePolicyMap, new HashMap<>(), mIIntegerConsumer);
+                dataServicePolicyMap, new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         // when Available satellite services is not configured with data service
@@ -8599,6 +8600,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 new HashMap<>(),
                 dataServicePolicyMap,
                 new HashMap<>(),
+                new ArrayList<>(),
                 mIIntegerConsumer);
         processAllMessages();
 
@@ -8724,7 +8726,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                         NetworkRegistrationInfo.SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         int[] expectedServices = new int[]{NetworkRegistrationInfo.SERVICE_TYPE_DATA,
                 NetworkRegistrationInfo.SERVICE_TYPE_VOICE,
@@ -8820,7 +8822,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, new ArrayList<>(), new HashMap<>(),
                 new HashMap<>() /*serviceTypeListMap*/, new HashMap<>(), new HashMap<>(),
-                mIIntegerConsumer);
+                new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mPhone, times(2)).notifyCarrierRoamingNtnAvailableServicesChanged(
                 (int[]) ArgumentMatchers.any());
@@ -8847,7 +8849,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 List.of(SERVICE_TYPE_DATA, SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         int[] expectedServices = new int[]{1, 2, 3};
         int[] supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(
@@ -8879,7 +8881,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 List.of(SERVICE_TYPE_DATA, SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         int[] expectedServices = new int[]{1, 2, 3};
         int[] supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(
@@ -8890,7 +8892,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         // There is no change in services between 2 calls, so notify should not invoke again.
         supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(SUB_ID);
@@ -8921,7 +8923,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 List.of(SERVICE_TYPE_DATA, SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         int[] expectedServices = new int[]{1, 2, 3};
         int[] supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(
@@ -8934,7 +8936,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 List.of(SERVICE_TYPE_SMS), "00103", List.of(SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         expectedServices = new int[]{1, 3};
         supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(SUB_ID);
@@ -9601,7 +9603,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         }
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         // Eligibility source should be SATELLITE_ELIGIBILITY_SOURCE_ENTITLEMENT.
         verify(mMockCarrierRoamingSatelliteControllerStats, times(1)).reportIsDeviceEntitled(
@@ -9934,7 +9936,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         }
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         verify(mMockCarrierRoamingSatelliteControllerStats, times(1)).reportIsDeviceEntitled(
