@@ -1943,6 +1943,33 @@ public class EuiccControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testIsPrivilegedFromCarrierIdentifier_unknownCarrierId() {
+        mSetFlagsRule.enableFlags(
+                Flags.FLAG_DOWNLOADABLE_SUBSCRIPTION_INCLUDE_CARRIER_IDENTIFIER_INTERNAL);
+        when(mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal())
+                .thenReturn(true);
+
+        String mcc = "123";
+        String mnc = "456";
+        CarrierIdentifier identifier = new CarrierIdentifier(mcc, mnc, null, null, null, null);
+        DownloadableSubscription sub =
+                new DownloadableSubscription.Builder("").setCarrierIdentifier(identifier).build();
+
+        // Configure the content provider to return UNKNOWN_CARRIER_ID
+        mCarrierIdContentProvider.setCarrierId(mcc + mnc, TelephonyManager.UNKNOWN_CARRIER_ID);
+
+        // Mock Phone to also return UNKNOWN_CARRIER_ID and package to have
+        // CARRIER_PRIVILEGE_STATUS_HAS_ACCESS. Even if they match, the method must return false
+        // due to UNKNOWN_CARRIER_ID short-circuit.
+        doReturn(TelephonyManager.UNKNOWN_CARRIER_ID).when(mPhone).getCarrierId();
+        doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS)
+                .when(mCarrierPrivilegesTracker)
+                .getCarrierPrivilegeStatusForPackage(PACKAGE_NAME);
+
+        assertFalse(mController.isPrivilegedFromCarrierIdentifier(sub, PACKAGE_NAME));
+    }
+
+    @Test
     public void testCheckCarrierPrivilegeInMetadata() {
         mSetFlagsRule.enableFlags(
                 Flags.FLAG_DOWNLOADABLE_SUBSCRIPTION_INCLUDE_CARRIER_IDENTIFIER_INTERNAL);

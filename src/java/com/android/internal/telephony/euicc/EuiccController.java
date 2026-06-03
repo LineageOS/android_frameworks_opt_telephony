@@ -2080,6 +2080,11 @@ public class EuiccController extends IEuiccController.Stub {
                 CarrierResolver.getCarrierIdFromIdentifier(
                         mContext, subscription.getCarrierIdentifier(), true /* return parent */);
 
+        if (parentCarrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
+            Log.i(TAG, "Cannot gain CarrierId-based Privileges on UNKNOWN_CARRIER_ID.");
+            return false;
+        }
+
         for (Phone phone : PhoneFactory.getPhones()) {
             if (phone.getCarrierId() == parentCarrierId) {
                 CarrierPrivilegesTracker cpt = phone.getCarrierPrivilegesTracker();
