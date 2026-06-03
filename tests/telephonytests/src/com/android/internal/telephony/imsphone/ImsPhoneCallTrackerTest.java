@@ -2879,7 +2879,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
     @Test
     public void testAllowedImsServicesForVowifi() {
-        doReturn(true).when(mFeatureFlags).allowedServices();
         ImsManager.ImsStatsCallback imsStatsCallback = mCTUT.getImsStatsCallback();
         when(mImsManager.isWfcRoamingEnabledByUser()).thenReturn(false);
         imsStatsCallback.onEnabledMmTelCapabilitiesChanged(
@@ -2910,7 +2909,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
     @Test
     public void testAllowedImsServicesForVolte() {
-        doReturn(true).when(mFeatureFlags).allowedServices();
         ImsManager.ImsStatsCallback imsStatsCallback = mCTUT.getImsStatsCallback();
         PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
         bundle.putBoolean(CarrierConfigManager.KEY_CARRIER_CONFIG_APPLIED_BOOL, true);

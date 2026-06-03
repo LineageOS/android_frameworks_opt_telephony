@@ -534,9 +534,7 @@ public class GsmCdmaPhone extends Phone {
         filter.addAction(TelecomManager.ACTION_CURRENT_TTY_MODE_CHANGED);
         filter.addAction(TelecomManager.ACTION_TTY_PREFERRED_MODE_CHANGED);
         filter.addAction(TelephonyManager.ACTION_SIM_APPLICATION_STATE_CHANGED);
-        if (mFeatureFlags.allowedServices()) {
-            filter.addAction(TelephonyManager.ACTION_SIM_CARD_STATE_CHANGED);
-        }
+        filter.addAction(TelephonyManager.ACTION_SIM_CARD_STATE_CHANGED);
         mContext.registerReceiver(mBroadcastReceiver, filter,
                 android.Manifest.permission.MODIFY_PHONE_STATE, null, Context.RECEIVER_EXPORTED);
 

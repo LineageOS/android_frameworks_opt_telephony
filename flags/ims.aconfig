@@ -49,17 +49,6 @@ flag {
     }
 }
 
-# OWNER=gwenlin TARGET=26Q2
-flag {
-    name: "allowed_services"
-    namespace: "telephony"
-    description: "Update allowed services to the modem"
-    bug:"389157806"
-    metadata {
-        purpose: PURPOSE_FEATURE
-    }
-}
-
 # OWNER=gpiecyk TARGET=25Q4
 flag {
     name: "enable_rtt_hold_carrier_config"
