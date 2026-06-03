@@ -2199,4 +2199,102 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         AsyncResult responseAr = (AsyncResult) response.obj;
         assertThat(responseAr.result).isEqualTo(ss);
     }
+
+    private void invokeUpdateServiceStateArfcnRsrpBoost(
+            android.telephony.ServiceState serviceState,
+            android.telephony.CellIdentity cellIdentity) throws Exception {
+        java.lang.reflect.Method method = SignalStrengthController.class.getDeclaredMethod(
+                "updateServiceStateArfcnRsrpBoost",
+                android.telephony.ServiceState.class,
+                android.telephony.CellIdentity.class);
+        method.setAccessible(true);
+        method.invoke(mSsc, serviceState, cellIdentity);
+    }
+
+    @Test
+    public void testDynamicNrThresholdsAlignment_unboostedBandsRetainDefault() throws Exception {
+        // 1. Setup Carrier Config with standard and boosted thresholds, and boosted ranges
+        // Standard thresholds (default old ones)
+        mBundle.putIntArray(CarrierConfigManager.KEY_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY,
+                new int[]{-128, -120, -105, -95});
+        // Boosted thresholds
+        mBundle.putIntArray(CarrierConfigManager.KEY_5G_NR_SSRSRP_BOOSTED_THRESHOLDS_INT_ARRAY,
+                new int[]{-122, -114, -105, -95});
+        // Configure boosted NR ARFCN ranges: 390000 to 400000 get 6 dB boost
+        mBundle.putStringArray(CarrierConfigManager.KEY_BOOSTED_NRARFCNS_STRING_ARRAY,
+                new String[]{"390000-400000"});
+        mBundle.putIntArray(CarrierConfigManager.KEY_NRARFCNS_RSRP_BOOST_INT_ARRAY,
+                new int[]{6});
+        sendCarrierConfigUpdate();
+
+        // 2. Case A: NR Cell with NON-boosted ARFCN (e.g., 500000)
+        android.telephony.CellIdentityNr nonBoostedCell =
+                new android.telephony.CellIdentityNr(0, 0, 500000 /* nrarfcn */, new int[]{},
+                        "", "", 0, "", "", java.util.Collections.emptyList());
+
+        // Trigger boost evaluation for non-boosted band via reflection to bypass
+        // classloader boundaries
+        invokeUpdateServiceStateArfcnRsrpBoost(mServiceState, nonBoostedCell);
+        processAllMessages();
+
+        // Verify boost is 0 dB in the ServiceState mock
+        verify(mServiceState).setArfcnRsrpBoost(0);
+
+        // Trigger a threshold registration criteria update by simulating exiting device idle state
+        mSsc.onDeviceIdleStateChanged(false);
+        processAllMessages();
+
+        // Capture setSignalStrengthReportingCriteria call and verify standard thresholds
+        // are registered
+        ArgumentCaptor<List<SignalThresholdInfo>> thresholdCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce())
+                .setSignalStrengthReportingCriteria(thresholdCaptor.capture(), isNull());
+
+        List<SignalThresholdInfo> capturedInfos = thresholdCaptor.getValue();
+        SignalThresholdInfo nrInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                                == AccessNetworkConstants.AccessNetworkType.NGRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_SSRSRP)
+                .findFirst()
+                .orElse(null);
+
+        assertThat(nrInfo).isNotNull();
+        // Verify it registers the standard default old thresholds!
+        assertThat(nrInfo.getThresholds()).isEqualTo(new int[]{-128, -120, -105, -95});
+
+        // 3. Case B: NR Cell with BOOSTED ARFCN (e.g., 395000)
+        org.mockito.Mockito.reset(mSimulatedCommandsVerifier); // Reset mock verification counts
+        android.telephony.CellIdentityNr boostedCell =
+                new android.telephony.CellIdentityNr(0, 0, 395000 /* nrarfcn */, new int[]{},
+                        "", "", 0, "", "", java.util.Collections.emptyList());
+
+        // Trigger boost evaluation for boosted band via reflection to bypass
+        // classloader boundaries
+        invokeUpdateServiceStateArfcnRsrpBoost(mServiceState, boostedCell);
+        processAllMessages();
+
+        // Verify boost is 6 dB in the ServiceState mock
+        verify(mServiceState).setArfcnRsrpBoost(6);
+
+        // Trigger a threshold registration criteria update
+        mSsc.onDeviceIdleStateChanged(false);
+        processAllMessages();
+
+        // Capture criteria and verify offset raw thresholds are registered
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                thresholdCaptor.capture(), isNull());
+
+        capturedInfos = thresholdCaptor.getValue();
+        nrInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                                == AccessNetworkConstants.AccessNetworkType.NGRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_SSRSRP)
+                .findFirst()
+                .orElse(null);
+
+        assertThat(nrInfo).isNotNull();
+        // Verify it registers the raw offset thresholds [-122 - 6, -114 - 6, -105 - 6, -95 - 6]!
+        assertThat(nrInfo.getThresholds()).isEqualTo(new int[]{-128, -120, -111, -101});
+    }
 }
