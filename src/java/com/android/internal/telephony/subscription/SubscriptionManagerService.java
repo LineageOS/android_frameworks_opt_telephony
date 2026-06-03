@@ -3145,8 +3145,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 return getDefaultDataSubId();
             }
 
-            if (shouldUseOpptSetSub
-                    && mFeatureFlags.getPreferredDataSubIsOpportunisticSetDataSub()) {
+            if (shouldUseOpptSetSub) {
                 return phoneSwitcher.getOpportunisticSetDataSubId();
             } else {
                 return phoneSwitcher.getAutoSelectedDataSubId();
