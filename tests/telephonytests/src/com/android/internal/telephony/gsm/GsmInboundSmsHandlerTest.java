@@ -44,6 +44,7 @@ import android.app.BroadcastOptions;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -62,7 +63,10 @@ import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Telephony;
+import android.provider.VoicemailContract;
+import android.telecom.PhoneAccountHandle;
 import android.telephony.SubscriptionManager;
+import android.telephony.VisualVoicemailSmsFilterSettings;
 import android.test.mock.MockContentResolver;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
@@ -80,6 +84,7 @@ import com.android.internal.telephony.SmsBroadcastUndelivered;
 import com.android.internal.telephony.SmsHeader;
 import com.android.internal.telephony.SmsStorageMonitor;
 import com.android.internal.telephony.TelephonyTest;
+import com.android.internal.telephony.VisualVoicemailSmsFilter;
 import com.android.internal.telephony.cdma.CdmaInboundSmsHandler;
 import com.android.internal.util.IState;
 import com.android.internal.util.StateMachine;
@@ -265,6 +270,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
         mInboundSmsTrackerPart1 = null;
         mInboundSmsTrackerPart2 = null;
         mSmsFilters = null;
+        VisualVoicemailSmsFilter.setPhoneAccountHandleConverterForTest(null);
         super.tearDown();
     }
 
@@ -566,6 +572,109 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
 
         verifySmsIntentBroadcasts(0, true /* allowBgActivityStarts */);
         verifySmsFiltersInvoked(times(1));
+    }
+
+    @Test
+    @MediumTest
+    public void testTypeZeroSms() {
+        // This test verifies the handling of SMS Type 0 (Silent SMS) by GsmInboundSmsHandler.
+        // According to 3GPP TS 23.040 Section 9.2.3.9, Type 0 messages must be acknowledged
+        // but discarded silently (not stored or displayed to the user).
+        // Some carriers (like Telus) use Type 0 SMS for Visual Voicemail (VVM) notifications.
+        // The AP must intercept these, run them through the VVM filter, and then discard them.
+
+        transitionFromStartupToIdle();
+
+        // 1. Setup Mocking:
+        // Mock the incoming SMS to identify as Type 0.
+        doReturn(true).when(mGsmSmsMessage).isTypeZero();
+
+        // Provide a fake PDU. Since it's not a valid VVM PDU, the VVM filter will
+        // skip it, and we will test the generic "silent discard" path.
+        byte[] fakePdu = new byte[]{(byte) 0xFF};
+        doReturn(fakePdu).when(mGsmSmsMessage).getPdu();
+
+        // 2. Action:
+        // Inject the mock SMS into the handler.
+        sendNewSms();
+
+        // 3. Verifications:
+        // A: Verify that NO public broadcasts (like SMS_DELIVER_ACTION) were sent.
+        // This ensures the message remains silent and is not intercepted by SMS apps.
+        verify(mContext, never()).sendBroadcast(any(Intent.class));
+
+        // B: Verify that the SMS was acknowledged to the modem/network as successfully handled.
+        // Cause 0 maps to Intents.RESULT_SMS_HANDLED (success).
+        verify(mSimulatedCommandsVerifier).acknowledgeLastIncomingGsmSms(true, 0, null);
+
+        // C: Verify that the state machine cleaned up and returned to IdleState.
+        assertEquals("IdleState", getCurrentState().getName());
+    }
+
+    @Test
+    @MediumTest
+    public void testTypeZeroVvmSms() {
+        // This test verifies that a VVM SMS Type 0 (as sent by Telus) is correctly
+        // intercepted by GsmInboundSmsHandler, processed by VisualVoicemailSmsFilter,
+        // and triggers the VVM broadcast to the Dialer app.
+
+        transitionFromStartupToIdle();
+
+        // 1. Setup VVM Filter Settings
+        String clientPrefix = "//VVM";
+        VisualVoicemailSmsFilterSettings settings = new VisualVoicemailSmsFilterSettings.Builder()
+                .setClientPrefix(clientPrefix)
+                .setPackageName("com.android.dialer")
+                .build();
+        doReturn(settings).when(mTelephonyManager)
+                .getActiveVisualVoicemailSmsFilterSettings(anyInt());
+
+        // 2. Setup PhoneAccountHandleConverter to avoid null pointer in filter
+        PhoneAccountHandle realPhoneAccountHandle = new PhoneAccountHandle(
+                new ComponentName("com.example", "com.example.SomeService"), "1");
+        VisualVoicemailSmsFilter.setPhoneAccountHandleConverterForTest(
+                (subId, context) -> realPhoneAccountHandle);
+
+        // 3. Mock the SMS message to be Type 0 and contain VVM data
+        doReturn(true).when(mGsmSmsMessage).isTypeZero();
+
+        // Use a valid VVM PDU (representing //VVM:SYNC:ev=NM;...)
+        byte[] vvmPdu = new byte[]{
+                (byte) 0x07, (byte) 0x91, (byte) 0x41, (byte) 0x50, (byte) 0x74, (byte) 0x02,
+                (byte) 0x50, (byte) 0xF5, (byte) 0x44, (byte) 0x03, (byte) 0xC9, (byte) 0x21,
+                (byte) 0xF9, (byte) 0x00, (byte) 0x00, (byte) 0x71, (byte) 0x30, (byte) 0x70,
+                (byte) 0x81, (byte) 0x71, (byte) 0x81, (byte) 0x2B, (byte) 0x53, (byte) 0x06,
+                (byte) 0x05, (byte) 0x04, (byte) 0x07, (byte) 0x10, (byte) 0x01, (byte) 0x01,
+                (byte) 0xAF, (byte) 0x97, (byte) 0xD5, (byte) 0xDA, (byte) 0xD4, (byte) 0x4D,
+                (byte) 0xB3, (byte) 0xCE, (byte) 0xA1, (byte) 0xAE, (byte) 0x6C, (byte) 0xEF,
+                (byte) 0x39, (byte) 0x9B, (byte) 0xBB, (byte) 0x34, (byte) 0xB9, (byte) 0x17,
+                (byte) 0xA3, (byte) 0xCD, (byte) 0x76, (byte) 0xE3, (byte) 0x9E, (byte) 0x6D,
+                (byte) 0x47, (byte) 0xEF, (byte) 0xD9, (byte) 0x77, (byte) 0xF3, (byte) 0x5E,
+                (byte) 0x2C, (byte) 0x16, (byte) 0x8B, (byte) 0xC5, (byte) 0x62, (byte) 0xB1,
+                (byte) 0x58, (byte) 0x2C, (byte) 0x16, (byte) 0xDB, (byte) 0x91, (byte) 0xE9,
+                (byte) 0x3D, (byte) 0xD8, (byte) 0xED, (byte) 0x05, (byte) 0x9B, (byte) 0xBD,
+                (byte) 0x64, (byte) 0xB0, (byte) 0xD8, (byte) 0x0D, (byte) 0x14, (byte) 0xC3,
+                (byte) 0xE9, (byte) 0x62, (byte) 0x37, (byte) 0x50, (byte) 0x0B, (byte) 0x86,
+                (byte) 0x83, (byte) 0xC1, (byte) 0x76, (byte) 0xEC, (byte) 0x1E, (byte) 0x0D};
+        doReturn(vvmPdu).when(mGsmSmsMessage).getPdu();
+
+        // 4. Action: Send the SMS
+        sendNewSms();
+
+        // 5. Verifications:
+        // A: Verify that the VVM broadcast was sent to the Dialer.
+        ArgumentCaptor<Intent> intentArgumentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).sendBroadcastAsUser(intentArgumentCaptor.capture(), eq(UserHandle.ALL));
+        Intent intent = intentArgumentCaptor.getValue();
+        assertEquals(VoicemailContract.ACTION_VOICEMAIL_SMS_RECEIVED, intent.getAction());
+        assertEquals("com.android.dialer",
+                intent.getStringExtra(VoicemailContract.EXTRA_TARGET_PACKAGE));
+
+        // B: Verify that the SMS was acknowledged as HANDLED (cause 0)
+        verify(mSimulatedCommandsVerifier).acknowledgeLastIncomingGsmSms(true, 0, null);
+
+        assertEquals("IdleState", getCurrentState().getName());
+
     }
 
     @Test
