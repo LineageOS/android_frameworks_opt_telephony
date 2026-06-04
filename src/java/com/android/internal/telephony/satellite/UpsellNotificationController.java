@@ -47,6 +47,8 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
+import android.telephony.NetworkScan;
+import android.telephony.NetworkScanRequest;
 import android.telephony.PersistentLogger;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionManager;
@@ -71,6 +73,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class UpsellNotificationController extends Handler {
     private static final String TAG = "UpsellNotificationController";
@@ -994,8 +997,8 @@ public class UpsellNotificationController extends Handler {
                 logd("Device is in NTN limited service mode, showing notification immediately");
                 displaySatelliteUpsellNotification(subId);
             } else {
-                logd("NTN not registered in limited mode. ");
-                // Scan is required (to be implemented in next CL).
+                logd("Device is not in NTN limited service mode, triggering network scan");
+                startSatelliteNetworkScan(subId);
             }
         }
     }
@@ -1024,6 +1027,21 @@ public class UpsellNotificationController extends Handler {
             }
         }
         return null;
+    }
+
+    @VisibleForTesting
+    protected void startSatelliteNetworkScan(int subId) {
+        logd("startSatelliteNetworkScan: subId=" + subId + " (stub)");
+        logd("startSatelliteNetworkScan: Built scan request: "
+                + SatelliteNetworkScanHelper.buildNetworkRequestForUpsellScan(
+                        mContext, mSatelliteController, subId));
+        // TODO: Request the active network scan using TelephonyManager and
+        // handle the callback results in the next CL.
+    }
+
+    @VisibleForTesting
+    protected void stopSatelliteNetworkScan() {
+        logd("stopSatelliteNetworkScan (stub)");
     }
 
     /**
