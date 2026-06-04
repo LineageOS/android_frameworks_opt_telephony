@@ -452,11 +452,11 @@ public class AutoModeConnectionController extends Handler {
      *
      * @param subId                              The subscription ID for which to set up the
      *                                           connection.
+     * @param isSatelliteExpectedToBeEnabled     {@code true} to enable satellite attach,
+     *                                           {@code false} to disable.
      * @param allPlmnList                        A complete list of known satellite PLMNs.
      * @param allowedPlmnList                    The list of satellite PLMNs the modem is allowed to
      *                                           use.
-     * @param isSatelliteExpectedToBeEnabled     {@code true} to enable satellite attach,
-     *                                           {@code false} to disable.
      * @param isPrioritized                      {@code true} if a prioritized scan should be
      *                                           triggered after enablement.
      * @param searchIntervalMs                   The search interval in milliseconds for prioritized
@@ -478,9 +478,9 @@ public class AutoModeConnectionController extends Handler {
      */
     public void setupSatelliteConnection(
             int subId,
+            boolean isSatelliteExpectedToBeEnabled,
             @NonNull List<String> allPlmnList,
             @NonNull List<String> allowedPlmnList,
-            boolean isSatelliteExpectedToBeEnabled,
             boolean isPrioritized,
             int searchIntervalMs,
             int validDurationSec,
