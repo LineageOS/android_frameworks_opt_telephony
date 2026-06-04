@@ -16,10 +16,12 @@
 
 package com.android.internal.telephony.satellite;
 
+import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.Context;
 import android.os.PersistableBundle;
 import android.telephony.AccessNetworkConstants;
+import android.telephony.AccessNetworkUtils;
 import android.telephony.CarrierConfigManager;
 import android.telephony.NetworkScanRequest;
 import android.telephony.RadioAccessSpecifier;
@@ -27,6 +29,7 @@ import android.telephony.satellite.SatelliteManager;
 import android.util.Log;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -37,6 +40,8 @@ import java.util.Set;
  */
 public class SatelliteNetworkScanHelper {
     private static final String TAG = "SatelliteNetworkScanHelper";
+
+    private static final int DEFAULT_MAX_SEARCH_TIME_SEC = 60;
 
     /**
      * Builds a NetworkScanRequest for active satellite upsell search.
@@ -58,8 +63,26 @@ public class SatelliteNetworkScanHelper {
         Set<RadioAccessSpecifier> specs = new LinkedHashSet<>();
         Set<String> plmnsToScan = new LinkedHashSet<>();
 
+        Set<RadioAccessSpecifier> defaultSpecs = getDefaultSpecifiers(satelliteController);
+
         for (String plmn : purchasablePlmnList) {
-            processPlmnConfig(plmn, satellitePlmnBundle, specs, plmnsToScan);
+            PersistableBundle plmnConfig = (satellitePlmnBundle != null)
+                    ? satellitePlmnBundle.getPersistableBundle(plmn)
+                    : null;
+
+            if (plmnConfig == null) {
+                Log.d(TAG, "buildNetworkRequestForUpsellScan: plmnConfig is null for " + plmn);
+                plmnsToScan.add(plmn);
+                specs.addAll(defaultSpecs);
+                continue;
+            }
+            Set<RadioAccessSpecifier> specsForPlmn =
+                    getSpecifiersForPlmnScan(plmn, plmnConfig, defaultSpecs);
+
+            if (!specsForPlmn.isEmpty()) {
+                specs.addAll(specsForPlmn);
+                plmnsToScan.add(plmn);
+            }
         }
 
         if (specs.isEmpty()) {
@@ -71,7 +94,7 @@ public class SatelliteNetworkScanHelper {
                 NetworkScanRequest.SCAN_TYPE_ONE_SHOT,
                 specs.toArray(new RadioAccessSpecifier[0]),
                 0, // searchPeriodicity
-                60, // maxSearchTimeSec (hardcoded 60 in CL 2.B)
+                getMaxSearchTimeSec(context),
                 false, // incrementalResults
                 0, // incrementalResultsPeriodicity
                 new ArrayList<>(plmnsToScan)
@@ -93,61 +116,123 @@ public class SatelliteNetworkScanHelper {
                 : null;
     }
 
-    /** Check the configuration for an individual PLMN and adds it to the spec set. */
-    private static void processPlmnConfig(String plmn, PersistableBundle satellitePlmnBundle,
-            Set<RadioAccessSpecifier> specs, Set<String> plmnsToScan) {
-
-        PersistableBundle plmnConfig = (satellitePlmnBundle != null)
-                ? satellitePlmnBundle.getPersistableBundle(plmn)
-                : null;
-
-        // If config is missing, add to target PLMNs and return
-        if (plmnConfig == null) {
-            Log.d(TAG, "processPlmnConfig: plmnConfig is null for " + plmn);
-            plmnsToScan.add(plmn);
-            return;
-        }
-
+    /** Resolves the access network types (RANs) to scan for a PLMN. */
+    @NonNull
+    private static int[] getAccessNetworkTypesForPlmn(
+            @NonNull PersistableBundle plmnConfig,
+            @NonNull Set<RadioAccessSpecifier> defaultSpecs) {
         int[] techs = plmnConfig.getIntArray(
                 CarrierConfigManager.KEY_SATELLITE_TECHNOLOGY_INT_ARRAY);
+        if (techs == null) {
+            return defaultSpecs.stream()
+                    .map(RadioAccessSpecifier::getRadioAccessNetwork)
+                    .mapToInt(Integer::intValue)
+                    .toArray();
+        }
+        return Arrays.stream(techs)
+                .map(SatelliteNetworkScanHelper::mapSatelliteTechToAccessNetworkType)
+                .filter(ran -> ran != AccessNetworkConstants.AccessNetworkType.UNKNOWN)
+                .toArray();
+    }
+
+    /** Builds and returns the Set of RadioAccessSpecifiers for a specific PLMN. */
+    @NonNull
+    private static Set<RadioAccessSpecifier> getSpecifiersForPlmnScan(
+            String plmn,
+            @NonNull PersistableBundle plmnConfig,
+            @NonNull Set<RadioAccessSpecifier> defaultSpecs) {
+        int[] accessNetworkTypes = getAccessNetworkTypesForPlmn(plmnConfig, defaultSpecs);
         int[] freqs = plmnConfig.getIntArray(
                 CarrierConfigManager.KEY_SATELLITE_SUPPORTED_FREQUENCIES_INT_ARRAY);
 
-        // If techs or freqs are missing, log and trigger fallback
-        if (techs == null || freqs == null) {
-            Log.d(TAG, "processPlmnConfig: techs or freqs are null for " + plmn
-                    + ". techs=" + java.util.Arrays.toString(techs)
-                    + ", freqs=" + java.util.Arrays.toString(freqs)
-                    + ". Adding to fallback scan target.");
-            plmnsToScan.add(plmn);
-            return;
+        Log.d(TAG, "getSpecifiersForPlmnScan: accessNetworkTypes="
+                + Arrays.toString(accessNetworkTypes) + ", freqs=" + Arrays.toString(freqs));
+
+        if (shouldFallbackToDefaultSpecs(accessNetworkTypes, freqs)) {
+            Log.w(TAG, "Fallback to default for PLMN " + plmn);
+            return defaultSpecs;
         }
 
-        // Iterate through supported technologies to build specifiers
-        for (int tech : techs) {
-            int accessNetworkType = mapSatelliteTechToAccessNetworkType(tech);
-            if (accessNetworkType == AccessNetworkConstants.AccessNetworkType.UNKNOWN) {
-                Log.d(TAG, "processPlmnConfig: Skipping unknown technology: " + tech);
-                continue;
-            }
-
+        Set<RadioAccessSpecifier> specsForPlmn = new LinkedHashSet<>();
+        for (int accessNetworkType : accessNetworkTypes) {
             RadioAccessSpecifier spec = buildRadioAccessSpecifier(accessNetworkType, freqs);
             if (spec != null) {
-                specs.add(spec);
-                plmnsToScan.add(plmn);
+                specsForPlmn.add(spec);
             }
         }
+        return specsForPlmn;
     }
 
     @Nullable
     private static RadioAccessSpecifier buildRadioAccessSpecifier(
             int accessNetworkType, int[] freqs) {
-        if (freqs != null && freqs.length == 0) {
-            Log.d(TAG, "buildRadioAccessSpecifier: freqs is empty");
+        if (freqs == null) {
+            return new RadioAccessSpecifier(accessNetworkType, null, null);
+        }
+        int[] validFreqs = Arrays.stream(freqs)
+                .filter(f -> AccessNetworkUtils.getOperatingBand(accessNetworkType, f)
+                        != AccessNetworkUtils.INVALID_BAND)
+                .toArray();
+        if (validFreqs.length == 0) {
+            Log.d(TAG, "No valid frequencies found in " + Arrays.toString(freqs));
             return null;
         }
-        // Simplified version for CL 2.B: no band calculation or validation.
-        return new RadioAccessSpecifier(accessNetworkType, null, freqs);
+        int[] bands = Arrays.stream(validFreqs)
+                .map(f -> AccessNetworkUtils.getOperatingBand(accessNetworkType, f))
+                .distinct()
+                .toArray();
+
+        return new RadioAccessSpecifier(accessNetworkType, bands, validFreqs);
+    }
+
+    /** Determines if the configuration requires a fallback to default specifiers. */
+    private static boolean shouldFallbackToDefaultSpecs(
+            @NonNull int[] accessNetworkTypes, @Nullable int[] freqs) {
+        return accessNetworkTypes.length == 0
+                || (freqs != null && freqs.length > 0
+                        && !hasAnyValidBand(accessNetworkTypes, freqs));
+    }
+
+    /** Checks if at least one valid operating band exists for frequencies and RANs. */
+    private static boolean hasAnyValidBand(int[] accessNetworkTypes, int[] freqs) {
+        return Arrays.stream(accessNetworkTypes).anyMatch(ran ->
+                Arrays.stream(freqs).anyMatch(freq ->
+                        AccessNetworkUtils.getOperatingBand(ran, freq)
+                                != AccessNetworkUtils.INVALID_BAND));
+    }
+
+    /** Retrieves maximum search time for upsell network scan from resource config. */
+    private static int getMaxSearchTimeSec(@NonNull Context context) {
+        try {
+            return context.getResources().getInteger(
+                    com.android.internal.R.integer
+                            .config_upsell_network_scan_max_search_time_sec);
+        } catch (android.content.res.Resources.NotFoundException e) {
+            Log.d(TAG, "getMaxSearchTimeSec: Config not found, using default "
+                    + DEFAULT_MAX_SEARCH_TIME_SEC + "s");
+            return DEFAULT_MAX_SEARCH_TIME_SEC;
+        }
+    }
+
+    /** Builds default fallback wildcard specifiers from supported satellite techs. */
+    private static Set<RadioAccessSpecifier> getDefaultSpecifiers(
+            SatelliteController satelliteController) {
+        Set<RadioAccessSpecifier> specs = new LinkedHashSet<>();
+        Set<Integer> supportedRadioTechs = satelliteController.getSupportedRadioTechnologies();
+        if (supportedRadioTechs != null && !supportedRadioTechs.isEmpty()) {
+            for (int tech : supportedRadioTechs) {
+                int accessNetworkType = mapSatelliteTechToAccessNetworkType(tech);
+                if (accessNetworkType == AccessNetworkConstants.AccessNetworkType.UNKNOWN) {
+                    continue;
+                }
+                RadioAccessSpecifier spec = buildRadioAccessSpecifier(accessNetworkType, null);
+                if (spec != null) {
+                    specs.add(spec);
+                }
+            }
+        }
+        Log.d(TAG, "getDefaultSpecifiers: " + specs);
+        return specs;
     }
 
     private static int mapSatelliteTechToAccessNetworkType(int tech) {
@@ -158,10 +243,7 @@ public class SatelliteNetworkScanHelper {
             case SatelliteManager.NT_RADIO_TECHNOLOGY_NR_NTN,
                  SatelliteManager.NT_RADIO_TECHNOLOGY_NR_DTC ->
                     AccessNetworkConstants.AccessNetworkType.NGRAN;
-            default -> {
-                Log.d(TAG, "mapSatelliteTechToAccessNetworkType: Unknown tech=" + tech);
-                yield AccessNetworkConstants.AccessNetworkType.UNKNOWN;
-            }
+            default -> AccessNetworkConstants.AccessNetworkType.UNKNOWN;
         };
     }
 }
