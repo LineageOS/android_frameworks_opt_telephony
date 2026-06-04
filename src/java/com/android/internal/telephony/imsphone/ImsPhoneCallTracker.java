@@ -2118,7 +2118,6 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      * @param regTech Which technology is associated with this capability.
      */
     private void updateAllowedServices(@ImsRegistrationImplBase.ImsRegistrationTech int regTech) {
-        if (!mFeatureFlags.allowedServices()) return;
         if (mImsCapability.indexOfKey(regTech) < 0) {
             // Update allowed services until this capability is initialized.
             return;
@@ -4760,8 +4759,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                                     ? ProvisioningManager.PROVISIONING_VALUE_ENABLED
                                     : ProvisioningManager.PROVISIONING_VALUE_DISABLED;
                     mPhone.getImsStats().onSetFeatureResponse(capability, regTech, enabledVal);
-                    if (mFeatureFlags.allowedServices()
-                            && capability == MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE) {
+                    if (capability == MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE) {
                         switch (regTech) {
                             case (ImsRegistrationImplBase.REGISTRATION_TECH_LTE):
                             case (ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN):

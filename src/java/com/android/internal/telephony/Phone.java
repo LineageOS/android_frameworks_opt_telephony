@@ -5337,7 +5337,6 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     public void setAllowedImsServicesForHomeOnly(
             @ImsRegistrationImplBase.ImsRegistrationTech int regTech,
             boolean enabled) {
-        if (!mFeatureFlags.allowedServices()) return;
         Set<Integer> oldAllowedImsServicesAny = new HashSet<>(mAllowedImsServicesAny);
         Set<Integer> oldAllowedImsServicesHomeOnly = new HashSet<>(mAllowedImsServicesHomeOnly);
         if (enabled) {
@@ -5361,7 +5360,6 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     public void setAllowedImsServicesForAny(
             @ImsRegistrationImplBase.ImsRegistrationTech int regTech,
             boolean enabled) {
-        if (!mFeatureFlags.allowedServices()) return;
         Set<Integer> oldAllowedImsServicesAny = new HashSet<>(mAllowedImsServicesAny);
         Set<Integer> oldAllowedImsServicesHomeOnly = new HashSet<>(mAllowedImsServicesHomeOnly);
         if (enabled) {
