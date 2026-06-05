@@ -16,6 +16,7 @@
 
 package android.telephony.gsm;
 
+import android.annotation.Hide;
 import android.telephony.TelephonyManager;
 
 import com.android.internal.telephony.GsmAlphabet;
@@ -75,8 +76,8 @@ public class SmsMessage {
      * CONCATENATED_8_BIT_REFERENCE element.
      *
      * @deprecated Use android.telephony.SmsMessage.
-     * @hide pending API Council approval to extend the public API
      */
+    @Hide
     @Deprecated public static final int MAX_USER_DATA_BYTES_WITH_HEADER = 134;
 
     /** The maximum number of payload septets per message
@@ -92,10 +93,11 @@ public class SmsMessage {
      */
     @Deprecated public static final int MAX_USER_DATA_SEPTETS_WITH_HEADER = 153;
 
-    /** Contains actual SmsMessage. Only public for debugging and for framework layer.
+    /**
+     * Contains actual SmsMessage. Only public for debugging and for framework layer.
      * @deprecated Use android.telephony.SmsMessage.
-     * @hide
      */
+    @Hide
     @Deprecated public SmsMessageBase mWrappedSmsMessage;
 
     /** @deprecated Use android.telephony.SmsMessage. */
@@ -112,9 +114,10 @@ public class SmsMessage {
         public SubmitPdu() {
         }
 
-        /** @deprecated Use android.telephony.SmsMessage.
-         * @hide
+        /**
+         * @deprecated Use android.telephony.SmsMessage.
          */
+        @Hide
         @Deprecated
         protected SubmitPdu(SubmitPduBase spb) {
             this.encodedMessage = spb.encodedMessage;
@@ -235,8 +238,8 @@ public class SmsMessage {
      *         address, if applicable, and the encoded message.
      *         Returns null on encode error.
      * @deprecated Use android.telephony.SmsMessage.
-     * @hide
      */
+    @Hide
     @Deprecated
     public static SubmitPdu getSubmitPdu(String scAddress,
             String destinationAddress, String message,
@@ -535,8 +538,8 @@ public class SmsMessage {
      *         SmsManager.STATUS_ON_ICC_SEND
      *         SmsManager.STATUS_ON_ICC_UNSENT
      * @deprecated Use android.telephony.SmsMessage.
-     * @hide
      */
+    @Hide
     @Deprecated
     public int getStatusOnIcc() {
 
@@ -559,8 +562,8 @@ public class SmsMessage {
      * @return the record index of the message on the ICC, or -1 if this
      *         SmsMessage was not created from a ICC SMS EF record.
      * @deprecated Use android.telephony.SmsMessage.
-     * @hide
      */
+    @Hide
     @Deprecated
     public int getIndexOnIcc() {
 

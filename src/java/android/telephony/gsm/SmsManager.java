@@ -16,6 +16,7 @@
 
 package android.telephony.gsm;
 
+import android.annotation.Hide;
 import android.app.PendingIntent;
 
 import java.util.ArrayList;
@@ -174,8 +175,8 @@ import java.util.ArrayList;
      *               STATUS_ON_SIM_SENT, STATUS_ON_SIM_UNSENT)
      * @return true for success
      * @deprecated Use android.telephony.SmsManager.
-     * @hide
      */
+    @Hide
     @Deprecated
     public final boolean copyMessageToSim(byte[] smsc, byte[] pdu, int status) {
         return mSmsMgrProxy.copyMessageToIcc(smsc, pdu, status);
@@ -187,8 +188,8 @@ import java.util.ArrayList;
      * @param messageIndex is the record index of the message on SIM
      * @return true for success
      * @deprecated Use android.telephony.SmsManager.
-     * @hide
      */
+    @Hide
     @Deprecated
     public final boolean deleteMessageFromSim(int messageIndex) {
         return mSmsMgrProxy.deleteMessageFromIcc(messageIndex);
@@ -204,8 +205,8 @@ import java.util.ArrayList;
      * @param pdu the raw PDU to store
      * @return true for success
      * @deprecated Use android.telephony.SmsManager.
-     * @hide
      */
+    @Hide
     @Deprecated
     public final boolean updateMessageOnSim(int messageIndex, int newStatus, byte[] pdu) {
         return mSmsMgrProxy.updateMessageOnIcc(messageIndex, newStatus, pdu);
@@ -215,8 +216,8 @@ import java.util.ArrayList;
      * Retrieves all messages currently stored on SIM.
      * @return <code>ArrayList</code> of <code>SmsMessage</code> objects
      * @deprecated Use android.telephony.SmsManager.
-     * @hide
      */
+    @Hide
     @Deprecated
     public final ArrayList<android.telephony.SmsMessage> getAllMessagesFromSim() {
         return android.telephony.SmsManager.getDefault().getAllMessagesFromIcc();
