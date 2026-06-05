@@ -69,6 +69,7 @@ import android.provider.Telephony;
 import android.sysprop.TelephonyProperties;
 import android.telecom.TelecomManager;
 import android.telecom.VideoProfile;
+import android.telephony.AccessNetworkConstants;
 import android.telephony.AccessNetworkConstants.TransportType;
 import android.telephony.Annotation.DataActivityType;
 import android.telephony.Annotation.RadioPowerState;
@@ -80,6 +81,7 @@ import android.telephony.CellIdentity;
 import android.telephony.CellularIdentifierDisclosure;
 import android.telephony.ImsiEncryptionInfo;
 import android.telephony.LinkCapacityEstimate;
+import android.telephony.NetworkRegistrationInfo;
 import android.telephony.NetworkScanRequest;
 import android.telephony.NetworkSecurityEvent;
 import android.telephony.PhoneNumberUtils;
@@ -1460,13 +1462,32 @@ public class GsmCdmaPhone extends Phone {
                 CallStateException.ERROR_POWER_OFF,
                 "cannot dial voice call in airplane mode");
         }
+
+        boolean isPsOnlyTech = false;
+        if (mSST != null) {
+            // Check if the fix flag is enabled
+            if (mFeatureFlags.fixCsFallbackSsOnVowifi()) {
+                NetworkRegistrationInfo wwanPsNri = mSST.mSS.getNetworkRegistrationInfo(
+                        NetworkRegistrationInfo.DOMAIN_PS,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
+
+                boolean isWwanPsInService = wwanPsNri != null && wwanPsNri.isInService();
+                if (isWwanPsInService) {
+                    int wwanDataRat = wwanPsNri.getAccessNetworkTechnology();
+                    int wwanRilRat = ServiceState.networkTypeToRilRadioTechnology(wwanDataRat);
+                    isPsOnlyTech = ServiceState.isPsOnlyTech(wwanRilRat);
+                }
+            } else {
+                // Fallback to the old logic if the flag is disabled
+                isPsOnlyTech = mSST.mSS.getDataRegistrationState() == ServiceState.STATE_IN_SERVICE
+                        && ServiceState.isPsOnlyTech(mSST.mSS.getRilDataRadioTechnology());
+            }
+        }
         // Check for service before placing non emergency CS voice call.
         // Allow dial only if either CS is camped on any RAT (or) PS is in LTE/NR service.
         if (mSST != null
                 && mSST.mSS.getState() == ServiceState.STATE_OUT_OF_SERVICE /* CS out of service */
-                && !(mSST.mSS.getDataRegistrationState() == ServiceState.STATE_IN_SERVICE
-                && ServiceState.isPsOnlyTech(
-                        mSST.mSS.getRilDataRadioTechnology())) /* PS not in LTE/NR */
+                && !isPsOnlyTech /* PS not in LTE/NR */
                 && !VideoProfile.isVideo(dialArgs.videoState) /* voice call */
                 && !isEmergency /* non-emergency call */
                 /* If config_allow_ussd_over_ims is false, USSD is sent over the CS pipe instead */
