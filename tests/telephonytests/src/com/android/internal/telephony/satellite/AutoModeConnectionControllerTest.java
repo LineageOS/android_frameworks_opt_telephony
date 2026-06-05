@@ -1207,7 +1207,7 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
             boolean isPrioritized,
             Map<String, List<Integer>> techMap) {
         mAutoModeConnectionController.setupSatelliteConnection(
-                subId, allPlmns, allowedPlmns, isEnabled, isPrioritized,
+                subId, isEnabled, allPlmns, allowedPlmns, isPrioritized,
                 SEARCH_INTERVAL_MS, VALID_DURATION_SEC, techMap,
                 SATELLITE_PLMN_FOR_SIM_FPLMN_MANAGEMENT, mCallback);
     }
