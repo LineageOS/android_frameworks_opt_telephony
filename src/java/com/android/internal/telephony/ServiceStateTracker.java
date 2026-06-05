@@ -3062,7 +3062,9 @@ public class ServiceStateTracker extends Handler {
         boolean isPsRegistered = mSS.getNetworkRegistrationInfo(NetworkRegistrationInfo.DOMAIN_PS,
                 AccessNetworkConstants.TRANSPORT_TYPE_WWAN).isNetworkRegistered();
         if (isCsRegistered || isPsRegistered) {
-            mLastKnownCellIdentity = mCellIdentity;
+            if (mCellIdentity != null) {
+                mLastKnownCellIdentity = mCellIdentity;
+            }
             removeMessages(EVENT_RESET_LAST_KNOWN_CELL_IDENTITY);
         }
 
