@@ -1911,7 +1911,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING,
             SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
     public void testGetPreferredDataSubscriptionIdRequiresPermission() {
-        doReturn(true).when(mFeatureFlags).getPreferredDataSubIsOpportunisticSetDataSub();
         // Should fail without READ_PRIVILEGED_PHONE_STATE
         assertThrows(SecurityException.class, () -> mSubscriptionManagerServiceUT
                 .getPreferredDataSubscriptionId());
@@ -1921,7 +1920,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING,
             SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
     public void testGetPreferredDataSubscriptionId() {
-        doReturn(true).when(mFeatureFlags).getPreferredDataSubIsOpportunisticSetDataSub();
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
         doReturn(12345).when(mPhoneSwitcher).getAutoSelectedDataSubId();
         doReturn(42).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
@@ -1933,19 +1931,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @DisableCompatChanges({SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testGetPreferredDataSubscriptionIdWithoutCompatChange() {
-        doReturn(true).when(mFeatureFlags).getPreferredDataSubIsOpportunisticSetDataSub();
-        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
-        doReturn(12345).when(mPhoneSwitcher).getAutoSelectedDataSubId();
-        doReturn(42).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
-
-        assertThat(mSubscriptionManagerServiceUT.getPreferredDataSubscriptionId()).isEqualTo(12345);
-    }
-
-    @Test
-    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING,
-            SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
-    public void testGetPreferredDataSubscriptionIdFlagDisabled() {
-        doReturn(false).when(mFeatureFlags).getPreferredDataSubIsOpportunisticSetDataSub();
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
         doReturn(12345).when(mPhoneSwitcher).getAutoSelectedDataSubId();
         doReturn(42).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
