@@ -27,6 +27,7 @@ import android.provider.Settings;
 import android.telephony.SubscriptionManager;
 
 import com.android.internal.R;
+import com.android.internal.os.BackgroundThread;
 
 import java.util.Arrays;
 
@@ -149,6 +150,15 @@ public class NotificationChannelController {
                 NotificationManager.IMPORTANCE_DEFAULT);
         voiceMailChannel.enableVibration(
                 VoicemailNotificationSettingsUtil.getVibrationPreference(context));
+        // Use the default notification sound when migrating to a notification channel.
+        // This also gets called when the SIM is loaded, which could be a while after the device is
+        // first booted.  Note that the behavior of createNotificationChannel is such that if the
+        // channel already exists, it will update the existing channel, rather than creating a new
+        // one; any existing overridden sound or vibration setting made by the user is retained by
+        // NotificationManager.
+        voiceMailChannel.setSound(
+                Settings.System.DEFAULT_NOTIFICATION_URI,
+                new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build());
         context.getSystemService(NotificationManager.class)
                 .createNotificationChannel(voiceMailChannel);
     }
@@ -172,16 +182,23 @@ public class NotificationChannelController {
     private final BroadcastReceiver mBroadcastReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (Intent.ACTION_LOCALE_CHANGED.equals(intent.getAction())) {
-                // rename all notification channels on locale change
-                createAll(context);
-            } else if (Intent.ACTION_SIM_STATE_CHANGED.equals(intent.getAction())) {
-                // migrate voicemail notification settings on sim load
-                if (SubscriptionManager.INVALID_SUBSCRIPTION_ID !=
-                        SubscriptionManager.getDefaultSubscriptionId()) {
-                    migrateVoicemailNotificationSettings(context);
+            final PendingResult pendingResult = goAsync();
+            BackgroundThread.getExecutor().execute(() -> {
+                try {
+                    if (Intent.ACTION_LOCALE_CHANGED.equals(intent.getAction())) {
+                        // rename all notification channels on locale change
+                        createAll(context);
+                    } else if (Intent.ACTION_SIM_STATE_CHANGED.equals(intent.getAction())) {
+                        // migrate voicemail notification settings on sim load
+                        if (SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                                != SubscriptionManager.getDefaultSubscriptionId()) {
+                            migrateVoicemailNotificationSettings(context);
+                        }
+                    }
+                } finally {
+                    pendingResult.finish();
                 }
-            }
+            });
         }
     };
 }

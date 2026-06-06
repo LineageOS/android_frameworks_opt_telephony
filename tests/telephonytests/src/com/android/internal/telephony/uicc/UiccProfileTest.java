@@ -20,6 +20,7 @@ import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -108,6 +109,7 @@ public class UiccProfileTest extends TelephonyTest {
         mServiceManagerMockedServices.put("isub", mIBinder);
 
         doReturn(1).when(mMockedIsub).getSubId(0);
+        doReturn(1).when(mPhone).getSubId();
         /* initially there are no application available, but the array should not be empty. */
         IccCardApplicationStatus umtsApp = composeUiccApplicationStatus(
                 IccCardApplicationStatus.AppType.APPTYPE_USIM,
@@ -156,6 +158,69 @@ public class UiccProfileTest extends TelephonyTest {
                 assertFalse(mUiccProfile.isApplicationOnIcc(mAppType));
             }
         }
+    }
+
+    @Test
+    public void testSimRefreshResetRaceCondition() {
+        doReturn(true).when(mFeatureFlags).fixInconsistentRefreshState();
+        /* update app status and index */
+        IccCardApplicationStatus umtsApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_USIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA2");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{umtsApp};
+        mIccCardStatus.mGsmUmtsSubscriptionAppIndex = 0;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        // Ensure initially LOADED or READY
+        assertEquals(AppState.APPSTATE_READY, mUiccProfile.getApplication(
+                UiccController.APP_FAM_3GPP).getState());
+
+        // Simulate SIM_REFRESH (RESET) which clears applications
+        logd("Simulate SIM_REFRESH RESET");
+        mUiccProfile.resetAppWithAid(null, true);
+
+        // Verify that current application and records references are cleared
+        // synchronously (root fix)
+        assertNull(mUiccProfile.getIccRecords());
+        assertNull(mUiccProfile.getApplication(UiccController.APP_FAM_3GPP));
+
+        // With references cleared, updateExternalState() will see
+        // mUiccApplication as null and go to NOT_READY
+        mUiccProfile.updateExternalState();
+        processAllMessages();
+
+        // Verify state is NOT_READY because applications are cleared and references are nulled
+        assertEquals(State.NOT_READY, mUiccProfile.getState());
+    }
+
+    @Test
+    public void testSimRefreshResetRaceConditionFlagDisabled() {
+        doReturn(false).when(mFeatureFlags).fixInconsistentRefreshState();
+        /* update app status and index */
+        IccCardApplicationStatus umtsApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_USIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA2");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{umtsApp};
+        mIccCardStatus.mGsmUmtsSubscriptionAppIndex = 0;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        // Simulate SIM_REFRESH (RESET) which clears applications
+        mUiccProfile.resetAppWithAid(null, true);
+
+        // Verify that references are NOT cleared when flag is disabled
+        // (old buggy behavior). Array is still cleared.
+        assertNotNull(mUiccProfile.getIccRecords()); // Stale records still accessible!
+        assertNull(mUiccProfile.getApplication(UiccController.APP_FAM_3GPP));
+
+        // Before the fix (or with flag disabled), updateExternalState() would
+        // broadcast LOADED because loop is skipped but mUiccApplication is stale
+        mUiccProfile.updateExternalState();
+        processAllMessages();
+
+        // Verify state is LOADED (buggy behavior) because flag is disabled
+        assertEquals(State.LOADED, mUiccProfile.getState());
     }
 
     @Test
@@ -469,7 +534,7 @@ public class UiccProfileTest extends TelephonyTest {
     }
 
     @Test
-    public void testCarrierConfigHandlingForFailCase() {
+    public void testCarrierConfigHandlingForInvalidSlotIndex() {
         testUpdateUiccProfileApplication();
 
         // Fake carrier name
@@ -479,12 +544,12 @@ public class UiccProfileTest extends TelephonyTest {
         carrierConfigBundle.putString(CarrierConfigManager.KEY_CARRIER_NAME_STRING,
                 fakeCarrierName);
 
-        // send carrier config change
-        mCarrierConfigChangeListener.onCarrierConfigChanged(mPhone.getPhoneId(), mPhone.getSubId(),
-                TelephonyManager.UNKNOWN_CARRIER_ID, TelephonyManager.UNKNOWN_CARRIER_ID);
+        // send carrier config change with invalid slot index
+        mCarrierConfigChangeListener.onCarrierConfigChanged(10, mPhone.getSubId(),
+                TEST_CARRIER_ID, TEST_CARRIER_ID);
         processAllMessages();
 
-        // verify that setSimOperatorNameForPhone() is called with fakeCarrierName
+        // verify that setSimOperatorNameForPhone() is NOT called with fakeCarrierName
         ArgumentCaptor<String> stringArgumentCaptor = ArgumentCaptor.forClass(String.class);
         verify(mTelephonyManager, atLeast(1)).setSimOperatorNameForPhone(anyInt(),
                 stringArgumentCaptor.capture());
@@ -495,7 +560,7 @@ public class UiccProfileTest extends TelephonyTest {
                 break;
             }
         }
-        // As we are sending inValid carrierId it fails to set the carrierName
+        // As we are sending invalid slot index it fails to set the carrierName
         assertFalse(carrierFound);
     }
 
@@ -555,5 +620,199 @@ public class UiccProfileTest extends TelephonyTest {
         // If we update there's no application, then we are on empty profile.
         testUpdateUiccProfileApplicationNoApplication();
         assertTrue(mUiccProfile.isEmptyProfile());
+    }
+
+    @Test
+    public void testCarrierConfigHandlingForInvalidCarrierId() {
+        testUpdateUiccProfileApplication();
+        String fakeCarrierName = "Private Network";
+        PersistableBundle carrierConfigBundle = mContextFixture.getCarrierConfigBundle();
+        carrierConfigBundle.putBoolean(CarrierConfigManager.KEY_CARRIER_NAME_OVERRIDE_BOOL, true);
+        carrierConfigBundle.putString(CarrierConfigManager.KEY_CARRIER_NAME_STRING,
+                fakeCarrierName);
+
+        // send carrier config change with carrierId = -1
+        mCarrierConfigChangeListener.onCarrierConfigChanged(mPhone.getPhoneId(), mPhone.getSubId(),
+                TelephonyManager.UNKNOWN_CARRIER_ID, TelephonyManager.UNKNOWN_CARRIER_ID);
+        processAllMessages();
+
+        // verify that setSimOperatorNameForPhone() is called with carrierNameOverride
+        ArgumentCaptor<String> stringArgumentCaptor = ArgumentCaptor.forClass(String.class);
+        verify(mTelephonyManager, atLeast(1)).setSimOperatorNameForPhone(anyInt(),
+                stringArgumentCaptor.capture());
+        boolean carrierFound = stringArgumentCaptor.getAllValues().stream()
+                .anyMatch(carrierName -> fakeCarrierName.equals(carrierName));
+        // As we are sending invalid slot index it fails to set the carrierName
+        assertTrue(carrierFound);
+    }
+
+    @Test
+    public void testUpdateExternalStateWithMepIsolation() throws Exception {
+        // Enable the feature flag
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(true);
+
+        // Mock UiccPort for phone 0
+        UiccPort mockedPort = mock(UiccPort.class);
+        doReturn(mockedPort).when(mUiccCard).getUiccPortForPhone(0);
+
+        // Scenario 1: Port state is RESTRICTED, Card state is PRESENT
+        // This ensures the port state is preferred over card state.
+        doReturn(IccCardStatus.CardState.CARDSTATE_RESTRICTED).when(mockedPort).getCardState();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccCard).getCardState();
+
+        mUiccProfile.updateExternalState();
+
+        // Verify state is RESTRICTED (isolated to the port)
+        assertEquals(State.CARD_RESTRICTED, mUiccProfile.getState());
+
+        // Scenario 2: Port state is PRESENT, Card state is RESTRICTED
+        // This simulates MEP where another port is restricted, but THIS port is not.
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mockedPort).getCardState();
+        doReturn(IccCardStatus.CardState.CARDSTATE_RESTRICTED).when(mUiccCard).getCardState();
+
+        // Mock UiccApplication as READY
+        UiccCardApplication mockedApp = mock(UiccCardApplication.class);
+        doReturn(AppState.APPSTATE_READY).when(mockedApp).getState();
+        doReturn(IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED).when(mockedApp).getPin1State();
+        doReturn(true).when(mockedApp).isReady();
+        doReturn(false).when(mockedApp).isAppIgnored();
+
+        IccRecords mockedRecords = mock(IccRecords.class);
+        doReturn(mockedRecords).when(mockedApp).getIccRecords();
+        doReturn(false).when(mockedRecords).getRecordsLoaded();
+
+        UiccCarrierPrivilegeRules mockedRules = mock(UiccCarrierPrivilegeRules.class);
+        doReturn(false).when(mockedRules).areCarrierPriviligeRulesLoaded();
+        replaceInstance(UiccProfile.class, "mCarrierPrivilegeRules", mUiccProfile, mockedRules);
+
+        replaceInstance(UiccProfile.class, "mUiccApplication", mUiccProfile, mockedApp);
+        UiccCardApplication[] mockedApps = new UiccCardApplication[]{mockedApp};
+        replaceInstance(UiccProfile.class, "mUiccApplications", mUiccProfile, mockedApps);
+
+        mUiccProfile.updateExternalState();
+
+        // Verify state is NOT restricted (isolation successful)
+        assertNotEquals(State.CARD_RESTRICTED, mUiccProfile.getState());
+        assertEquals(State.READY, mUiccProfile.getState());
+
+        // Scenario 3: getUiccPortForPhone returns null
+        doReturn(null).when(mUiccCard).getUiccPortForPhone(0);
+        mUiccProfile.updateExternalState();
+        // Fallback to ABSENT, should not crash and should maintain state based on apps
+        assertEquals(State.READY, mUiccProfile.getState());
+    }
+
+    @Test
+    public void testUpdateExternalStateWithoutMepIsolation() {
+        // Disable the feature flag
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(false);
+
+        // Mock UiccPort for phone 0
+        UiccPort mockedPort = mock(UiccPort.class);
+        doReturn(mockedPort).when(mUiccCard).getUiccPortForPhone(0);
+
+        // Scenario: Port state is PRESENT, Card state is RESTRICTED
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mockedPort).getCardState();
+        doReturn(IccCardStatus.CardState.CARDSTATE_RESTRICTED).when(mUiccCard).getCardState();
+
+        mUiccProfile.updateExternalState();
+
+        // Verify state IS restricted (old behavior: leakage occurs)
+        assertEquals(State.CARD_RESTRICTED, mUiccProfile.getState());
+    }
+
+    @Test
+    public void testHasIccCardWithMepIsolation() {
+        // Enable the feature flag
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(true);
+
+        // Mock UiccPort for phone 0
+        UiccPort mockedPort = mock(UiccPort.class);
+        doReturn(mockedPort).when(mUiccCard).getUiccPortForPhone(0);
+
+        // Scenario 1: Port is present
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mockedPort).getCardState();
+        assertTrue(mUiccProfile.hasIccCard());
+
+        // Scenario 2: Port is absent, but Card is present
+        // hasIccCard should reflect the PORT state (absent)
+        doReturn(IccCardStatus.CardState.CARDSTATE_ABSENT).when(mockedPort).getCardState();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccCard).getCardState();
+        assertFalse(mUiccProfile.hasIccCard());
+
+        // Scenario 3: getUiccPortForPhone returns null
+        doReturn(null).when(mUiccCard).getUiccPortForPhone(0);
+        assertFalse(mUiccProfile.hasIccCard());
+    }
+
+    @Test
+    public void testHasIccCardWithoutMepIsolation() {
+        // Disable the feature flag
+        when(mFeatureFlags.refactorUiccProfileToUseCorrectCardState()).thenReturn(false);
+
+        // Scenario: Port is absent, but Card is present
+        // hasIccCard should reflect the CARD state (present)
+        doReturn(null).when(mUiccCard).getUiccPortForPhone(0);
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccCard).getCardState();
+        assertTrue(mUiccProfile.hasIccCard());
+    }
+
+    @Test
+    public void testUiccProfileDelegates() throws Exception {
+        // Mock UiccCardApplication and IccRecords
+        UiccCardApplication mockedApp = mock(UiccCardApplication.class);
+        IccRecords mockedRecords = mock(IccRecords.class);
+
+        // Inject mocks
+        replaceInstance(UiccProfile.class, "mUiccApplication", mUiccProfile, mockedApp);
+        replaceInstance(UiccProfile.class, "mIccRecords", mUiccProfile, mockedRecords);
+
+        // Test getIccRecordsLoaded
+        doReturn(true).when(mockedRecords).getRecordsLoaded();
+        assertTrue(mUiccProfile.getIccRecordsLoaded());
+        doReturn(false).when(mockedRecords).getRecordsLoaded();
+        assertFalse(mUiccProfile.getIccRecordsLoaded());
+
+        // Test getIccLockEnabled
+        doReturn(true).when(mockedApp).getIccLockEnabled();
+        assertTrue(mUiccProfile.getIccLockEnabled());
+        doReturn(false).when(mockedApp).getIccLockEnabled();
+        assertFalse(mUiccProfile.getIccLockEnabled());
+
+        // Test getIccFdnEnabled
+        doReturn(true).when(mockedApp).getIccFdnEnabled();
+        assertTrue(mUiccProfile.getIccFdnEnabled());
+        doReturn(false).when(mockedApp).getIccFdnEnabled();
+        assertFalse(mUiccProfile.getIccFdnEnabled());
+
+        // Test getIccFdnAvailable
+        doReturn(true).when(mockedApp).getIccFdnAvailable();
+        assertTrue(mUiccProfile.getIccFdnAvailable());
+        doReturn(false).when(mockedApp).getIccFdnAvailable();
+        assertFalse(mUiccProfile.getIccFdnAvailable());
+
+        // Test getIccPin2Blocked
+        doReturn(true).when(mockedApp).getIccPin2Blocked();
+        assertTrue(mUiccProfile.getIccPin2Blocked());
+        doReturn(false).when(mockedApp).getIccPin2Blocked();
+        assertFalse(mUiccProfile.getIccPin2Blocked());
+
+        // Test getIccPuk2Blocked
+        doReturn(true).when(mockedApp).getIccPuk2Blocked();
+        assertTrue(mUiccProfile.getIccPuk2Blocked());
+        doReturn(false).when(mockedApp).getIccPuk2Blocked();
+        assertFalse(mUiccProfile.getIccPuk2Blocked());
+
+        // Test null app behavior
+        replaceInstance(UiccProfile.class, "mUiccApplication", mUiccProfile, null);
+        assertFalse(mUiccProfile.getIccLockEnabled());
+        assertFalse(mUiccProfile.getIccFdnEnabled());
+        assertFalse(mUiccProfile.getIccFdnAvailable());
+        assertFalse(mUiccProfile.getIccPin2Blocked());
+        assertFalse(mUiccProfile.getIccPuk2Blocked());
+
+        // Test null records behavior
+        replaceInstance(UiccProfile.class, "mIccRecords", mUiccProfile, null);
+        assertFalse(mUiccProfile.getIccRecordsLoaded());
     }
 }

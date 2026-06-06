@@ -160,7 +160,7 @@ public class IccPhoneBookInterfaceManager {
         final String oldTag = values.getAsString(IccProvider.STR_TAG);
         final String oldPhoneNumber = values.getAsString(IccProvider.STR_NUMBER);
         final String oldEmail = values.getAsString(IccProvider.STR_EMAILS);
-        final String oldAnr = values.getAsString(IccProvider.STR_ANRS);;
+        final String oldAnr = values.getAsString(IccProvider.STR_ANRS);
         String[] oldEmailArray = TextUtils.isEmpty(oldEmail)
                 ? null : getEmailStringArray(oldEmail);
         String[] oldAnrArray = TextUtils.isEmpty(oldAnr) ? null : getAnrStringArray(oldAnr);
@@ -208,7 +208,7 @@ public class IccPhoneBookInterfaceManager {
 
         if (DBG) {
             logd("updateAdnRecordsWithContentValuesInEfBySearch: efid=" + efid + ", values = " +
-                values + ", pin2=" + pin2);
+                Rlog.pii(LOG_TAG, values) + ", pin2=" + Rlog.pii(LOG_TAG, pin2));
         }
 
         checkThread();
@@ -263,8 +263,9 @@ public class IccPhoneBookInterfaceManager {
                     "Requires android.permission.WRITE_CONTACTS permission");
         }
         if (DBG) {
-            logd("updateAdnRecordsInEfByIndex: efid=" + efid + ", values = " +
-                values + " index=" + index + ", pin2=" + pin2);
+            logd("updateAdnRecordsInEfByIndex: efid=" + efid + ", values = "
+                    + Rlog.pii(LOG_TAG, values) + " index=" + index + ", pin2="
+                    + Rlog.pii(LOG_TAG, pin2));
         }
 
         checkThread();

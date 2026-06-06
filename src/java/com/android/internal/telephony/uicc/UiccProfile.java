@@ -57,6 +57,7 @@ import android.util.ArraySet;
 import android.util.IndentingPrintWriter;
 import android.util.Log;
 
+import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CarrierAppUtils;
 import com.android.internal.telephony.CarrierPrivilegesTracker;
@@ -99,7 +100,7 @@ import java.util.Set;
  * while Profile contains all the {@link UiccCardApplication} which will be used to fetch those
  * subscription information from the {@link UiccCard}.
  *
- * {@hide}
+ * @hide
  */
 public class UiccProfile extends IccCard {
     protected static final String LOG_TAG = "UiccProfile";
@@ -141,7 +142,6 @@ public class UiccProfile extends IccCard {
     private static final int EVENT_RECORDS_LOADED = 4;
     private static final int EVENT_NETWORK_LOCKED = 5;
     private static final int EVENT_EID_READY = 6;
-    private static final int EVENT_ICC_RECORD_EVENTS = 7;
     private static final int EVENT_OPEN_LOGICAL_CHANNEL_DONE = 8;
     private static final int EVENT_CLOSE_LOGICAL_CHANNEL_DONE = 9;
     private static final int EVENT_TRANSMIT_APDU_LOGICAL_CHANNEL_DONE = 10;
@@ -198,8 +198,9 @@ public class UiccProfile extends IccCard {
                 @Override
                 public void onCarrierConfigChanged(int logicalSlotIndex, int subscriptionId,
                         int carrierId, int specificCarrierId) {
-                    if (logicalSlotIndex == mPhoneId && SubscriptionManager.isValidSubscriptionId(
-                            subscriptionId) && carrierId > -1) {
+                    if (logicalSlotIndex == mPhoneId
+                            && SubscriptionManager.isValidSubscriptionId(subscriptionId)
+                            && subscriptionId == SubscriptionManager.getSubscriptionId(mPhoneId)) {
                         log("onCarrierConfigChanged: slotIndex = " + logicalSlotIndex
                                 + ", subId=" + subscriptionId + ", carrierId = " + carrierId);
                         handleCarrierNameOverride();
@@ -242,17 +243,6 @@ public class UiccProfile extends IccCard {
                 case EVENT_EID_READY:
                     if (VDBG) log("handleMessage: Received " + eventName);
                     updateExternalState();
-                    break;
-
-                case EVENT_ICC_RECORD_EVENTS:
-                    if ((mCurrentAppType == UiccController.APP_FAM_3GPP) && (mIccRecords != null)) {
-                        AsyncResult ar = (AsyncResult) msg.obj;
-                        int eventCode = (Integer) ar.result;
-                        if (eventCode == SIMRecords.EVENT_SPN) {
-                            mTelephonyManager.setSimOperatorNameForPhone(
-                                    mPhoneId, mIccRecords.getServiceProviderName());
-                        }
-                    }
                     break;
 
                 case EVENT_CARRIER_PRIVILEGES_LOADED:
@@ -493,7 +483,7 @@ public class UiccProfile extends IccCard {
             // carrier id
             Phone phone = PhoneFactory.getPhone(mPhoneId);
             if (phone != null) {
-                String currPnn = phone.getPlmn();   // Get the name from EF_PNN.
+                String currPnn = phone.getPnnHomeNetworkName();   // Get the name from EF_PNN.
                 if (!TextUtils.isEmpty(currPnn)) {
                     newCarrierName = currPnn;
                     nameSource = SubscriptionManager.NAME_SOURCE_SIM_PNN;
@@ -564,7 +554,10 @@ public class UiccProfile extends IccCard {
         CharSequence oldSubName = subInfo.getDisplayName();
         String newCarrierName = mTelephonyManager.getSimOperatorName(subId);
 
-        if (!TextUtils.isEmpty(newCarrierName) && !newCarrierName.equals(oldSubName)) {
+        // Removed the !newCarrierName.equals(oldSubName) check to allow
+        // SubscriptionManagerService to update the source priority even
+        // if the display name string remains the same.
+        if (!TextUtils.isEmpty(newCarrierName)) {
             log("sim name[" + mPhoneId + "] = " + newCarrierName);
             SubscriptionManagerService.getInstance().setDisplayNameUsingSrc(
                     newCarrierName, subId, nameSource);
@@ -613,16 +606,25 @@ public class UiccProfile extends IccCard {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     public void updateExternalState() {
+        CardState cardState;
+        if (mFlags.refactorUiccProfileToUseCorrectCardState()) {
+            UiccPort port = mUiccCard.getUiccPortForPhone(mPhoneId);
+            cardState =
+                    (port != null) ? port.getCardState() : IccCardStatus.CardState.CARDSTATE_ABSENT;
+        } else {
+            cardState = mUiccCard.getCardState();
+        }
+
         if (DBG) {
-            log("updateExternalState: mUiccCard.getCardState() = " + mUiccCard.getCardState());
+            log("updateExternalState: cardState = " + cardState);
         }
         // First check if card state is IO_ERROR or RESTRICTED
-        if (mUiccCard.getCardState() == IccCardStatus.CardState.CARDSTATE_ERROR) {
+        if (cardState == IccCardStatus.CardState.CARDSTATE_ERROR) {
             setExternalState(IccCardConstants.State.CARD_IO_ERROR);
             return;
         }
 
-        if (mUiccCard.getCardState() == IccCardStatus.CardState.CARDSTATE_RESTRICTED) {
+        if (cardState == IccCardStatus.CardState.CARDSTATE_RESTRICTED) {
             setExternalState(IccCardConstants.State.CARD_RESTRICTED);
             return;
         }
@@ -681,7 +683,12 @@ public class UiccProfile extends IccCard {
                 // If the PIN code is required and an available cached PIN is available, intercept
                 // the update of external state and perform an internal PIN verification.
                 if (lockedState == IccCardConstants.State.PIN_REQUIRED) {
-                    String pin = mPinStorage.getPin(mPhoneId, mIccRecords.getFullIccId());
+                    // Try to get the PIN from the PIN storage, excluding platform-managed PINs.
+                    // Since this flow is called when a SIM card is inserted, platform-managed
+                    // PINs should not be provided during that flow. Instead, the PIN will be
+                    // provided to the SIM card after the user authenticates.
+                    String pin = mPinStorage.getPin(mPhoneId, mIccRecords.getFullIccId(),
+                            /* includePlatformManagedPins= */ false);
                     if (!pin.isEmpty()) {
                         log("PIN_REQUIRED[" + mPhoneId + "] - Cache present");
                         mCi.supplyIccPin(pin, mHandler.obtainMessage(EVENT_SUPPLY_ICC_PIN_DONE));
@@ -759,7 +766,6 @@ public class UiccProfile extends IccCard {
                 if (ir != null) {
                     if (VDBG) log("registerUiccCardEvents: registering for EVENT_RECORDS_LOADED");
                     ir.registerForRecordsLoaded(mHandler, EVENT_RECORDS_LOADED, null);
-                    ir.registerForRecordsEvents(mHandler, EVENT_ICC_RECORD_EVENTS, null);
                 }
             }
         }
@@ -772,7 +778,6 @@ public class UiccProfile extends IccCard {
                 IccRecords ir = app.getIccRecords();
                 if (ir != null) {
                     ir.unregisterForRecordsLoaded(mHandler);
-                    ir.unregisterForRecordsEvents(mHandler);
                 }
             }
         }
@@ -1108,13 +1113,21 @@ public class UiccProfile extends IccCard {
 
     @Override
     public boolean hasIccCard() {
-        // mUiccCard is initialized in constructor, so won't be null
-        if (mUiccCard.getCardState()
-                != IccCardStatus.CardState.CARDSTATE_ABSENT) {
+        CardState cardState;
+        if (mFlags.refactorUiccProfileToUseCorrectCardState()) {
+            UiccPort port = mUiccCard.getUiccPortForPhone(mPhoneId);
+            cardState =
+                    (port != null) ? port.getCardState() : IccCardStatus.CardState.CARDSTATE_ABSENT;
+        } else {
+            cardState = mUiccCard.getCardState();
+        }
+
+        if (cardState != IccCardStatus.CardState.CARDSTATE_ABSENT) {
             return true;
         }
-        loge("hasIccCard: UiccProfile is not null but UiccCard is null or card state is "
-                + "ABSENT");
+        loge(
+                "hasIccCard: UiccProfile is not null but UiccCard/UiccPort is null or card state is"
+                        + " ABSENT");
         return false;
     }
 
@@ -1549,18 +1562,22 @@ public class UiccProfile extends IccCard {
             boolean changed = false;
             boolean isIsimRefresh = false;
             for (int i = 0; i < mUiccApplications.length; i++) {
-                if (mUiccApplications[i] != null
-                        && (TextUtils.isEmpty(aid) || aid.equals(mUiccApplications[i].getAid()))) {
+                UiccCardApplication app = mUiccApplications[i];
+                if (app != null && (TextUtils.isEmpty(aid) || aid.equals(app.getAid()))) {
                     // Resetting only ISIM does not need to be treated as a change from caller
                     // perspective, as it does not affect SIM state now or even later when ISIM
                     // is re-loaded, hence return false.
                     if (!TextUtils.isEmpty(aid)
-                            && mUiccApplications[i].getType() == AppType.APPTYPE_ISIM) {
+                            && app.getType() == AppType.APPTYPE_ISIM) {
                         isIsimRefresh = true;
                     }
 
+                    if (mFlags.fixInconsistentRefreshState()) {
+                        cleanupApplicationReferences(app);
+                    }
+
                     // Delete removed applications
-                    mUiccApplications[i].dispose();
+                    app.dispose();
                     mUiccApplications[i] = null;
                     changed = true;
                 }
@@ -1580,6 +1597,27 @@ public class UiccProfile extends IccCard {
                 }
             }
             return changed && !isIsimRefresh;
+        }
+    }
+
+    /**
+     * Clears references and unregisters event handlers for a disposed application.
+     */
+    @GuardedBy("mLock")
+    private void cleanupApplicationReferences(@NonNull UiccCardApplication app) {
+        // Unregister handlers to prevent stale events
+        app.unregisterForReady(mHandler);
+        IccRecords ir = app.getIccRecords();
+        if (ir != null) {
+            ir.unregisterForRecordsLoaded(mHandler);
+        }
+
+        // If we are removing the current active application, clear the references
+        if (app == mUiccApplication) {
+            log("cleanupApplicationReferences: clearing current application references");
+            unregisterCurrAppEvents();
+            mUiccApplication = null;
+            mIccRecords = null;
         }
     }
 
@@ -1779,7 +1817,6 @@ public class UiccProfile extends IccCard {
             case EVENT_RECORDS_LOADED: return "RECORDS_LOADED";
             case EVENT_NETWORK_LOCKED: return "NETWORK_LOCKED";
             case EVENT_EID_READY: return "EID_READY";
-            case EVENT_ICC_RECORD_EVENTS: return "ICC_RECORD_EVENTS";
             case EVENT_OPEN_LOGICAL_CHANNEL_DONE: return "OPEN_LOGICAL_CHANNEL_DONE";
             case EVENT_CLOSE_LOGICAL_CHANNEL_DONE: return "CLOSE_LOGICAL_CHANNEL_DONE";
             case EVENT_TRANSMIT_APDU_LOGICAL_CHANNEL_DONE:

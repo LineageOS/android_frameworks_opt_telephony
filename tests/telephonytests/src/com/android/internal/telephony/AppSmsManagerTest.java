@@ -74,4 +74,26 @@ public class AppSmsManagerTest extends TelephonyTest {
             fail("Test failed because of null pointer exception " + ex);
         }
     }
+
+    @Test
+    public void testCreateAppSpecificSmsToken_nullIntent() {
+        try {
+            mAppSmsManagerUT.createAppSpecificSmsToken("com.example.app", null);
+            fail("Expected NullPointerException for null intent in createAppSpecificSmsToken");
+        } catch (NullPointerException expected) {
+            // Pass
+        }
+    }
+
+    @Test
+    public void testCreateAppSpecificSmsTokenWithPackageInfo_nullIntent() {
+        try {
+            mAppSmsManagerUT.createAppSpecificSmsTokenWithPackageInfo(
+                    1 /* subId */, "com.example.app", "prefix", null);
+            fail("Expected NullPointerException for null intent in "
+                    + "createAppSpecificSmsTokenWithPackageInfo");
+        } catch (NullPointerException expected) {
+            // Pass
+        }
+    }
 }

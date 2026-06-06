@@ -16,6 +16,7 @@
 
 package com.android.internal.telephony;
 
+import android.app.privatecompute.flags.Flags;
 import android.app.role.RoleManager;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.ContentResolver;
@@ -32,26 +33,20 @@ import android.os.UserHandle;
 import android.provider.Settings;
 import android.telephony.SmsManager;
 import android.telephony.TelephonyManager;
-import android.util.AtomicFile;
 import android.util.Xml;
 
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.util.XmlUtils;
-import com.android.internal.util.FastXmlSerializer;
 import com.android.telephony.Rlog;
 
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
-import org.xmlpull.v1.XmlSerializer;
 
 import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -128,6 +123,9 @@ public class SmsUsageMonitor {
     /** Handler for responding to content observer updates. */
     private final SettingsObserverHandler mSettingsObserverHandler;
 
+    /** Store for premium SMS package permissions. */
+    private final PremiumSmsPolicyStore mPremiumSmsPolicyStore;
+
     /** File holding the patterns */
     private final File mPatternFile = new File(SHORT_CODE_PATH);
 
@@ -137,12 +135,6 @@ public class SmsUsageMonitor {
     private int mPatternFileVersion = -1;
 
     private RoleManager mRoleManager;
-
-    /** Directory for per-app SMS permission XML file. */
-    private static final String SMS_POLICY_FILE_DIRECTORY = "/data/misc/sms";
-
-    /** Per-app SMS permission XML filename. */
-    private static final String SMS_POLICY_FILE_NAME = "premium_sms_policy.xml";
 
     /** XML tag for root element. */
     private static final String TAG_SHORTCODES = "shortcodes";
@@ -164,24 +156,6 @@ public class SmsUsageMonitor {
 
     /** XML attribute for the standard rate short code regex pattern. */
     private static final String ATTR_STANDARD = "standard";
-
-    /** Stored copy of premium SMS package permissions. */
-    private AtomicFile mPolicyFile;
-
-    /** Loaded copy of premium SMS package permissions. */
-    private final HashMap<String, Integer> mPremiumSmsPolicy = new HashMap<String, Integer>();
-
-    /** XML tag for root element of premium SMS permissions. */
-    private static final String TAG_SMS_POLICY_BODY = "premium-sms-policy";
-
-    /** XML tag for a package. */
-    private static final String TAG_PACKAGE = "package";
-
-    /** XML attribute for the package name. */
-    private static final String ATTR_PACKAGE_NAME = "name";
-
-    /** XML attribute for the package's premium SMS permission (integer type). */
-    private static final String ATTR_PACKAGE_SMS_POLICY = "sms-policy";
 
     /**
      * SMS short code regex pattern matcher for a specific country.
@@ -274,7 +248,7 @@ public class SmsUsageMonitor {
 
         mSettingsObserverHandler = new SettingsObserverHandler(mContext, mCheckEnabled);
 
-        loadPremiumSmsPolicyDb();
+        mPremiumSmsPolicyStore = PremiumSmsPolicyStore.getInstance(mContext);
     }
 
     /**
@@ -450,105 +424,6 @@ public class SmsUsageMonitor {
     }
 
     /**
-     * Load the premium SMS policy from an XML file.
-     * Based on code from NotificationManagerService.
-     */
-    private void loadPremiumSmsPolicyDb() {
-        synchronized (mPremiumSmsPolicy) {
-            if (mPolicyFile == null) {
-                File dir = new File(SMS_POLICY_FILE_DIRECTORY);
-                mPolicyFile = new AtomicFile(new File(dir, SMS_POLICY_FILE_NAME));
-
-                mPremiumSmsPolicy.clear();
-
-                FileInputStream infile = null;
-                try {
-                    infile = mPolicyFile.openRead();
-                    final XmlPullParser parser = Xml.newPullParser();
-                    parser.setInput(infile, StandardCharsets.UTF_8.name());
-
-                    XmlUtils.beginDocument(parser, TAG_SMS_POLICY_BODY);
-
-                    while (true) {
-                        XmlUtils.nextElement(parser);
-
-                        String element = parser.getName();
-                        if (element == null) break;
-
-                        if (element.equals(TAG_PACKAGE)) {
-                            String packageName = parser.getAttributeValue(null, ATTR_PACKAGE_NAME);
-                            String policy = parser.getAttributeValue(null, ATTR_PACKAGE_SMS_POLICY);
-                            if (packageName == null) {
-                                Rlog.e(TAG, "Error: missing package name attribute");
-                            } else if (policy == null) {
-                                Rlog.e(TAG, "Error: missing package policy attribute");
-                            } else try {
-                                mPremiumSmsPolicy.put(packageName, Integer.parseInt(policy));
-                            } catch (NumberFormatException e) {
-                                Rlog.e(TAG, "Error: non-numeric policy type " + policy);
-                            }
-                        } else {
-                            Rlog.e(TAG, "Error: skipping unknown XML tag " + element);
-                        }
-                    }
-                } catch (FileNotFoundException e) {
-                    // No data yet
-                } catch (IOException e) {
-                    Rlog.e(TAG, "Unable to read premium SMS policy database", e);
-                } catch (NumberFormatException e) {
-                    Rlog.e(TAG, "Unable to parse premium SMS policy database", e);
-                } catch (XmlPullParserException e) {
-                    Rlog.e(TAG, "Unable to parse premium SMS policy database", e);
-                } finally {
-                    if (infile != null) {
-                        try {
-                            infile.close();
-                        } catch (IOException ignored) {
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Persist the premium SMS policy to an XML file.
-     * Based on code from NotificationManagerService.
-     */
-    private void writePremiumSmsPolicyDb() {
-        synchronized (mPremiumSmsPolicy) {
-            FileOutputStream outfile = null;
-            try {
-                outfile = mPolicyFile.startWrite();
-
-                XmlSerializer out = new FastXmlSerializer();
-                out.setOutput(outfile, StandardCharsets.UTF_8.name());
-
-                out.startDocument(null, true);
-
-                out.startTag(null, TAG_SMS_POLICY_BODY);
-
-                for (Map.Entry<String, Integer> policy : mPremiumSmsPolicy.entrySet()) {
-                    out.startTag(null, TAG_PACKAGE);
-                    out.attribute(null, ATTR_PACKAGE_NAME, policy.getKey());
-                    out.attribute(null, ATTR_PACKAGE_SMS_POLICY, policy.getValue().toString());
-                    out.endTag(null, TAG_PACKAGE);
-                }
-
-                out.endTag(null, TAG_SMS_POLICY_BODY);
-                out.endDocument();
-
-                mPolicyFile.finishWrite(outfile);
-            } catch (IOException e) {
-                Rlog.e(TAG, "Unable to write premium SMS policy database", e);
-                if (outfile != null) {
-                    mPolicyFile.failWrite(outfile);
-                }
-            }
-        }
-    }
-
-    /**
      * Returns the premium SMS permission for the specified package. If the package has never
      * been seen before, the default {@link #PREMIUM_SMS_PERMISSION_UNKNOWN}
      * will be returned.
@@ -561,14 +436,7 @@ public class SmsUsageMonitor {
      */
     public int getPremiumSmsPermission(String packageName) {
         checkCallerIsSystemOrPhoneOrSameApp(packageName);
-        synchronized (mPremiumSmsPolicy) {
-            Integer policy = mPremiumSmsPolicy.get(packageName);
-            if (policy == null) {
-                return PREMIUM_SMS_PERMISSION_UNKNOWN;
-            } else {
-                return policy;
-            }
-        }
+        return mPremiumSmsPolicyStore.getPremiumSmsPermission(packageName);
     }
 
     /**
@@ -586,16 +454,24 @@ public class SmsUsageMonitor {
                 || permission > PREMIUM_SMS_PERMISSION_ALWAYS_ALLOW) {
             throw new IllegalArgumentException("invalid SMS permission type " + permission);
         }
-        synchronized (mPremiumSmsPolicy) {
-            mPremiumSmsPolicy.put(packageName, permission);
+        mPremiumSmsPolicyStore.setPremiumSmsPermission(packageName, permission);
+    }
+
+    /**
+     * helper method that compares the uid1 to uid2.
+     * <p>
+     * returns true if the uid1 matches the uid2 including pcc uids.
+     */
+    private boolean isSameAppIncludingPccUid(int uid1, int uid2) {
+        int appUid1 = uid1;
+        if (Flags.enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid1)) {
+            appUid1 = mContext.getPackageManager().getAppUidForPrivateComputeCoreUid(uid1);
         }
-        // write policy file in the background
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                writePremiumSmsPolicyDb();
-            }
-        }).start();
+        int appUid2 = uid2;
+        if (Flags.enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid2)) {
+            appUid2 = mContext.getPackageManager().getAppUidForPrivateComputeCoreUid(uid2);
+        }
+        return UserHandle.isSameApp(appUid1, appUid2);
     }
 
     private void checkCallerIsSystemOrPhoneOrSameApp(String pkg) {
@@ -612,7 +488,7 @@ public class SmsUsageMonitor {
             ApplicationInfo ai = mContext.getPackageManager().getApplicationInfoAsUser(
                     pkg, 0, UserHandle.getUserHandleForUid(uid));
 
-            if (UserHandle.getAppId(ai.uid) != UserHandle.getAppId(uid)) {
+            if (!isSameAppIncludingPccUid(ai.uid, uid)) {
                 throw new SecurityException(errorLog);
             }
         } catch (NameNotFoundException ex) {

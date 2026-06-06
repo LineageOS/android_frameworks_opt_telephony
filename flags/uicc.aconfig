@@ -1,15 +1,7 @@
 package: "com.android.internal.telephony.flags"
 container: "system"
 
-# OWNER=jayachandranc TARGET=24Q3
-flag {
-    name: "esim_bootstrap_provisioning_flag"
-    namespace: "telephony"
-    description: "This flag controls eSIM Bootstrap provisioning feature support."
-    bug:"298567545"
-}
-
-# OWNER=arunvoddu TARGET=24Q4
+# OWNER=arunvoddu TARGET=24Q4 USED_BY_APP=true
 flag {
     name: "carrier_restriction_status"
     is_exported: true
@@ -27,21 +19,13 @@ flag {
     bug:"318348580"
 }
 
-# OWNER=arunvoddu TARGET=24Q4
+# OWNER=arunvoddu TARGET=24Q4 USED_BY_APP=true
 flag {
     name: "set_carrier_restriction_status"
     namespace: "telephony"
     description: "This flag controls the visibility of the setCarrierRestrictionStatus API in carrierRestrictionRules class."
     bug:"342411308"
     is_exported: true
-}
-
-# OWNER=mewan TARGET=24Q4
-flag {
-    name: "optimization_apdu_sender"
-    namespace: "telephony"
-    description: "This flag controls optimization of apdu sender class."
-    bug:"335257880"
 }
 
 # OWNER=jhyoon TARGET=25Q2
@@ -62,45 +46,6 @@ flag {
     is_exported: true
 }
 
-# OWNER=jinjeong TARGET=25Q2
-flag {
-    name: "get_group_id_level2"
-    namespace: "telephony"
-    description: "This flag controls to get a group id level2."
-    bug:"381171540"
-}
-
-# OWNER=jinjeong TARGET=25Q2
-flag {
-    name: "action_sim_preference_settings"
-    namespace: "telephony"
-    description: "This flag controls to launch sim preference page in Setting"
-    bug:"381319469"
-}
-
-# OWNER=arunvoddu TARGET=25Q3
-flag {
-    name: "sim_phonebook_cache_fix"
-    namespace: "telephony"
-    description: "This flag reset the cache if the sim phonebook is empty"
-    bug:"404094844"
-}
-
-# OWNER=arunvoddu TARGET=25Q4
-flag {
-    name: "send_imsi_key_for_duplicate_sim"
-    namespace: "telephony"
-    description: "This will make sure to send the IMSIKey to Modem in case SIM2 operator is same as SIM1"
-    bug:"400888891"
-}
-
-# OWNER=arunvoddu TARGET=25Q4
-flag {
-    name: "cat_service_creation_fix"
-    namespace: "telephony"
-    description: "Flag fix is to create the catService object with valid SIM Application"
-    bug:"417398404"
-}
 
 # OWNER=juhokim TARGET=26Q2
 flag {
@@ -122,6 +67,17 @@ flag {
     is_exported: true
 }
 
+# OWNER=rambowang TARGET=26Q3
+flag {
+    name: "load_gid_efs_early"
+    namespace: "telephony"
+    description: "This flag controls whether we should load GID1/GID2 SIM records earlier to identify the carrier ID earlier."
+    bug:"432034671"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=jhyoon TARGET=26Q2
 flag {
     name: "support_ims_registration_event_download"
@@ -131,5 +87,54 @@ flag {
     bug:"408143665"
     metadata {
         purpose: PURPOSE_FEATURE
+    }
+}
+
+# OWNER=muralidharm TARGET=26Q1
+flag {
+    name: "slot_port_switch_failure_fix"
+    namespace: "telephony"
+    description: "This flag is to control the slot port switch failure fix during switching between different MEP modes."
+    bug:"394709785"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=rgreenwalt TARGET=26Q2
+flag {
+    name: "new_sim_auth_permission"
+    namespace: "telephony"
+    description: "Add new permission to secure SIM auth"
+    bug:"343796688"
+}
+
+# OWNER=nharold TARGET=26Q3
+flag {
+    name: "downloadable_subscription_include_carrier_identifier_internal"
+    namespace: "telephony"
+    description: "Add the CarrierIdentifier to the DownloadableSubscription"
+    bug:"477378293"
+}
+
+# OWNER=arunvoddu TARGET=26Q3
+flag {
+    name: "refactor_uicc_profile_to_use_correct_card_state"
+    namespace: "telephony"
+    description: "Refactor UiccProfile to use correct card state from UiccPort."
+    bug: "419229802"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=arunvoddu TARGET=26Q3
+flag {
+    name: "fix_inconsistent_refresh_state"
+    namespace: "telephony"
+    description: "Prevent stale SIM state broadcast during SIM refresh reset by fixing inconsistent state"
+    bug: "477596750"
+    metadata {
+        purpose: PURPOSE_BUGFIX
     }
 }

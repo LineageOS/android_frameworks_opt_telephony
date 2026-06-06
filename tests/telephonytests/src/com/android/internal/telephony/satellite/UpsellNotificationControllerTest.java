@@ -1,0 +1,1265 @@
+/*
+ * Copyright (C) 2026 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package com.android.internal.telephony.satellite;
+
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT;
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_DAILY_COUNT_INT;
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT;
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT;
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL;
+import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+
+import static com.android.internal.telephony.satellite.UpsellNotificationController.KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import android.annotation.NonNull;
+import android.annotation.Nullable;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.res.Resources;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.PersistableBundle;
+import android.os.UserHandle;
+import android.telephony.CarrierConfigManager;
+import android.telephony.ServiceState;
+import android.telephony.SubscriptionPlan;
+import android.telephony.TelephonyManager;
+import android.testing.AndroidTestingRunner;
+import android.testing.TestableLooper;
+import android.util.DisplayMetrics;
+import android.util.Log;
+
+import com.android.internal.telephony.Phone;
+import com.android.internal.telephony.PhoneFactory;
+import com.android.internal.telephony.TelephonyTest;
+import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.util.WorkerThread;
+
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Ignore;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+@RunWith(AndroidTestingRunner.class)
+@TestableLooper.RunWithLooper
+public class UpsellNotificationControllerTest extends TelephonyTest {
+    private static final String TAG = "UpsellNotificationControllerTest";
+    private static final int SUB_ID = 1;
+
+    private NotificationManager mMockNotificationManager;
+    private SharedPreferences mMockSharedPreferences;
+    private SatelliteController mMockSatelliteController;
+    private UpsellNotificationController mUpsellNotificationController;
+    private static long sFakeElapsedRealtime = 0;
+    private Resources mMockResources;
+
+    private static final int EVENT_SERVICE_STATE_CHANGED = 1;
+    private static final int EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED = 7;
+    private static final int EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED = 9;
+    private static final String TEST_PURCHASE_APP_PACKAGE = "com.example.test.purchase_package";
+
+    @Before
+    public void setUp() throws Exception {
+        super.setUp(getClass().getSimpleName());
+        sFakeElapsedRealtime = 0;
+
+        mMockNotificationManager = mock(NotificationManager.class);
+        mMockSharedPreferences = mock(SharedPreferences.class);
+        mMockResources = mock(Resources.class);
+
+        doReturn(mMockNotificationManager).when(mContext)
+                .getSystemService(Context.NOTIFICATION_SERVICE);
+        when(mContext.getSharedPreferences(anyString(), anyInt()))
+                .thenReturn(mMockSharedPreferences);
+        when(mContext.getResources()).thenReturn(mMockResources);
+
+        // Mock for Notification.Builder to avoid NPE
+        when(mContext.getApplicationInfo()).thenReturn(new ApplicationInfo());
+        DisplayMetrics dm = new DisplayMetrics();
+        dm.density = 1.0f;
+        when(mMockResources.getDisplayMetrics()).thenReturn(dm);
+
+        mMockSatelliteController = mock(SatelliteController.class);
+
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false)))
+                .thenReturn(false);
+
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        replaceInstance(SatelliteController.class, "sInstance", null, mMockSatelliteController);
+
+        mUpsellNotificationController = new TestUpsellNotificationController(
+                mContext, mTestableLooper.getLooper(), mFeatureFlags);
+
+        syncInternalFields();
+
+        Field instance = UpsellNotificationController.class.getDeclaredField("sInstance");
+        instance.setAccessible(true);
+        instance.set(null, mUpsellNotificationController);
+    }
+
+    private void syncInternalFields() throws Exception {
+        setPrivateField(mUpsellNotificationController, "mNotificationManager",
+                mMockNotificationManager);
+        setPrivateField(mUpsellNotificationController, "mSubscriptionManager",
+                mSubscriptionManager);
+        setPrivateField(mUpsellNotificationController, "mTelephonyManager",
+                mTelephonyManager);
+        setPrivateField(mUpsellNotificationController, "mSatelliteController",
+                mMockSatelliteController);
+    }
+
+    @After
+    public void tearDown() throws Exception {
+        Field instance = UpsellNotificationController.class.getDeclaredField("sInstance");
+        instance.setAccessible(true);
+        instance.set(null, null);
+        super.tearDown();
+    }
+
+    @Test
+    public void testMake() {
+        assertNotNull(mUpsellNotificationController);
+    }
+
+    @Test
+    public void testInit() throws Exception {
+        logd("testInit");
+
+        WorkerThread workerThread = (WorkerThread) WorkerThread.get();
+        replaceInstance(HandlerThread.class, "mLooper",
+                workerThread, mTestableLooper.getLooper());
+        replaceInstance(WorkerThread.class, "sInstance", null, workerThread);
+        replaceInstance(UpsellNotificationController.class, "sInstance", null, null);
+
+        clearInvocations(mPhone, mTelephonyManager, mCarrierConfigManager, mContext);
+
+        logd("invoke make");
+        UpsellNotificationController controller =
+                UpsellNotificationController.make(mContext, mFeatureFlags);
+        assertTrue("EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT(10)"
+                        + "must be queued after calling make()",
+                controller.hasMessages(10 /* EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT */));
+        processAllMessages();
+
+        verify(mPhone, times(1)).registerForServiceStateChanged(
+                any(UpsellNotificationController.class),
+                eq(EVENT_SERVICE_STATE_CHANGED),
+                eq(null));
+
+        verify(mCarrierConfigManager, times(1)).registerCarrierConfigChangeListener(
+                any(Executor.class),
+                any(CarrierConfigManager.CarrierConfigChangeListener.class));
+
+        ArgumentCaptor<IntentFilter> filterCaptor = ArgumentCaptor.forClass(IntentFilter.class);
+        verify(mContext).registerReceiver(
+                any(BroadcastReceiver.class),
+                filterCaptor.capture(),
+                eq(Context.RECEIVER_EXPORTED));
+
+        IntentFilter filter = filterCaptor.getValue();
+        assertTrue(filter.hasAction(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED"));
+        assertTrue(filter.hasAction(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_DISMISSED"));
+        assertTrue(filter.hasAction(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_SUPPRESSED"));
+    }
+
+    @Ignore("enable test code after displaySatelliteUpsellNotification is referred")
+    @Test
+    public void testDisplayUpsellNotification() throws Exception {
+        logd("testDisplayUpsellNotification");
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "displaySatelliteUpsellNotification", int.class);
+        method.setAccessible(true);
+        // Instead of mocking builder with final methods, we provided Context/Resources in setUp
+        method.invoke(mUpsellNotificationController, SUB_ID);
+
+        logd("Check if notifyAsUser is called.");
+        verify(mMockNotificationManager).notifyAsUser(any(), anyInt(), any(), any());
+    }
+
+    @Test
+    public void testDisplayUpsellNotification_Redirection() throws Exception {
+        logd("testDisplayUpsellNotification_Redirection");
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE,
+                        TEST_PURCHASE_APP_PACKAGE);
+
+        Intent mockLaunchIntent = new Intent("mock.action.LAUNCH");
+        doReturn(mockLaunchIntent).when(mPackageManager)
+                .getLaunchIntentForPackage(TEST_PURCHASE_APP_PACKAGE);
+
+        setupEligibleState(true);
+
+        // Trigger hysteresis timer expiration message which should display the notification
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+        processAllMessages();
+
+        // Verify Package Manager was queried
+        verify(mPackageManager).getLaunchIntentForPackage(TEST_PURCHASE_APP_PACKAGE);
+
+        // Verify correct intent was used for PendingIntent
+        Intent capturedIntent = ((TestUpsellNotificationController) mUpsellNotificationController)
+                .mLastTargetIntent;
+        assertNotNull(capturedIntent);
+        assertEquals("mock.action.LAUNCH", capturedIntent.getAction());
+        assertEquals(SUB_ID, capturedIntent.getIntExtra(
+                UpsellNotificationController.EXTRA_SUB_ID, -1));
+        assertFalse(capturedIntent.hasExtra("purchase_url"));
+
+        logd("Check if notifyAsUser is called.");
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
+                any(), eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testDisplayUpsellNotification_NoPackage_NoPendingIntent() throws Exception {
+        logd("testDisplayUpsellNotification_NoPackage_NoPendingIntent");
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE, null);
+
+        setupEligibleState(true);
+
+        // Trigger hysteresis timer expiration message which should display the notification
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+        processAllMessages();
+
+        Intent capturedIntent = ((TestUpsellNotificationController) mUpsellNotificationController)
+                .mLastTargetIntent;
+        assertNull(capturedIntent);
+
+        logd("Check if notifyAsUser is called.");
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
+                any(), eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testDisplayUpsellNotification_RedirectionResolutionFailed_NoPendingIntent()
+            throws Exception {
+        logd("testDisplayUpsellNotification_RedirectionResolutionFailed_NoPendingIntent");
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE,
+                        TEST_PURCHASE_APP_PACKAGE);
+
+        // Return null to simulate resolution failure
+        doReturn(null).when(mPackageManager)
+                .getLaunchIntentForPackage(TEST_PURCHASE_APP_PACKAGE);
+
+        setupEligibleState(true);
+
+        // Trigger hysteresis timer expiration message which should display the notification
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+        processAllMessages();
+
+        // Verify Package Manager was queried
+        verify(mPackageManager).getLaunchIntentForPackage(TEST_PURCHASE_APP_PACKAGE);
+
+        Intent capturedIntent = ((TestUpsellNotificationController) mUpsellNotificationController)
+                .mLastTargetIntent;
+        assertNull(capturedIntent);
+
+        logd("Check if notifyAsUser is called.");
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
+                any(), eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testDisplayUpsellNotification_NonDebuggable_NoRedirection() throws Exception {
+        logd("testDisplayUpsellNotification_NonDebuggable_NoRedirection");
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE,
+                        TEST_PURCHASE_APP_PACKAGE);
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setsDebuggable(false);
+
+        String actualPackage = ((TestUpsellNotificationController) mUpsellNotificationController)
+                .getSatellitePurchaseAppPackage();
+        assertNull(actualPackage);
+    }
+
+    @Test
+    public void testGetSatellitePurchaseAppPackage_WithDebuggableAndEmptyProperty()
+            throws Exception {
+        logd("testGetSatellitePurchaseAppPackage_WithDebuggableAndEmptyProperty");
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE, "");
+
+        String actualPackage = ((TestUpsellNotificationController) mUpsellNotificationController)
+                .getSatellitePurchaseAppPackage();
+        assertNull(actualPackage);
+    }
+
+
+    @Test
+    public void testGetSatellitePurchaseAppPackage_WithDebuggableAndPropertySet()
+            throws Exception {
+        logd("testGetSatellitePurchaseAppPackage_WithDebuggableAndPropertySet");
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE,
+                        TEST_PURCHASE_APP_PACKAGE);
+
+        String actualPackage = ((TestUpsellNotificationController) mUpsellNotificationController)
+                .getSatellitePurchaseAppPackage();
+        assertEquals(TEST_PURCHASE_APP_PACKAGE, actualPackage);
+    }
+
+    @Test
+    public void testCancelUpsellNotification() throws Exception {
+        logd("testCancelUpsellNotification");
+
+        // Set showing state to true so it triggers cancellation
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "cancelSatelliteUpsellNotification", int.class);
+        method.setAccessible(true);
+        method.invoke(mUpsellNotificationController, SUB_ID);
+
+        logd("Confirm that the notification cancellation API is called");
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testCancelUpsellNotification_whenNotShowing() throws Exception {
+        logd("testCancelUpsellNotification_whenNotShowing");
+
+        // Set showing state to false so it does NOT trigger cancellation
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(false));
+
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "cancelSatelliteUpsellNotification", int.class);
+        method.setAccessible(true);
+        method.invoke(mUpsellNotificationController, SUB_ID);
+
+        logd("Confirm that the notification cancellation API is NOT called");
+        verify(mMockNotificationManager, never()).cancelAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testIsCellularInService() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isCellularInService");
+        method.setAccessible(true);
+
+        Phone mockPhone = mock(Phone.class);
+        ServiceState ss = mock(ServiceState.class);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+
+        // Case 1: In Service (Voice)
+        when(ss.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        assertTrue((boolean) method.invoke(mUpsellNotificationController));
+
+        // Case 2: In Service (Data)
+        when(ss.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        assertTrue((boolean) method.invoke(mUpsellNotificationController));
+
+        // Case 3: OOS
+        when(ss.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        assertFalse((boolean) method.invoke(mUpsellNotificationController));
+    }
+
+    @Test
+    public void testGetTnStabilityDurationMillis() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "getTnStabilityDurationMillis");
+        method.setAccessible(true);
+
+        when(mMockResources.getInteger(anyInt())).thenReturn(1800);
+        assertEquals(1800000L, (long) method.invoke(mUpsellNotificationController));
+
+        when(mMockResources.getInteger(anyInt())).thenThrow(new RuntimeException());
+        assertEquals(1800000L, (long) method.invoke(mUpsellNotificationController));
+    }
+
+    @Test
+    public void testStartInServiceStabilityTimer() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "startInServiceStabilityTimer", int.class);
+        method.setAccessible(true);
+
+        // Case 1: Notification is not showing -> should return early
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(false));
+        method.invoke(mUpsellNotificationController, SUB_ID);
+        assertFalse(mUpsellNotificationController.hasMessages(
+                EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED));
+
+        // Case 2: Notification is showing -> should start timer
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+        when(mMockResources.getInteger(anyInt())).thenReturn(1800);
+        method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue(mUpsellNotificationController.hasMessages(
+                EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED));
+    }
+
+    @Test
+    public void testStartOosHysteresisTimer() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "startOosHysteresisTimer", int.class);
+        method.setAccessible(true);
+
+        setupCarrierConfig(SUB_ID, true);
+
+        // Case 1: Notification is already showing -> do nothing
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+        method.invoke(mUpsellNotificationController, SUB_ID);
+        assertFalse(mUpsellNotificationController.hasMessages(
+                EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED));
+
+        // Case 2: Notification not showing -> start timer
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(false));
+        method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue(mUpsellNotificationController.hasMessages(
+                EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED));
+    }
+
+    @Test
+    public void testGetUpsellIneligibilityReason() throws Exception {
+        Method method = getMethodInHierarchy(UpsellNotificationController.class,
+                "getUpsellEligibilityStatus", int.class);
+        method.setAccessible(true);
+
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false)))
+                .thenReturn(false);
+
+        // Test INELIGIBLE_AIRPLANE_MODE
+        setupRadioPowerOff();
+        Object reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be AIRPLANE_MODE", reason.toString().contains("AIRPLANE_MODE"));
+        setupOosServiceState(SUB_ID);
+
+        // Test INELIGIBLE_WIFI_ON
+        setPrivateField(mUpsellNotificationController, "mIsWifiConnected",
+                new AtomicBoolean(true));
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be WIFI_ON", reason.toString().contains("WIFI_ON"));
+        setPrivateField(mUpsellNotificationController, "mIsWifiConnected",
+                new AtomicBoolean(false));
+
+        // Test INELIGIBLE_CARRIER_NOT_SUPPORTED
+        setupCarrierConfig(SUB_ID, false);
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be CARRIER_NOT_SUPPORTED",
+                reason.toString().contains("CARRIER_NOT_SUPPORTED"));
+        setupCarrierConfig(SUB_ID, true);
+
+        // Test INELIGIBLE_ALREADY_HAS_PLAN
+        SubscriptionPlan activePlan = createSatelliteSubscriptionPlan(
+                SubscriptionPlan.SUBSCRIPTION_STATUS_ACTIVE, SubscriptionPlan.PLAN_TYPE_SATELLITE);
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(activePlan));
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be ALREADY_HAS_PLAN",
+                reason.toString().contains("ALREADY_HAS_PLAN"));
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(Collections.emptyList());
+
+        // Test INELIGIBLE_NO_ENROLLABLE_PLANS
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.emptyList());
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be NO_ENROLLABLE_PLANS",
+                reason.toString().contains("NO_ENROLLABLE_PLANS"));
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(true);
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be INELIGIBLE_USER_SUPPRESSED",
+                reason.toString().contains("INELIGIBLE_USER_SUPPRESSED"));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        // Test INELIGIBLE_CELLULAR_IN_SERVICE
+        setupInServiceState(SUB_ID);
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be CELLULAR_IN_SERVICE",
+                reason.toString().contains("CELLULAR_IN_SERVICE"));
+        setupOosServiceState(SUB_ID);
+
+        reason = method.invoke(mUpsellNotificationController, SUB_ID);
+        assertTrue("Should be ELIGIBLE",
+                reason.toString().contains("ELIGIBLE"));
+    }
+
+    @Test
+    public void testIsSubscriptionEligibleForSatelliteUpsellNotification() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSubscriptionEligibleForSatelliteUpsellNotification", int.class);
+        method.setAccessible(true);
+
+        // INVALID_SUBSCRIPTION_ID should return false
+        assertFalse((boolean) method
+                .invoke(mUpsellNotificationController, INVALID_SUBSCRIPTION_ID));
+
+        // Setup all criteria to be met
+        setupCarrierConfig(SUB_ID, true);
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        assertTrue((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Test individual failure cases
+        // 1. Carrier not supported
+        setupCarrierConfig(SUB_ID, false);
+        assertFalse((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+        setupCarrierConfig(SUB_ID, true);
+
+        // 2. Already has active plan
+        SubscriptionPlan activePlan = createSatelliteSubscriptionPlan(
+                SubscriptionPlan.SUBSCRIPTION_STATUS_ACTIVE, SubscriptionPlan.PLAN_TYPE_SATELLITE);
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(activePlan));
+        assertFalse((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(Collections.emptyList());
+
+        // 3. No enrollable plans
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.emptyList());
+        assertFalse((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+
+        // 4. User suppressed
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(true);
+        assertFalse((boolean) method.invoke(mUpsellNotificationController, SUB_ID));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+    }
+
+    @Test
+    public void testGetSatelliteUpsellNotificationSubId() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "getSatelliteUpsellNotificationSubId");
+        method.setAccessible(true);
+
+        int subId1 = 1;
+        int subId2 = 2;
+        setActiveDataSubId(subId1);
+
+        Phone mockPhone1 = mock(Phone.class);
+        when(mockPhone1.getSubId()).thenReturn(subId1);
+        Phone mockPhone2 = mock(Phone.class);
+        when(mockPhone2.getSubId()).thenReturn(subId2);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone1, mockPhone2});
+
+        // Case 1: No eligible subs
+        setupCarrierConfig(subId1, false);
+        setupCarrierConfig(subId2, false);
+        assertEquals(INVALID_SUBSCRIPTION_ID, (int) method.invoke(mUpsellNotificationController));
+
+        // Case 2: Only active data sub (subId1) is eligible
+        setupCarrierConfig(subId1, true);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(subId1)).thenReturn(
+                Collections.singletonList(createSatelliteSubscriptionPlan(1, 2)));
+        assertEquals(subId1, (int) method.invoke(mUpsellNotificationController));
+
+        // Case 3: Only the other sub (subId2) is eligible
+        setupCarrierConfig(subId1, false);
+        setupCarrierConfig(subId2, true);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(subId2)).thenReturn(
+                Collections.singletonList(createSatelliteSubscriptionPlan(1, 2)));
+        assertEquals(subId2, (int) method.invoke(mUpsellNotificationController));
+
+        // Case 4: Both are eligible, should return active data subId (subId1)
+        setupCarrierConfig(subId1, true);
+        assertEquals(subId1, (int) method.invoke(mUpsellNotificationController));
+    }
+
+    @Test
+    public void testEvaluateSatelliteUpsellNotification() throws Exception {
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "evaluateSatelliteUpsellNotification");
+        method.setAccessible(true);
+
+        UpsellNotificationController spyController =
+                org.mockito.Mockito.spy(mUpsellNotificationController);
+
+        // Ensure getSatelliteUpsellNotificationSubId finds an eligible sub
+        setupOosServiceState(SUB_ID);
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(createSatelliteSubscriptionPlan(1, 2)));
+
+        // Case 1: Transition to ELIGIBLE -> should start OOS Hysteresis timer
+        method.invoke(spyController);
+        assertTrue(spyController.hasMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED));
+
+        // Case 2: Transition to INELIGIBLE_CELLULAR_IN_SERVICE -> should start TN stability timer
+        setupInServiceState(SUB_ID);
+        // Ensure notification is showing for TN stability timer to start
+        setPrivateField(spyController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+        method.invoke(spyController);
+        assertTrue(spyController.hasMessages(
+                EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED));
+    }
+
+    private void setupCarrierConfig(int subId, boolean supported) throws Exception {
+        setupCarrierConfig(subId, supported, 24, 5, 20);
+    }
+
+    private void setupCarrierConfig(int subId, boolean supported, int throttleHours, int maxDaily,
+            int maxMonthly) throws Exception {
+        PersistableBundle config = new PersistableBundle();
+        config.putBoolean(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL, supported);
+        config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT, 900);
+        config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT,
+                throttleHours);
+        config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_DAILY_COUNT_INT,
+                maxDaily);
+        config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT,
+                maxMonthly);
+
+        Field mapField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mCarrierConfigMap");
+        mapField.setAccessible(true);
+        Map<Integer, PersistableBundle> map =
+                (Map<Integer, PersistableBundle>) mapField.get(mUpsellNotificationController);
+        if (map == null) {
+            map = new ConcurrentHashMap<>();
+            mapField.set(mUpsellNotificationController, map);
+        }
+        map.put(subId, config);
+    }
+
+    private void setActiveDataSubId(int subId) throws Exception {
+        Field field = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mActiveDataSubId");
+        field.setAccessible(true);
+        ((AtomicInteger) field.get(mUpsellNotificationController)).set(subId);
+    }
+
+    private void setupOosServiceState(int subId) throws Exception {
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        Phone mockPhone = mock(Phone.class);
+        when(mockPhone.getSubId()).thenReturn(subId);
+        when(mockPhone.getPhoneId()).thenReturn(0);
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(ss.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+    }
+
+    private void setupNtnLimitedServiceState(int subId) throws Exception {
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        Phone mockPhone = mock(Phone.class);
+        when(mockPhone.getSubId()).thenReturn(subId);
+        when(mockPhone.getPhoneId()).thenReturn(0);
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_EMERGENCY_ONLY);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(ss.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+    }
+
+    private void setupEligibleState(boolean ntnLimited) throws Exception {
+        setupCarrierConfig(SUB_ID, true);
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID)).thenReturn(Collections.emptyList());
+        SubscriptionPlan plan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(plan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+        if (ntnLimited) {
+            setupNtnLimitedServiceState(SUB_ID);
+        } else {
+            setupOosServiceState(SUB_ID);
+        }
+        setActiveDataSubId(SUB_ID);
+        setPrivateField(mUpsellNotificationController, "mIsWifiConnected",
+                new AtomicBoolean(false));
+    }
+
+    private void setupEligibleState() throws Exception {
+        setupEligibleState(false);
+    }
+
+    private void setupInServiceState(int subId) throws Exception {
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        Phone mockPhone = mock(Phone.class);
+        when(mockPhone.getSubId()).thenReturn(subId);
+        when(mockPhone.getPhoneId()).thenReturn(0);
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+    }
+
+    private void setupRadioPowerOff() throws Exception {
+        when(mTelephonyManager.isRadioOn()).thenReturn(false);
+        Phone mockPhone = mock(Phone.class);
+        when(mockPhone.getSubId()).thenReturn(SUB_ID);
+        when(mockPhone.getPhoneId()).thenReturn(0);
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_POWER_OFF);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_POWER_OFF);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+    }
+
+    private SubscriptionPlan createSatelliteSubscriptionPlan(int status, int type) {
+        ZonedDateTime startTime = ZonedDateTime.now(ZoneId.systemDefault());
+        ZonedDateTime endTime = ZonedDateTime.now(ZoneId.systemDefault()).plusDays(1);
+        SubscriptionPlan plan = SubscriptionPlan.Builder.createNonrecurring(startTime, endTime)
+                .setTitle("Test Plan")
+                .build();
+        try {
+            setPrivateField(plan, "mTypes", Collections.singleton(type));
+        } catch (Exception e) {
+            try {
+                setPrivateField(plan, "mPlanType", type);
+            } catch (Exception ignored) {
+                logd("Could not set plan type via reflection");
+            }
+        }
+        try {
+            setPrivateField(plan, "mSubscriptionStatus", status);
+        } catch (Exception e) {
+            try {
+                setPrivateField(plan, "mStatus", status);
+            } catch (Exception ignored) {
+                logd("Could not set plan status via reflection");
+            }
+        }
+        return plan;
+    }
+
+    private void setPrivateField(Object target, String fieldName, Object value) throws Exception {
+        Field field = getFieldInHierarchy(target.getClass(), fieldName);
+        field.setAccessible(true);
+        field.set(target, value);
+    }
+
+    private Object getPrivateField(Object target, String fieldName) throws Exception {
+        Field field = getFieldInHierarchy(target.getClass(), fieldName);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
+    private Field getFieldInHierarchy(Class<?> clazz, String fieldName)
+            throws NoSuchFieldException {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredField(fieldName);
+            } catch (NoSuchFieldException e) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException("Field " + fieldName + " not found in " + clazz.getName());
+    }
+
+    private Method getMethodInHierarchy(Class<?> clazz, String methodName,
+            Class<?>... parameterTypes) throws NoSuchMethodException {
+        Class<?> current = clazz;
+        while (current != null) {
+            try {
+                return current.getDeclaredMethod(methodName, parameterTypes);
+            } catch (NoSuchMethodException e) {
+                current = current.getSuperclass();
+            }
+        }
+        throw new NoSuchMethodException("Method " + methodName
+                + " not found in " + clazz.getName());
+    }
+
+    @Test
+    public void testNotificationThrottling_Cooldown() throws Exception {
+        logd("testNotificationThrottling_Cooldown");
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        // Initially not throttled
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Trigger click via broadcast at T=1000
+        sFakeElapsedRealtime = 1000;
+        Intent intent =
+                new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Should be throttled now due to cooldown
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance time by 1 hour (cooldown is 2 hours)
+        sFakeElapsedRealtime += 3600 * 1000L;
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance time by another 1 hour (total 2 hours, cooldown expired)
+        sFakeElapsedRealtime += 3600 * 1000L;
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testNotificationThrottling_DailyLimit() throws Exception {
+        logd("testNotificationThrottling_DailyLimit");
+        setupCarrierConfig(SUB_ID, true, 0 /* throttleHours */, 3 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        sFakeElapsedRealtime = 0;
+
+        // Inject 2 notifications (at T=0, T=1h). Limit is 3.
+        List<Long> timestamps = new ArrayList<>();
+        timestamps.add(0L);
+        timestamps.add(3600 * 1000L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+
+        // Still not throttled (count is 2)
+        sFakeElapsedRealtime = 2 * 3600 * 1000L;
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Inject 3rd notification (at T=2h). Count is 3.
+        timestamps.add(2 * 3600 * 1000L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+
+        // Should be throttled now.
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance to 23 hours (from start). Still within 24h window for all 3.
+        sFakeElapsedRealtime = 23 * 3600 * 1000L;
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance to 24.1 hours. 1st notification (at T=0) is now outside 24h window.
+        // Active count: 2. Should not be throttled.
+        sFakeElapsedRealtime = (long) (24.1 * 3600 * 1000L);
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testNotificationThrottling_MonthlyLimit() throws Exception {
+        logd("testNotificationThrottling_MonthlyLimit");
+        setupCarrierConfig(SUB_ID, true, 0 /* throttleHours */, 10 /* maxDaily */,
+                2 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        sFakeElapsedRealtime = 0;
+
+        // Inject 1 notification at T=0. Limit is 2.
+        List<Long> timestamps = new ArrayList<>();
+        timestamps.add(0L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Inject 2nd at T=1 day. Count is 2.
+        timestamps.add(24 * 3600 * 1000L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+
+        // Should be throttled now.
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance to 29 days. Still within 30 days window.
+        sFakeElapsedRealtime = 29 * 24 * 3600 * 1000L;
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+
+        // Advance to 30.1 days. 1st notification (at T=0) is now outside 30 days window.
+        sFakeElapsedRealtime = (long) (30.1 * 24 * 3600 * 1000L);
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testNotificationThrottling_Cleanup() throws Exception {
+        logd("testNotificationThrottling_Cleanup");
+        setupCarrierConfig(SUB_ID, true, 0 /* throttleHours */, 10 /* maxDaily */,
+                5 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        sFakeElapsedRealtime = 0;
+
+        // Inject 3 notifications
+        List<Long> timestamps = new ArrayList<>();
+        timestamps.add(0L);
+        timestamps.add(1000L);
+        timestamps.add(2000L);
+        injectNotificationHistory(SUB_ID, 0, timestamps);
+
+        // Verify they are in history
+        Field historyMapField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mNotificationHistoryMap");
+        historyMapField.setAccessible(true);
+        Map<Integer, Object> historyMap =
+                (Map<Integer, Object>) historyMapField.get(mUpsellNotificationController);
+        assertNotNull(historyMap);
+        Object history = historyMap.get(SUB_ID);
+        assertNotNull(history);
+
+        Field timestampsField = getFieldInHierarchy(history.getClass(), "notificationTimestamps");
+        timestampsField.setAccessible(true);
+        List<Long> historyTimestamps = (List<Long>) timestampsField.get(history);
+        assertEquals(3, historyTimestamps.size());
+
+        // Advance time past 30 days (30.1 days)
+        sFakeElapsedRealtime = (long) (30.1 * 24 * 3600 * 1000L);
+
+        // Trigger throttling check which should clean up
+        throttledMethod.invoke(mUpsellNotificationController, SUB_ID);
+
+        // Verify they are cleaned up
+        assertEquals(0, historyTimestamps.size());
+    }
+
+    @Test
+    public void testHandleActionUpsellSuppressed() throws Exception {
+        logd("testHandleActionUpsellSuppressed");
+        SharedPreferences.Editor mockEditor = mock(SharedPreferences.Editor.class);
+        when(mMockSharedPreferences.edit()).thenReturn(mockEditor);
+        when(mockEditor.putBoolean(anyString(), anyBoolean())).thenReturn(mockEditor);
+
+        // Set showing state to true to verify it gets cancelled
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        // Trigger suppressed via broadcast
+        Intent intent =
+                new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_SUPPRESSED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Verify SharedPreferences is updated
+        String expectedKey = "satellite_upsell_notification_suppressed_by_user_" + SUB_ID;
+        verify(mockEditor).putBoolean(eq(expectedKey), eq(true));
+        verify(mockEditor).apply();
+
+        // Verify notification is cancelled
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+
+        // Verify showing state is false
+        AtomicBoolean isShowing = (AtomicBoolean) getPrivateField(
+                mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing");
+        assertFalse(isShowing.get());
+    }
+
+    @Test
+    public void testHandleActionUpsellClicked() throws Exception {
+        logd("testHandleActionUpsellClicked");
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        // Set showing state to true
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        sFakeElapsedRealtime = 1000;
+
+        // Trigger click via broadcast
+        Intent intent =
+                new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Verify notification is cancelled
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+
+        // Verify cooldown is active
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testHandleActionUpsellDismissed() throws Exception {
+        logd("testHandleActionUpsellDismissed");
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        // Set showing state to true
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        sFakeElapsedRealtime = 1000;
+
+        // Trigger dismiss via broadcast
+        Intent intent =
+                new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_DISMISSED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Verify showing state is false
+        AtomicBoolean isShowing = (AtomicBoolean) getPrivateField(
+                mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing");
+        assertFalse(isShowing.get());
+
+        // Verify cooldown is active
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testNotificationThrottling_InitialStateNoCooldown() throws Exception {
+        logd("testNotificationThrottling_InitialStateNoCooldown");
+        // Cooldown is 24 hours
+        setupCarrierConfig(SUB_ID, true, 24 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+
+        // Set fake elapsed time to 1 hour (less than 24 hours cooldown)
+        sFakeElapsedRealtime = 3600 * 1000L;
+
+        // Initially, no interaction has occurred.
+        // Even though elapsed time is less than cooldown, it should NOT be throttled.
+        assertFalse((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    private void injectNotificationHistory(int subId, long lastInteraction, List<Long> timestamps)
+            throws Exception {
+        Field historyMapField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mNotificationHistoryMap");
+        historyMapField.setAccessible(true);
+        Map<Integer, Object> historyMap =
+                (Map<Integer, Object>) historyMapField.get(mUpsellNotificationController);
+
+        Class<?> historyClass = Class.forName(
+                "com.android.internal.telephony.satellite"
+                        + ".UpsellNotificationController$NotificationHistory");
+        Constructor<?> constructor = historyClass.getDeclaredConstructor();
+        constructor.setAccessible(true);
+        Object history = constructor.newInstance();
+
+        Field lastInteractionField = getFieldInHierarchy(historyClass,
+                "lastUserInteractionTimeMillis");
+        lastInteractionField.setAccessible(true);
+        lastInteractionField.set(history, lastInteraction);
+
+        Field timestampsField = getFieldInHierarchy(historyClass, "notificationTimestamps");
+        timestampsField.setAccessible(true);
+        List<Long> historyTimestamps = (List<Long>) timestampsField.get(history);
+        historyTimestamps.addAll(timestamps);
+
+        historyMap.put(subId, history);
+    }
+
+    private BroadcastReceiver getBroadcastReceiver() throws Exception {
+        return (BroadcastReceiver) getPrivateField(
+                mUpsellNotificationController, "mNotificationInteractionBroadcastReceiver");
+    }
+
+    @Test
+    public void testSatelliteNetworkScan_NtnLimitedService_DirectNotification() throws Exception {
+        logd("testSatelliteNetworkScan_NtnLimitedService_DirectNotification");
+
+        // 1. Setup environment and carrier config to be eligible
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        // Mock subscription plans to make it eligible
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID))
+                .thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        // Setup NTN Limited Service state
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        Phone mockPhone = mock(Phone.class);
+        when(mockPhone.getSubId()).thenReturn(SUB_ID);
+        when(mockPhone.getPhoneId()).thenReturn(0);
+
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_EMERGENCY_ONLY);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(ss.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        when(ss.getOperatorNumeric()).thenReturn("123456");
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+
+        // 2. Trigger hysteresis timer expiration
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+        processAllMessages();
+
+        // 3. Verify that notification is displayed immediately
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                any(),
+                eq(UserHandle.ALL)
+        );
+
+        // Verify that NO network scan was requested
+        verify(mTelephonyManager, times(0)).requestNetworkScan(any(), any(), any());
+    }
+
+    public static class TestUpsellNotificationController extends UpsellNotificationController {
+        private Intent mLastTargetIntent = null;
+        private boolean mIsDebuggable = true;
+        private Map<String, String> mSystemProperties = new HashMap<>();
+
+        public TestUpsellNotificationController(Context context, Looper looper,
+                FeatureFlags featureFlags) {
+            super(context, looper, featureFlags);
+        }
+
+        @Override
+        protected long getElapsedRealtime() {
+            return sFakeElapsedRealtime;
+        }
+
+        @Override
+        protected PendingIntent getActivityPendingIntent(Intent intent) {
+            mLastTargetIntent = intent;
+            return null;
+        }
+
+        @Override
+        protected String getSatellitePurchaseAppPackage() {
+            return super.getSatellitePurchaseAppPackage();
+        }
+
+        /**
+         * Sets whether the build is debuggable.
+         *
+         * @param isDebuggable {@code true} if debuggable, {@code false} otherwise.
+         */
+        public void setsDebuggable(boolean isDebuggable) {
+            mIsDebuggable = isDebuggable;
+        }
+
+        @Override
+        protected boolean isDebuggable() {
+            return mIsDebuggable;
+        }
+
+        /**
+         * Sets a system property value for testing.
+         *
+         * @param key   The property key.
+         * @param value The property value.
+         */
+        public void setSystemProperty(@NonNull String key, @Nullable String value) {
+            mSystemProperties.put(key, value);
+        }
+
+        @Override
+        protected String getSystemProperty(String key) {
+            return mSystemProperties.get(key);
+        }
+    }
+
+    protected static void logd(String s) {
+        Log.d(TAG, s);
+    }
+}

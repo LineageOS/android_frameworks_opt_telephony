@@ -30,6 +30,7 @@ import android.os.RegistrantList;
 import android.os.SystemClock;
 import android.telephony.CellIdentity;
 import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.text.TextUtils;
 import android.util.Log;
@@ -57,7 +58,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * {@hide}
+ * @hide
  */
 public abstract class IccRecords extends Handler implements IccConstants {
     private static final String LOG_TAG = "IccRecords";
@@ -72,7 +73,7 @@ public abstract class IccRecords extends Handler implements IccConstants {
 
     // Lookup table for carriers known to produce SIMs which incorrectly indicate MNC length.
     private static final String[] MCCMNC_CODES_HAVING_3DIGITS_MNC = {
-        "302370", "302720", "310260",
+        "262800", "302370", "302620", "302720", "310260",
         "405025", "405026", "405027", "405028", "405029", "405030", "405031", "405032",
         "405033", "405034", "405035", "405036", "405037", "405038", "405039", "405040",
         "405041", "405042", "405043", "405044", "405045", "405046", "405047", "405750",
@@ -110,7 +111,6 @@ public abstract class IccRecords extends Handler implements IccConstants {
     protected RegistrantList mRecordsEventsRegistrants = new RegistrantList();
     protected RegistrantList mNewSmsRegistrants = new RegistrantList();
     protected RegistrantList mNetworkSelectionModeAutomaticRegistrants = new RegistrantList();
-    protected RegistrantList mSpnUpdatedRegistrants = new RegistrantList();
     protected RegistrantList mRecordsOverrideRegistrants = new RegistrantList();
 
     protected int mRecordsToLoad;  // number of pending load requests
@@ -227,7 +227,6 @@ public abstract class IccRecords extends Handler implements IccConstants {
     public static final int DEFAULT_CARRIER_NAME_DISPLAY_CONDITION = 0;
 
     // ***** Event Constants
-    public static final int EVENT_MWI = 0; // Message Waiting indication
     public static final int EVENT_CFI = 1; // Call Forwarding indication
     public static final int EVENT_SPN = 2; // Service Provider Name
 
@@ -341,8 +340,17 @@ public abstract class IccRecords extends Handler implements IccConstants {
     public void setCarrierTestOverride(String mccmnc, String imsi, String iccid, String gid1,
             String gid2, String pnn, String spn)  {
         mCarrierTestOverride.override(mccmnc, imsi, iccid, gid1, gid2, pnn, spn);
-        mTelephonyManager.setSimOperatorNameForPhone(mParentApp.getPhoneId(), spn);
-        mTelephonyManager.setSimOperatorNumericForPhone(mParentApp.getPhoneId(), mccmnc);
+        if (CarrierTestOverride.isClearOverride(mccmnc, imsi, iccid, gid1, gid2, pnn, spn)) {
+            // Restore real values from SIM records
+            mTelephonyManager.setSimOperatorNameForPhone(mParentApp.getPhoneId(),
+                    getServiceProviderName());
+            mTelephonyManager.setSimOperatorNumericForPhone(mParentApp.getPhoneId(),
+                    getOperatorNumeric());
+        } else {
+            mTelephonyManager.setSimOperatorNameForPhone(mParentApp.getPhoneId(), spn);
+            mTelephonyManager.setSimOperatorNumericForPhone(mParentApp.getPhoneId(), mccmnc);
+        }
+
         mRecordsOverrideRegistrants.notifyRegistrants();
     }
 
@@ -546,29 +554,12 @@ public abstract class IccRecords extends Handler implements IccConstants {
         mImsiReadyRegistrants.remove(h);
     }
 
-    public void registerForSpnUpdate(Handler h, int what, Object obj) {
-        if (mDestroyed.get()) {
-            return;
-        }
-
-        Registrant r = new Registrant(h, what, obj);
-        mSpnUpdatedRegistrants.add(r);
-
-        if (!TextUtils.isEmpty(mSpn)) {
-            r.notifyRegistrant(new AsyncResult(null, null, null));
-        }
-    }
-    public void unregisterForSpnUpdate(Handler h) {
-        mSpnUpdatedRegistrants.remove(h);
-    }
-
     public void registerForRecordsEvents(Handler h, int what, Object obj) {
         Registrant r = new Registrant (h, what, obj);
         mRecordsEventsRegistrants.add(r);
 
         /* Notify registrant of all the possible events. This is to make sure registrant is
         notified even if event occurred in the past. */
-        r.notifyResult(EVENT_MWI);
         r.notifyResult(EVENT_CFI);
     }
 
@@ -678,13 +669,48 @@ public abstract class IccRecords extends Handler implements IccConstants {
             }
 
             if (mMncLength != UNKNOWN && mMncLength != UNINITIALIZED
-                    && imsi.length() >= 3 + mMncLength) {
-                log("update mccmnc=" + imsi.substring(0, 3 + mMncLength));
+                    && imsi.length() >= 3 + mMncLength && mParentApp != null) {
                 // finally have both the imsi and the mncLength and
                 // can parse the imsi properly
-                MccTable.updateMccMncConfiguration(mContext, imsi.substring(0, 3 + mMncLength));
+                int subId = getSubscriptionId(mParentApp.getPhoneId());
+                int defaultSubId = getDefaultSubscriptionId();
+                if (SubscriptionManager.isValidSubscriptionId(subId)
+                        && subId == defaultSubId) {
+                    log("update mccmnc=" + imsi.substring(0, 3 + mMncLength));
+                    updateMccMncConfiguration(mContext, imsi.substring(0, 3 + mMncLength));
+                } else {
+                    log("MccMnc config update skipped: subId=" + subId
+                            + " is not default (def=" + defaultSubId + ")");
+                }
             }
         }
+    }
+
+    /**
+     * Wrapper method for SubscriptionManager.getSubscriptionId(phoneId).
+     * Can be mocked/spied in tests to return a desired subId.
+     */
+    @VisibleForTesting
+    public int getSubscriptionId(int phoneId) {
+        return SubscriptionManager.getSubscriptionId(phoneId);
+    }
+
+    /**
+     * Wrapper method for SubscriptionManager.getDefaultSubscriptionId().
+     * Can be mocked/spied in tests to return a desired defaultSubId.
+     */
+    @VisibleForTesting
+    public int getDefaultSubscriptionId() {
+        return SubscriptionManager.getDefaultSubscriptionId();
+    }
+
+    /**
+     * Wrapper method for MccTable.updateMccMncConfiguration(...).
+     * Allows verification in tests to check if this method was called.
+     */
+    @VisibleForTesting
+    public void updateMccMncConfiguration(Context context, String mccmnc) {
+        MccTable.updateMccMncConfiguration(context, mccmnc);
     }
 
     /**
@@ -803,7 +829,6 @@ public abstract class IccRecords extends Handler implements IccConstants {
     protected void setServiceProviderName(String spn) {
         if (!TextUtils.equals(mSpn, spn)) {
             mSpn = spn != null ? spn.trim() : null;
-            mSpnUpdatedRegistrants.notifyRegistrants();
         }
     }
 

@@ -35,72 +35,12 @@ flag {
     bug:"271921464"
 }
 
-# OWNER=stevestatia TARGET=24Q3
-flag {
-    name: "prevent_system_server_and_phone_deadlock"
-    namespace: "telephony"
-    description: "This flag controls the order of the binder to prevent deadlock in system_server"
-    bug: "315973270"
-}
-
-# OWNER=rambowang TARGET=25Q2
-flag {
-    name: "support_carrier_services_for_hsum"
-    namespace: "telephony"
-    description: "Support Carrier Services (APIs) for HSUM."
-    bug:"345522246"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
 # OWNER=jackyu TARGET=25Q2
 flag {
     name: "power_down_race_fix"
     namespace: "telephony"
     description: "Fixed race condition while powering down"
     bug:"378616116"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=tjstuart TARGET=25Q2
-flag {
-    name: "dynamic_do_not_ask_again_text"
-    namespace: "telephony"
-    description: "Make No Emergency Wifi Calling Do Not Ask Again text translatable"
-    bug:"382006472"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=jackyu,boullanger TARGET=25Q3
-flag {
-    name: "use_i18n_for_mcc_mapping"
-    namespace: "telephony"
-    description: "Use the newly introduced MCC to country table, from the time zone mainline module"
-    bug:"381070025"
-}
-
-# OWNER=tjstuart TARGET=25Q3
-flag {
-    name: "immediately_process_do_not_show_again_broadcast"
-    namespace: "telephony"
-    description: "Ensure the Do Not Show Again broadcast is immediately processed by receiver"
-    bug:"368690328"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=rmao TARGET=26Q1
-flag {
-    name: "dynamic_modem_shutdown"
-    namespace: "telephony"
-    description: "Allow shutdown and turn on the modem while the overall system is on"
-    bug:"416563298"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
@@ -115,24 +55,6 @@ flag {
     is_exported: true
 }
 
-# OWNER=dalemayehu TARGET=25Q4
-flag {
-    name: "enable_oem_log_sources_collection"
-    namespace: "telephony"
-    description: "Allow OEMs to collect logs from specified logs sources for e911 calls"
-    bug:"412747188"
-}
-
-# OWNER=boullanger TARGET=26Q2
-flag {
-    name: "allow_multi_country_mcc"
-    namespace: "telephony"
-    description: "Allows MCC to map to multiple countries."
-    bug: "393349646"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
 # OWNER=jackyu TARGET=26Q2
 flag {
@@ -140,6 +62,45 @@ flag {
     namespace: "telephony"
     description: "Remove CDMA code from the telephony code base"
     bug: "435270591"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=hyeinyu TARGET=26Q2
+flag {
+    name: "get_phone_number_ts43_api"
+    namespace: "telephony"
+    description: "Get phone number from TS43 source"
+    bug:"435429723"
+    is_exported: true
+}
+
+# OWNER=arunrajms TARGET=26Q3
+flag {
+    name: "mcc_mnc_locale_resolution"
+    namespace: "telephony"
+    description: "Enable locale resolution based on both MCC and MNC."
+    bug: "395813374"
+}
+
+# OWNER=arunvoddu TARGET=26Q3
+flag {
+    name: "offload_startup_binder_calls"
+    namespace: "telephony"
+    description: "Offload synchronous binder calls during startup to background threads to avoid ANR."
+    bug: "434431577"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=sivaramireddy TARGET=26Q4
+flag {
+    name: "fix_cs_fallback_ss_on_vowifi"
+    namespace: "telephony"
+    description: "Fixes CS fallback failure for Supplementary Services over VoWiFi on 5G SA networks by explicitly checking WWAN PS registration state."
+    bug: "423776768"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

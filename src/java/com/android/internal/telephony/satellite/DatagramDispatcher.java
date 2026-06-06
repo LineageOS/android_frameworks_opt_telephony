@@ -785,6 +785,12 @@ public class DatagramDispatcher extends Handler {
                         .setIsDemoMode(isDemoMode)
                         .setCarrierId(SatelliteController.getInstance().getSatelliteCarrierId())
                         .setIsNtnOnlyCarrier(SatelliteController.getInstance().isNtnOnlyCarrier())
+                        .setSupportedConnectionMode(SatelliteController.getInstance()
+                                .getSupportedConnectTypeMetrics())
+                        .setSessionConnectionMode(SatelliteController.getInstance()
+                                .getSessionConnectTypeMetrics())
+                        .setPlmn(SatelliteController.getInstance()
+                                .getSatellitePlmnForMetrics())
                         .build());
         if (resultCode == SatelliteManager.SATELLITE_RESULT_SUCCESS) {
             mControllerMetricsStats.reportOutgoingDatagramSuccessCount(argument.datagramType,
@@ -1346,6 +1352,16 @@ public class DatagramDispatcher extends Handler {
         plogd("sendMtSmsPollingMessage");
         if (!allowCheckMessageInNotConnected()) {
             mShouldPollMtSms.set(false);
+        }
+
+        SatelliteController satelliteController = SatelliteController.getInstance();
+        if (satelliteController != null) {
+            if (satelliteController.isSatelliteDisabled()
+                    || satelliteController.isSatelliteBeingDisabled()) {
+                plogd("sendMtSmsPollingMessage: Not sending polling SMS "
+                        + "as satellite is 'being disabled' or 'disabled'");
+                return;
+            }
         }
 
         synchronized (mLock) {

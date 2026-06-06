@@ -236,12 +236,15 @@ public class GsmCdmaConnectionTest extends TelephonyTest {
                 connection.disconnectCauseFromCode(CallFailCause.LOCAL_NETWORK_NO_SERVICE));
         assertEquals(DisconnectCause.OUT_OF_SERVICE,
                 connection.disconnectCauseFromCode(CallFailCause.LOCAL_SERVICE_UNAVAILABLE));
+        assertEquals(DisconnectCause.OUT_OF_SERVICE,
+                connection.disconnectCauseFromCode(CallFailCause.SERVICE_OR_OPTION_NOT_AVAILABLE));
     }
 
     @Test
     public void testUpdateEmergencyRouting() {
         Bundle extras = new Bundle();
-        extras.putBoolean(PhoneConstants.EXTRA_USE_EMERGENCY_ROUTING, true);
+        extras.putInt(PhoneConstants.EXTRA_EMERGENCY_ROUTING_UPDATE_CAUSE,
+                PhoneConstants.EMERGENCY_ROUTING_UPDATE_CAUSE_ALTERNATE_SERVICE);
 
         DialArgs dialArgs = new DialArgs.Builder()
                 .setIsEmergency(true)

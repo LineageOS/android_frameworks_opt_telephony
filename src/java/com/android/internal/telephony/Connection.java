@@ -44,7 +44,7 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 /**
- * {@hide}
+ * @hide
  */
 public abstract class Connection {
     private static final String TAG = "Connection";
@@ -227,7 +227,7 @@ public abstract class Connection {
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     protected String mAddress;     // MAY BE NULL!!!
     // The VERSTAT number verification status; defaults to not verified.
-    protected @android.telecom.Connection.VerificationStatus int mNumberVerificationStatus =
+    protected @android.telecom.Annotation.VerificationStatus int mNumberVerificationStatus =
             android.telecom.Connection.VERIFICATION_STATUS_NOT_VERIFIED;
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
@@ -680,44 +680,54 @@ public abstract class Connection {
         }
 
         if (DomainSelectionResolver.getInstance().isDomainSelectionSupported()) {
-            if (mEmergencyNumberInfo == null) {
-                Rlog.d(TAG, "setEmergencyCallInfo: create EmergencyNumber");
-                setNonDetectableEmergencyCallInfo((dialArgs != null) ? dialArgs.eccCategory
-                        : EmergencyNumber.EMERGENCY_SERVICE_CATEGORY_UNSPECIFIED,
-                        new ArrayList<String>());
+            // Updates EmergencyNumber information for the emergency routing ECCs.
+            int emergencyRoutingUpdateCause =
+                    PhoneConstants.EMERGENCY_ROUTING_UPDATE_CAUSE_UNSPECIFIED;
+            if (dialArgs != null && dialArgs.intentExtras != null) {
+                emergencyRoutingUpdateCause = dialArgs.intentExtras.getInt(
+                        PhoneConstants.EXTRA_EMERGENCY_ROUTING_UPDATE_CAUSE,
+                        PhoneConstants.EMERGENCY_ROUTING_UPDATE_CAUSE_UNSPECIFIED);
             }
-            if (dialArgs != null && dialArgs.intentExtras != null
-                    && dialArgs.intentExtras.getBoolean(
-                            PhoneConstants.EXTRA_USE_EMERGENCY_ROUTING, false)
-                    && mEmergencyNumberInfo.getEmergencyCallRouting()
+            if (emergencyRoutingUpdateCause
+                    != PhoneConstants.EMERGENCY_ROUTING_UPDATE_CAUSE_UNSPECIFIED) {
+                if (mEmergencyNumberInfo == null) {
+                    Rlog.d(TAG, "setEmergencyCallInfo: create EmergencyNumber");
+                    setNonDetectableEmergencyCallInfo(dialArgs.eccCategory,
+                            new ArrayList<String>());
+                }
+                if (mEmergencyNumberInfo.getEmergencyCallRouting()
                         != EmergencyNumber.EMERGENCY_CALL_ROUTING_EMERGENCY) {
-                int eccCategory = dialArgs.intentExtras.getInt(
-                    PhoneConstants.EXTRA_EMERGENCY_SERVICE_CATEGORY,
-                    mEmergencyNumberInfo.getEmergencyServiceCategoryBitmask());
-                // According to 3gpp 23.167 section 7.1.2, when CS domain is selected,
-                // emergency routing is performed only if the emergency category is provided.
-                if (this instanceof GsmCdmaConnection
-                        && dialArgs.intentExtras.getInt(
-                                PhoneConstants.EXTRA_EMERGENCY_SERVICE_CATEGORY,
-                                EmergencyNumber.EMERGENCY_SERVICE_CATEGORY_UNSPECIFIED)
-                                == EmergencyNumber.EMERGENCY_SERVICE_CATEGORY_UNSPECIFIED) {
-                    Rlog.d(TAG, "setEmergencyCallInfo: specific eccCategory is required");
-                    return;
+                    int eccCategory = dialArgs.intentExtras.getInt(
+                            PhoneConstants.EXTRA_EMERGENCY_SERVICE_CATEGORY,
+                            mEmergencyNumberInfo.getEmergencyServiceCategoryBitmask());
+                    // According to 3gpp 23.167 section 7.1.2, when CS domain is selected,
+                    // emergency routing is performed only if the emergency category is provided.
+                    if (this instanceof GsmCdmaConnection
+                            && dialArgs.intentExtras.getInt(
+                                    PhoneConstants.EXTRA_EMERGENCY_SERVICE_CATEGORY,
+                                    EmergencyNumber.EMERGENCY_SERVICE_CATEGORY_UNSPECIFIED)
+                                    == EmergencyNumber.EMERGENCY_SERVICE_CATEGORY_UNSPECIFIED) {
+                        Rlog.d(TAG, "setEmergencyCallInfo: specific eccCategory is required");
+                        return;
+                    }
+                    Rlog.d(TAG, "setEmergencyCallInfo: enforce emergency routing eccCategory="
+                            + eccCategory);
+                    List<String> emergencyUrns = dialArgs.intentExtras.getStringArrayList(
+                            PhoneConstants.EXTRA_EMERGENCY_URNS);
+                    if (emergencyUrns == null || emergencyUrns.isEmpty()) {
+                        emergencyUrns = mEmergencyNumberInfo.getEmergencyUrns();
+                    }
+                    mEmergencyNumberInfo = new EmergencyNumber(mEmergencyNumberInfo.getNumber(),
+                            mEmergencyNumberInfo.getCountryIso(),
+                            mEmergencyNumberInfo.getMnc(),
+                            eccCategory,
+                            emergencyUrns,
+                            emergencyRoutingUpdateCause == PhoneConstants
+                                    .EMERGENCY_ROUTING_UPDATE_CAUSE_ALTERNATE_SERVICE
+                                    ? getEmergencyNumberSourceForEmergencyRouting()
+                                    : mEmergencyNumberInfo.getEmergencyNumberSourceBitmask(),
+                            EmergencyNumber.EMERGENCY_CALL_ROUTING_EMERGENCY);
                 }
-                Rlog.d(TAG, "setEmergencyCallInfo: enforce emergency routing eccCategory="
-                        + eccCategory);
-                List<String> emergencyUrns = dialArgs.intentExtras.getStringArrayList(
-                        PhoneConstants.EXTRA_EMERGENCY_URNS);
-                if (emergencyUrns == null || emergencyUrns.isEmpty()) {
-                    emergencyUrns = mEmergencyNumberInfo.getEmergencyUrns();
-                }
-                mEmergencyNumberInfo = new EmergencyNumber(mEmergencyNumberInfo.getNumber(),
-                        mEmergencyNumberInfo.getCountryIso(),
-                        mEmergencyNumberInfo.getMnc(),
-                        eccCategory,
-                        emergencyUrns,
-                        getEmergencyNumberSourceForEmergencyRouting(),
-                        EmergencyNumber.EMERGENCY_CALL_ROUTING_EMERGENCY);
             }
         }
     }
@@ -1624,7 +1634,7 @@ public abstract class Connection {
     /**
      * @return The number verification status; only applicable for IMS calls.
      */
-    public @android.telecom.Connection.VerificationStatus int getNumberVerificationStatus() {
+    public @android.telecom.Annotation.VerificationStatus int getNumberVerificationStatus() {
         return mNumberVerificationStatus;
     }
 
@@ -1633,7 +1643,7 @@ public abstract class Connection {
      * @param verificationStatus The new verification status
      */
     public void setNumberVerificationStatus(
-            @android.telecom.Connection.VerificationStatus int verificationStatus) {
+            @android.telecom.Annotation.VerificationStatus int verificationStatus) {
         mNumberVerificationStatus = verificationStatus;
     }
 

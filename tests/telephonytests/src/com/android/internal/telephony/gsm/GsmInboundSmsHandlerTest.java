@@ -18,10 +18,13 @@ package com.android.internal.telephony.gsm;
 
 import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
 
+import static com.google.common.truth.Truth.assertThat;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -29,7 +32,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
-import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -41,6 +44,7 @@ import android.app.BroadcastOptions;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -51,13 +55,23 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.os.AsyncResult;
 import android.os.Bundle;
+import android.os.Looper;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.UserManager;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Telephony;
+import android.provider.VoicemailContract;
+import android.telecom.PhoneAccountHandle;
 import android.telephony.SubscriptionManager;
+import android.telephony.VisualVoicemailSmsFilterSettings;
 import android.test.mock.MockContentResolver;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
+import android.view.textclassifier.TextClassifier;
+import android.view.textclassifier.TextLinks;
 
 import androidx.test.filters.MediumTest;
 
@@ -70,12 +84,14 @@ import com.android.internal.telephony.SmsBroadcastUndelivered;
 import com.android.internal.telephony.SmsHeader;
 import com.android.internal.telephony.SmsStorageMonitor;
 import com.android.internal.telephony.TelephonyTest;
+import com.android.internal.telephony.VisualVoicemailSmsFilter;
 import com.android.internal.telephony.cdma.CdmaInboundSmsHandler;
 import com.android.internal.util.IState;
 import com.android.internal.util.StateMachine;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -87,10 +103,16 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class GsmInboundSmsHandlerTest extends TelephonyTest {
+    @Rule
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     // Mocked classes
     private SmsStorageMonitor mSmsStorageMonitor;
     private android.telephony.SmsMessage mSmsMessage;
@@ -174,7 +196,6 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
         ContentResolver resolver = mContext.getContentResolver();
         mContentResolver = Mockito.spy(resolver);
 
-        when(mFeatureFlags.smsMmsDeliverBroadcastsRedirectToMainUser()).thenReturn(true);
         doReturn(true).when(mTelephonyManager).getSmsReceiveCapableForPhone(anyInt(), anyBoolean());
         doReturn(true).when(mSmsStorageMonitor).isStorageAvailable();
 
@@ -249,6 +270,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
         mInboundSmsTrackerPart1 = null;
         mInboundSmsTrackerPart2 = null;
         mSmsFilters = null;
+        VisualVoicemailSmsFilter.setPhoneAccountHandleConverterForTest(null);
         super.tearDown();
     }
 
@@ -407,19 +429,11 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
         // New message notification should be shown.
         NotificationManager notificationManager =
                 (NotificationManager) mContext.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (mFeatureFlags.smsMmsDeliverBroadcastsRedirectToMainUser()) {
-            verify(notificationManager).notifyAsUser(
-                    eq(InboundSmsHandler.NOTIFICATION_TAG),
-                    eq(InboundSmsHandler.NOTIFICATION_ID_NEW_MESSAGE),
-                    any(Notification.class),
-                    eq(MOCKED_MAIN_USER));
-        } else {
-            verify(notificationManager).notify(
-                    eq(InboundSmsHandler.NOTIFICATION_TAG),
-                    eq(InboundSmsHandler.NOTIFICATION_ID_NEW_MESSAGE),
-                    any(Notification.class));
-
-        }
+        verify(notificationManager).notifyAsUser(
+                eq(InboundSmsHandler.NOTIFICATION_TAG),
+                eq(InboundSmsHandler.NOTIFICATION_ID_NEW_MESSAGE),
+                any(Notification.class),
+                eq(MOCKED_MAIN_USER));
     }
 
     @Test
@@ -446,19 +460,11 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
         // No new message notification should be shown.
         NotificationManager notificationManager =
                 (NotificationManager) mContext.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (mFeatureFlags.smsMmsDeliverBroadcastsRedirectToMainUser()) {
-            verify(notificationManager, never()).notifyAsUser(
-                    eq(InboundSmsHandler.NOTIFICATION_TAG),
-                    eq(InboundSmsHandler.NOTIFICATION_ID_NEW_MESSAGE),
-                    any(Notification.class),
-                    eq(MOCKED_MAIN_USER));
-        } else {
-            verify(notificationManager, never()).notify(
-                    eq(InboundSmsHandler.NOTIFICATION_TAG),
-                    eq(InboundSmsHandler.NOTIFICATION_ID_NEW_MESSAGE),
-                    any(Notification.class));
-
-        }
+        verify(notificationManager, never()).notifyAsUser(
+                eq(InboundSmsHandler.NOTIFICATION_TAG),
+                eq(InboundSmsHandler.NOTIFICATION_ID_NEW_MESSAGE),
+                any(Notification.class),
+                eq(MOCKED_MAIN_USER));
     }
 
     @Test
@@ -566,6 +572,109 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
 
         verifySmsIntentBroadcasts(0, true /* allowBgActivityStarts */);
         verifySmsFiltersInvoked(times(1));
+    }
+
+    @Test
+    @MediumTest
+    public void testTypeZeroSms() {
+        // This test verifies the handling of SMS Type 0 (Silent SMS) by GsmInboundSmsHandler.
+        // According to 3GPP TS 23.040 Section 9.2.3.9, Type 0 messages must be acknowledged
+        // but discarded silently (not stored or displayed to the user).
+        // Some carriers (like Telus) use Type 0 SMS for Visual Voicemail (VVM) notifications.
+        // The AP must intercept these, run them through the VVM filter, and then discard them.
+
+        transitionFromStartupToIdle();
+
+        // 1. Setup Mocking:
+        // Mock the incoming SMS to identify as Type 0.
+        doReturn(true).when(mGsmSmsMessage).isTypeZero();
+
+        // Provide a fake PDU. Since it's not a valid VVM PDU, the VVM filter will
+        // skip it, and we will test the generic "silent discard" path.
+        byte[] fakePdu = new byte[]{(byte) 0xFF};
+        doReturn(fakePdu).when(mGsmSmsMessage).getPdu();
+
+        // 2. Action:
+        // Inject the mock SMS into the handler.
+        sendNewSms();
+
+        // 3. Verifications:
+        // A: Verify that NO public broadcasts (like SMS_DELIVER_ACTION) were sent.
+        // This ensures the message remains silent and is not intercepted by SMS apps.
+        verify(mContext, never()).sendBroadcast(any(Intent.class));
+
+        // B: Verify that the SMS was acknowledged to the modem/network as successfully handled.
+        // Cause 0 maps to Intents.RESULT_SMS_HANDLED (success).
+        verify(mSimulatedCommandsVerifier).acknowledgeLastIncomingGsmSms(true, 0, null);
+
+        // C: Verify that the state machine cleaned up and returned to IdleState.
+        assertEquals("IdleState", getCurrentState().getName());
+    }
+
+    @Test
+    @MediumTest
+    public void testTypeZeroVvmSms() {
+        // This test verifies that a VVM SMS Type 0 (as sent by Telus) is correctly
+        // intercepted by GsmInboundSmsHandler, processed by VisualVoicemailSmsFilter,
+        // and triggers the VVM broadcast to the Dialer app.
+
+        transitionFromStartupToIdle();
+
+        // 1. Setup VVM Filter Settings
+        String clientPrefix = "//VVM";
+        VisualVoicemailSmsFilterSettings settings = new VisualVoicemailSmsFilterSettings.Builder()
+                .setClientPrefix(clientPrefix)
+                .setPackageName("com.android.dialer")
+                .build();
+        doReturn(settings).when(mTelephonyManager)
+                .getActiveVisualVoicemailSmsFilterSettings(anyInt());
+
+        // 2. Setup PhoneAccountHandleConverter to avoid null pointer in filter
+        PhoneAccountHandle realPhoneAccountHandle = new PhoneAccountHandle(
+                new ComponentName("com.example", "com.example.SomeService"), "1");
+        VisualVoicemailSmsFilter.setPhoneAccountHandleConverterForTest(
+                (subId, context) -> realPhoneAccountHandle);
+
+        // 3. Mock the SMS message to be Type 0 and contain VVM data
+        doReturn(true).when(mGsmSmsMessage).isTypeZero();
+
+        // Use a valid VVM PDU (representing //VVM:SYNC:ev=NM;...)
+        byte[] vvmPdu = new byte[]{
+                (byte) 0x07, (byte) 0x91, (byte) 0x41, (byte) 0x50, (byte) 0x74, (byte) 0x02,
+                (byte) 0x50, (byte) 0xF5, (byte) 0x44, (byte) 0x03, (byte) 0xC9, (byte) 0x21,
+                (byte) 0xF9, (byte) 0x00, (byte) 0x00, (byte) 0x71, (byte) 0x30, (byte) 0x70,
+                (byte) 0x81, (byte) 0x71, (byte) 0x81, (byte) 0x2B, (byte) 0x53, (byte) 0x06,
+                (byte) 0x05, (byte) 0x04, (byte) 0x07, (byte) 0x10, (byte) 0x01, (byte) 0x01,
+                (byte) 0xAF, (byte) 0x97, (byte) 0xD5, (byte) 0xDA, (byte) 0xD4, (byte) 0x4D,
+                (byte) 0xB3, (byte) 0xCE, (byte) 0xA1, (byte) 0xAE, (byte) 0x6C, (byte) 0xEF,
+                (byte) 0x39, (byte) 0x9B, (byte) 0xBB, (byte) 0x34, (byte) 0xB9, (byte) 0x17,
+                (byte) 0xA3, (byte) 0xCD, (byte) 0x76, (byte) 0xE3, (byte) 0x9E, (byte) 0x6D,
+                (byte) 0x47, (byte) 0xEF, (byte) 0xD9, (byte) 0x77, (byte) 0xF3, (byte) 0x5E,
+                (byte) 0x2C, (byte) 0x16, (byte) 0x8B, (byte) 0xC5, (byte) 0x62, (byte) 0xB1,
+                (byte) 0x58, (byte) 0x2C, (byte) 0x16, (byte) 0xDB, (byte) 0x91, (byte) 0xE9,
+                (byte) 0x3D, (byte) 0xD8, (byte) 0xED, (byte) 0x05, (byte) 0x9B, (byte) 0xBD,
+                (byte) 0x64, (byte) 0xB0, (byte) 0xD8, (byte) 0x0D, (byte) 0x14, (byte) 0xC3,
+                (byte) 0xE9, (byte) 0x62, (byte) 0x37, (byte) 0x50, (byte) 0x0B, (byte) 0x86,
+                (byte) 0x83, (byte) 0xC1, (byte) 0x76, (byte) 0xEC, (byte) 0x1E, (byte) 0x0D};
+        doReturn(vvmPdu).when(mGsmSmsMessage).getPdu();
+
+        // 4. Action: Send the SMS
+        sendNewSms();
+
+        // 5. Verifications:
+        // A: Verify that the VVM broadcast was sent to the Dialer.
+        ArgumentCaptor<Intent> intentArgumentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).sendBroadcastAsUser(intentArgumentCaptor.capture(), eq(UserHandle.ALL));
+        Intent intent = intentArgumentCaptor.getValue();
+        assertEquals(VoicemailContract.ACTION_VOICEMAIL_SMS_RECEIVED, intent.getAction());
+        assertEquals("com.android.dialer",
+                intent.getStringExtra(VoicemailContract.EXTRA_TARGET_PACKAGE));
+
+        // B: Verify that the SMS was acknowledged as HANDLED (cause 0)
+        verify(mSimulatedCommandsVerifier).acknowledgeLastIncomingGsmSms(true, 0, null);
+
+        assertEquals("IdleState", getCurrentState().getName());
+
     }
 
     @Test
@@ -1109,16 +1218,8 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
         SmsBroadcastUndelivered.initialize(
                 mContext, mGsmInboundSmsHandler, mCdmaInboundSmsHandler, mFeatureFlags);
 
-        if (mFeatureFlags.smsMmsDeliverBroadcastsRedirectToMainUser()) {
-            verify(mContext).registerReceiverAsUser(any(BroadcastReceiver.class),
-                    any(UserHandle.class), any(IntentFilter.class), any(), any());
-        } else {
-            // verify that a broadcast receiver is registered for current user (user == null) based
-            // on implementation in ContextFixture. registerReceiver may be called more than once
-            // (for example by GsmInboundSmsHandler if TEST_MODE is true)
-            verify(mContext, atLeastOnce()).registerReceiver(any(BroadcastReceiver.class),
-                    any(IntentFilter.class));
-        }
+        verify(mContext).registerReceiverAsUser(any(BroadcastReceiver.class),
+                any(UserHandle.class), any(IntentFilter.class), any(), any());
 
         // wait for ScanRawTableThread
         waitForMs(100);
@@ -1352,6 +1453,89 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
 
         // There should not happen the invocation for below method, nor exception
         verify(mContext, never()).startActivityAsUser(any(Intent.class), any(UserHandle.class));
+    }
+
+    @Test
+    @EnableFlags(android.view.flags.Flags.FLAG_REDACT_WEB_OTP_SMS_API)
+    @DisableFlags(android.view.flags.Flags.FLAG_REDACT_OTP_APP_COMPAT_API)
+    public void testGetIncludedTextClassifierTypes_enableWebOtpRedaction_containsWebOtpType() {
+        transitionFromStartupToIdle();
+        assertThat(InboundSmsHandler.getIncludedTextClassifierTypes())
+            .containsExactly(TextClassifier.TYPE_SMS_RETRIEVER_OTP,
+                             TextClassifier.TYPE_SMS_WEB_OTP);
+    }
+
+    @Test
+    @EnableFlags({
+        android.view.flags.Flags.FLAG_REDACT_WEB_OTP_SMS_API,
+        android.view.flags.Flags.FLAG_REDACT_OTP_APP_COMPAT_API})
+    public void testGetAdditionalOtpTrustedPackages() {
+        transitionFromStartupToIdle();
+
+        Bundle smsRetrieverOtpExtras = new Bundle();
+        smsRetrieverOtpExtras.putString(
+            TextClassifier.EXTRA_SMS_RETRIEVER_HASH_MATCHED_PACKAGE,
+            "sms_retriever_package");
+
+        ArrayList<String> webOtpTrustedPackages = new ArrayList<>();
+        webOtpTrustedPackages.add("web_otp_package");
+        Bundle webOtpExtras = new Bundle();
+        webOtpExtras.putStringArrayList(
+            TextClassifier.EXTRA_OTP_TRUSTED_PACKAGES,
+            webOtpTrustedPackages);
+
+        assertThat(InboundSmsHandler.getOtpTrustedPackagesFromTextLinks(
+            new TextLinks.Builder("")
+                .addLink(0, 0,
+                    Collections.singletonMap(TextClassifier.TYPE_SMS_RETRIEVER_OTP, 1.0f),
+                    smsRetrieverOtpExtras)
+                .addLink(0, 0,
+                    Collections.singletonMap(TextClassifier.TYPE_SMS_WEB_OTP, 1.0f),
+                    webOtpExtras)
+                .build().getLinks()))
+            .containsExactly("sms_retriever_package", "web_otp_package");
+    }
+
+    @Test
+    public void testTestModeBroadcastReceiverRegistrationIsAsync() throws Exception {
+        // mGsmInboundSmsHandler is created in setUp() and holds a wakelock in StartupState.
+        // We must transition it to IdleState to release the wakelock before tearDown.
+        transitionFromStartupToIdle();
+
+        // Since TEST_MODE is static final and based on ro.debuggable, we skip this test
+        // on non-debuggable builds as the code path we want to test is not active.
+        boolean isDebuggable = SystemProperties.getInt("ro.debuggable", 0) == 1;
+        assumeTrue("Test mode is not enabled; skipping async registration test", isDebuggable);
+
+        final AtomicBoolean wasCalledOnMainThread = new AtomicBoolean(false);
+        final CountDownLatch latch = new CountDownLatch(1);
+
+        doAnswer(invocation -> {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                wasCalledOnMainThread.set(true);
+            }
+            latch.countDown();
+            return null;
+        }).when(mContext).registerReceiver(any(BroadcastReceiver.class),
+                any(IntentFilter.class), anyInt());
+
+        // Create handler - this triggers the async registration
+        GsmInboundSmsHandler handler = GsmInboundSmsHandler.makeInboundSmsHandler(mContext,
+                mSmsStorageMonitor, mPhone, mTestableLooper.getLooper(), mFeatureFlags);
+
+        // Wait for async registration
+        assertTrue("Registration should happen within timeout",
+                latch.await(1, TimeUnit.SECONDS));
+
+        // Verify it was NOT on main thread (or at least it was offloaded from the calling
+        // thread).
+        // Note: In this test environment, the calling thread is the test thread.
+        // CompletableFuture.runAsync() ensures it's on a different thread.
+        assertFalse("Registration should NOT happen on main thread",
+                wasCalledOnMainThread.get());
+
+        handler.quit();
+        processAllMessages();
     }
 }
 

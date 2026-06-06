@@ -2335,7 +2335,8 @@ public class NetworkTypeControllerTest extends TelephonyTest {
         // Verify that the modem's opinion now takes precedence.
         assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
                 mNetworkTypeController.getOverrideNetworkType());
-        assertEquals(TelephonyManager.NETWORK_TYPE_NR, mNetworkTypeController.getDataNetworkType());
+        assertEquals(TelephonyManager.NETWORK_TYPE_LTE,
+                mNetworkTypeController.getDataNetworkType());
         // The internal state of the state machine should remain unchanged.
         assertEquals("connected", getCurrentState().getName());
 
@@ -2369,4 +2370,416 @@ public class NetworkTypeControllerTest extends TelephonyTest {
         assertEquals(TelephonyManager.NETWORK_TYPE_LTE,
                 mNetworkTypeController.getDataNetworkType());
     }
+
+    @Test
+    public void testModemOverrideReleaseDuringEndcHandover() throws Exception {
+        // Enable the modem override feature via CarrierConfig
+        mBundle.putBoolean(CarrierConfigManager.KEY_USE_MODEM_DISPLAY_NETWORK_TYPE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        // --- Step 1: Start in 5G SA (NR Connected + mmWave) ---
+        // Mock Physical RAT as NR (SA) and set frequency to mmWave so we start with 5G UW.
+        doReturn(NetworkRegistrationInfo.NR_STATE_CONNECTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_MMWAVE).when(mServiceState).getNrFrequencyRange();
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+            .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
+            .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+            .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+            anyInt(), anyInt());
+
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // Verify initial state is 5G UW (NR_ADVANCED).
+        assertEquals("Initial state should be 5G UW",
+            TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+            mNetworkTypeController.getOverrideNetworkType());
+
+        // --- Step 2: Modem forces "5G UW" (Override Active) ---
+        // Send a modem override event for NR_ADVANCED. This masks subsequent changes.
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+            new AsyncResult(null, DisplayNetworkType.NR_ADVANCED, null));
+        processAllMessages();
+
+        // Verify override is active. Note: DataNetworkType is physically NR at this stage.
+        assertEquals("Override should be NR_ADVANCED",
+            TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+            mNetworkTypeController.getOverrideNetworkType());
+        assertEquals(TelephonyManager.NETWORK_TYPE_NR, mNetworkTypeController.getDataNetworkType());
+
+        // --- Step 3: Handover to LTE (EN-DC) happens while override is active ---
+        // Update ServiceState to reflect Physical RAT = LTE and NR Connected (EN-DC).
+        // mmWave is lost (Frequency Range Low).
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+            .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+            .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+            .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+            anyInt(), anyInt());
+        doReturn(NetworkRegistrationInfo.NR_STATE_CONNECTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_LOW).when(mServiceState).getNrFrequencyRange();
+
+        // Trigger update.
+        // The controller should now calculate the internal state based on the physical RAT (LTE),
+        // ignoring the override "NR" to avoid the "SA without mmWave" trap.
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // Verify override is STILL active (masking the internal calculation).
+        assertEquals("Display should still be 5G UW due to override",
+            TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+            mNetworkTypeController.getOverrideNetworkType());
+
+        // --- Step 4: Modem releases the override ---
+        // Modem reports UNKNOWN to release the override.
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+            new AsyncResult(null, DisplayNetworkType.UNKNOWN, null));
+        processAllMessages();
+
+        // --- Step 5: Verify the Fallback State ---
+        // The controller should immediately reveal the correctly calculated internal state (NR_NSA)
+        // Without the fix, this would have dropped to NONE (LTE icon).
+        assertEquals("Should fallback to NR_NSA (5G) after override release",
+            TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+            mNetworkTypeController.getOverrideNetworkType());
+
+        // Verify public API now reports the true physical state (LTE).
+        assertEquals(TelephonyManager.NETWORK_TYPE_LTE,
+            mNetworkTypeController.getDataNetworkType());
+    }
+
+    @Test
+    public void testNrTimerResetWhenTransitToEndcToSa() throws Exception {
+        // Enable the feature
+        mBundle.putBoolean(CarrierConfigManager.KEY_NR_TIMERS_RESET_ON_ENDC_TO_SA_TRANSIT_BOOL,
+            true);
+        // Configure grace periods so timers are active during the transition
+        mBundle.putString(CarrierConfigManager.KEY_5G_ICON_DISPLAY_GRACE_PERIOD_STRING,
+            "connected_mmwave,any,10;connected,any,10");
+        sendCarrierConfigChanged();
+
+        // 1. Establish NR Advanced (NSA mmWave)
+        // This sets mWasPreviousStateEndc = true in the next transition
+        doReturn(TelephonyManager.NETWORK_TYPE_LTE).when(mServiceState).getDataNetworkType();
+        doReturn(NetworkRegistrationInfo.NR_STATE_CONNECTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_MMWAVE).when(mServiceState).getNrFrequencyRange();
+
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+            mNetworkTypeController.getOverrideNetworkType());
+
+        // 2. Trigger a grace period timer by dropping to plain NR NSA (Sub-6)
+        // IMPORTANT: We must stay in an ENDC state (LTE + NR state != NONE)
+        // so that mWasPreviousStateEndc remains true for the SA transition.
+        doReturn(ServiceState.FREQUENCY_RANGE_HIGH).when(mServiceState).getNrFrequencyRange();
+
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // Verify that the timer is active
+        assertTrue(mNetworkTypeController.areAnyTimersActive());
+
+        // 3. Transit to NR SA (RAT becomes NR)
+        doReturn(TelephonyManager.NETWORK_TYPE_NR).when(mServiceState).getDataNetworkType();
+        // NR SA logic in NetworkRegistrationInfo
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+            .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
+            .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+            .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+            anyInt(), anyInt());
+        // In SA, the NSA-specific NR state is usually NONE
+        doReturn(NetworkRegistrationInfo.NR_STATE_NONE).when(mServiceState).getNrState();
+
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // 4. Verify timers are reset because previousIsEndc was true
+        assertFalse(mNetworkTypeController.areAnyTimersActive());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE,
+            mNetworkTypeController.getOverrideNetworkType());
+    }
+
+    @Test
+    public void testUpdateBandwidthConstrainedStatus() throws Exception {
+        // Verify initial state
+        assertFalse(mNetworkTypeController.getSatelliteConstrainedData());
+
+        // Invoke updateBandwidthConstrainedStatus(true) via reflection
+        // to bypass the StateMachine handler which might be outdated in the test environment.
+        Method method = NetworkTypeController.class.getDeclaredMethod(
+                "updateBandwidthConstrainedStatus", boolean.class);
+        method.setAccessible(true);
+        method.invoke(mNetworkTypeController, true);
+        processAllMessages();
+
+        // Verify state changed to true
+        assertTrue(mNetworkTypeController.getSatelliteConstrainedData());
+
+        // Invoke updateBandwidthConstrainedStatus(false)
+        method.invoke(mNetworkTypeController, false);
+        processAllMessages();
+
+        // Verify state changed to false
+        assertFalse(mNetworkTypeController.getSatelliteConstrainedData());
+    }
+
+    @Test
+    public void testModemDisplayNetworkTypeOverride_updatesIconButPreservesRat() throws Exception {
+        // Setup a standard LTE connection (EN-DC / NSA scenario)
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Ensure modem display network type is enabled
+        mBundle.putBoolean(CarrierConfigManager.KEY_USE_MODEM_DISPLAY_NETWORK_TYPE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        // Simulate the modem sending an NR_ADVANCED override for the 5G UW icon
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.NR_ADVANCED, null));
+        processAllMessages();
+
+        // 1. Verify the visual override successfully updated to NR_ADVANCED
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // 2. Verify the underlying Data Network Type was NOT mutated to NR, and remained LTE
+        assertEquals(TelephonyManager.NETWORK_TYPE_LTE,
+                mNetworkTypeController.getDataNetworkType());
+    }
+
+    @Test
+    public void testModemDisplayNetworkTypeOverride_revokeRestoresDefault() throws Exception {
+        // Setup initial state as LTE (NSA)
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        mBundle.putBoolean(CarrierConfigManager.KEY_USE_MODEM_DISPLAY_NETWORK_TYPE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        // Send NR_ADVANCED override
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.NR_ADVANCED, null));
+        processAllMessages();
+
+        // Now revoke the override (modem sends UNKNOWN)
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.UNKNOWN, null));
+        processAllMessages();
+
+        // Verify the visual override properly falls back (is no longer NR_ADVANCED)
+        assertFalse(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED
+                == mNetworkTypeController.getOverrideNetworkType());
+
+        // Verify the data network type remains stable (LTE) throughout the transition
+        assertEquals(TelephonyManager.NETWORK_TYPE_LTE,
+                mNetworkTypeController.getDataNetworkType());
+    }
+
+    @Test
+    public void testModemOverrideRelease() throws Exception {
+        // Enable the modem override feature via CarrierConfig
+        // Note: Do NOT set KEY_5G_ICON_DISPLAY_GRACE_PERIOD_STRING here
+        // to avoid masking the state transition with a timer.
+        mBundle.putBoolean(CarrierConfigManager.KEY_USE_MODEM_DISPLAY_NETWORK_TYPE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        // --- Step 1: Start in standard 5G (connected state, frequency LOW) ---
+        doReturn(NetworkRegistrationInfo.NR_STATE_CONNECTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_LOW).when(mServiceState).getNrFrequencyRange();
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // Verify base state is standard 5G (NR_NSA override)
+        assertEquals("connected", getCurrentState().getName());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // --- Step 2: Modem sends an override for NR_ADVANCED (5G+) ---
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.NR_ADVANCED, null));
+        processAllMessages();
+
+        // Verify the override successfully pushed the display to NR_ADVANCED
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // --- Step 3: Modem explicitly releases the override ---
+        mNetworkTypeController.sendMessage(14 /* EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE */,
+                new AsyncResult(null, DisplayNetworkType.UNKNOWN, null));
+        processAllMessages();
+
+        // EXPECTED: The framework clears ratcheted bands and updates the state.
+        // Since no timers are active, it should immediately fall back to standard 5G (NR_NSA).
+        assertEquals("Should show 5G (NR_NSA) because modem released override",
+                TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // Verify no timers are blocking the transition
+        assertFalse(mNetworkTypeController.areAnyTimersActive());
+    }
+
+    @Test
+    public void testTransitionToNrIdleWithEmptyPccClearsRatchetedBands() throws Exception {
+        // Start in a standard connected state to initialize the state machine properly
+        testTransitionToCurrentStateNrConnected();
+
+        // Configure n77 (band 77) as an advanced band
+        mBundle.putIntArray(CarrierConfigManager.KEY_ADDITIONAL_NR_ADVANCED_BANDS_INT_ARRAY,
+                new int[]{77});
+        // Use PCC for RRC detection
+        mBundle.putBoolean(CarrierConfigManager.KEY_LTE_ENDC_USING_USER_DATA_FOR_RRC_DETECTION_BOOL,
+                false);
+        // Disable ratcheting to mimic SoftBank's environment for this bug
+        mBundle.putBoolean(CarrierConfigManager.KEY_RATCHET_NR_ADVANCED_BANDWIDTH_IF_RRC_IDLE_BOOL,
+                false);
+        // Ensure no active grace period timers delay the transition
+        mBundle.putString(CarrierConfigManager.KEY_5G_ICON_DISPLAY_GRACE_PERIOD_STRING, "");
+        sendCarrierConfigChanged();
+
+        // Setup PCC with n77, 100MHz bandwidth, AND a Physical Cell ID
+        PhysicalChannelConfig nrPhysicalChannelConfig = new PhysicalChannelConfig.Builder()
+                .setPhysicalCellId(1)
+                .setNetworkType(TelephonyManager.NETWORK_TYPE_NR)
+                .setCellConnectionStatus(CellInfo.CONNECTION_PRIMARY_SERVING)
+                .setBand(77)
+                .setCellBandwidthDownlinkKhz(100000)
+                .build();
+        List<PhysicalChannelConfig> pccList = new ArrayList<>();
+        pccList.add(nrPhysicalChannelConfig);
+        doReturn(pccList).when(mSST).getPhysicalChannelConfigList();
+
+        mNetworkTypeController.sendMessage(11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, pccList, null));
+        processAllMessages();
+
+        // Should be in connected_mmwave (NR_ADVANCED)
+        assertEquals("connected_mmwave", getCurrentState().getName());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // Now empty the PCC list to simulate RRC IDLE
+        pccList.clear();
+        doReturn(pccList).when(mSST).getPhysicalChannelConfigList();
+        mNetworkTypeController.sendMessage(11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, pccList, null));
+        processAllMessages();
+
+        // Should transition to connected_rrc_idle and override should drop to NR_NSA (5G)
+        assertEquals("connected_rrc_idle", getCurrentState().getName());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+                mNetworkTypeController.getOverrideNetworkType());
+      }
+
+    @Test
+    public void testTimerResetInNrIdle_nrReleasedFirst() throws Exception {
+        // Setup: Device in NR Advanced (5G+)
+        doReturn(NetworkRegistrationInfo.NR_STATE_CONNECTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_MMWAVE).when(mServiceState).getNrFrequencyRange();
+        mBundle.putString(CarrierConfigManager.KEY_5G_ICON_DISPLAY_GRACE_PERIOD_STRING,
+                "connected_mmwave,any,10");
+        mBundle.putBoolean(
+                CarrierConfigManager.KEY_NR_TIMERS_RESET_IF_NR_ADVANCED_AND_RRC_IDLE_BOOL, true);
+        sendCarrierConfigChanged();
+
+        assertEquals("connected_mmwave", getCurrentState().getName());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED,
+                mNetworkTypeController.getOverrideNetworkType());
+
+        // Step 1: Release EN-DC (NR_STATE_CONNECTED -> NR_STATE_NOT_RESTRICTED)
+        // This starts Timer C because we left NrConnectedAdvancedState.
+        doReturn(NetworkRegistrationInfo.NR_STATE_NOT_RESTRICTED).when(mServiceState).getNrState();
+        doReturn(ServiceState.FREQUENCY_RANGE_UNKNOWN).when(mServiceState).getNrFrequencyRange();
+        mNetworkTypeController.sendMessage(11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, List.of(new PhysicalChannelConfig.Builder()
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setCellConnectionStatus(CellInfo.CONNECTION_PRIMARY_SERVING)
+                        .build()), null));
+        processAllMessages();
+
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // Verify Timer C is active
+        assertTrue(mNetworkTypeController.areAnyTimersActive());
+        assertEquals("not_restricted_rrc_con", getCurrentState().getName());
+
+        // Step 2: Link becomes dormant (RRC IDLE)
+        mNetworkTypeController.sendMessage(4 /* EVENT_PHYSICAL_LINK_STATUS_CHANGED */,
+                DataCallResponse.LINK_STATUS_DORMANT);
+        processAllMessages();
+
+        // Verification
+        assertEquals("not_restricted_rrc_idle", getCurrentState().getName());
+
+        // Timer SHOULD be reset, so icon changes to NR_NSA (5G)
+        assertFalse(mNetworkTypeController.areAnyTimersActive());
+        assertEquals(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA,
+                mNetworkTypeController.getOverrideNetworkType());
+    }
+
+    @Test
+    public void testEventPhysicalChannelConfigChangedDuringEpsfb() throws Exception {
+        // Start in 5G NR connected state
+        testTransitionToCurrentStateNrConnected();
+
+        // 1. Enter RRC Idle on 5G NR
+        List<PhysicalChannelConfig> pccList = new ArrayList<>();
+        doReturn(pccList).when(mSST).getPhysicalChannelConfigList();
+        mNetworkTypeController.sendMessage(
+                11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, pccList, null));
+        processAllMessages();
+
+        // Verify we are in NrIdleState (Dormant)
+        assertEquals("connected_rrc_idle", getCurrentState().getName());
+        assertFalse(mNetworkTypeController.areAnyTimersActive());
+
+        // 2. Trigger EPS Fallback: Move to LTE with active context IDs and a new PCI
+        // Update ServiceState to LTE
+        mNetworkRegistrationInfo =
+                new NetworkRegistrationInfo.Builder()
+                        .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                        .build();
+        doReturn(mNetworkRegistrationInfo)
+                .when(mServiceState)
+                .getNetworkRegistrationInfo(anyInt(), anyInt());
+        doReturn(NetworkRegistrationInfo.NR_STATE_NOT_RESTRICTED).when(mServiceState).getNrState();
+
+        // The new PCC indicates an active link (context IDs present)
+        PhysicalChannelConfig lteActivePcc =
+                new PhysicalChannelConfig.Builder()
+                        .setPhysicalCellId(218) // New PCI
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setCellConnectionStatus(CellInfo.CONNECTION_PRIMARY_SERVING)
+                        .setContextIds(new int[] {1}) // Active Context ID
+                        .build();
+        pccList.add(lteActivePcc);
+        doReturn(pccList).when(mSST).getPhysicalChannelConfigList();
+
+        // Inject the new PCC
+        mNetworkTypeController.sendMessage(
+                11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null, pccList, null));
+        // Inject ServiceState change
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+
+        // EXPECTED: Should transition to LteConnectedState (not restricted RRC connected)
+        // because the link is active. If the fix failed, it would stay in an idle state.
+        assertEquals("not_restricted_rrc_con", getCurrentState().getName());
+    }
 }
+
+

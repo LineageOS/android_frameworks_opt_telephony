@@ -29,6 +29,7 @@ import android.os.Message;
 import android.os.PersistableBundle;
 import android.provider.DeviceConfig;
 import android.telephony.Annotation.ApnType;
+import android.telephony.Annotation.DataFailureCause;
 import android.telephony.Annotation.NetCapability;
 import android.telephony.Annotation.NetworkType;
 import android.telephony.CarrierConfigManager;
@@ -39,12 +40,17 @@ import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
 import android.telephony.data.ApnSetting;
+import android.telephony.data.TrafficDescriptor;
 import android.text.TextUtils;
 import android.util.ArraySet;
 import android.util.IndentingPrintWriter;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.Phone;
+import com.android.internal.telephony.configupdate.ConfigParser;
+import com.android.internal.telephony.configupdate.ConfigProviderAdaptor;
+import com.android.internal.telephony.configupdate.TelephonyConfigUpdateInstallReceiver;
+import com.android.internal.telephony.data.DataConfig.DataConfigDiff;
 import com.android.internal.telephony.data.DataNetworkController.HandoverRule;
 import com.android.internal.telephony.data.DataRetryManager.DataHandoverRetryRule;
 import com.android.internal.telephony.data.DataRetryManager.DataSetupRetryRule;
@@ -62,6 +68,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
@@ -76,6 +83,9 @@ import java.util.stream.Collectors;
 public class DataConfigManager extends Handler {
     /** The default timeout in ms for data network stuck in a transit state. */
     private static final int DEFAULT_NETWORK_TRANSIT_STATE_TIMEOUT_MS = 300000;
+
+    /** The default timeout in ms for data network stuck in a handover state. */
+    private static final int DEFAULT_NETWORK_HANDOVER_TIMEOUT_MS = 90000;
 
     /** Event for carrier config changed. */
     private static final int EVENT_CARRIER_CONFIG_CHANGED = 1;
@@ -219,9 +229,6 @@ public class DataConfigManager extends Handler {
     /** DeviceConfig key of anomaly report threshold for DataNetwork stuck in disconnecting state.*/
     private static final String KEY_ANOMALY_NETWORK_DISCONNECTING_TIMEOUT =
             "anomaly_network_disconnecting_timeout";
-    /** DeviceConfig key of anomaly report threshold for DataNetwork stuck in handover state. */
-    private static final String KEY_ANOMALY_NETWORK_HANDOVER_TIMEOUT =
-            "anomaly_network_handover_timeout";
     /** DeviceConfig key of anomaly report: True for enabling APN config invalidity detection */
     private static final String KEY_ANOMALY_APN_CONFIG_ENABLED = "anomaly_apn_config_enabled";
     /** Placeholder indicating missing Auto data switch score config, meaning out of service. */
@@ -289,6 +296,13 @@ public class DataConfigManager extends Handler {
     /** The data handover retry rules */
     @NonNull
     private final List<DataHandoverRetryRule> mDataHandoverRetryRules = new ArrayList<>();
+    /**
+     * Data failure causes for which the network-suggested retry timer should be ignored,
+     * falling back to the framework's own retry rules (DataSetupRetryRule) to schedule
+     * proactive retries with other suitable data profiles.
+     */
+    @NonNull
+    private volatile Set<Integer> mIgnoreNetworkSuggestedRetryCauses = Collections.emptySet();
     /** The metered APN types for home network */
     @NonNull
     @ApnType
@@ -297,6 +311,14 @@ public class DataConfigManager extends Handler {
     @NonNull
     @ApnType
     private final Set<Integer> mRoamingMeteredApnTypes = new HashSet<>();
+    /** The metered network capabilities for home network */
+    @NonNull
+    @NetCapability
+    private final Set<Integer> mMeteredCapabilities = new HashSet<>();
+    /** The metered network capabilities for roaming network */
+    @NonNull
+    @NetCapability
+    private final Set<Integer> mRoamingMeteredCapabilities = new HashSet<>();
     /** The network types that only support single data networks */
     @NonNull
     @NetworkType
@@ -338,9 +360,10 @@ public class DataConfigManager extends Handler {
     @DataConfigNetworkType
     private final Map<String, int[]> mAutoDataSwitchNetworkTypeSignalMap =
             new ConcurrentHashMap<>();
-    /** Carrier overridden auto data switch policy between primary and opportunistic networks. */
-    private int mCarrierOverriddenAutoDataSwitchPolicyForOppt =
-            CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_DISABLED;
+
+    /** The dynamically updated DataConfig. */
+    @Nullable
+    private DataConfig mDataConfig = null;
 
     /**
      * Constructor
@@ -378,10 +401,49 @@ public class DataConfigManager extends Handler {
                     }
                 });
 
+        mNetworkHandoverTimeout = DEFAULT_NETWORK_HANDOVER_TIMEOUT_MS;
+
         // Must be called to set mCarrierConfig and mResources to non-null values
         updateCarrierConfig();
         // Must be called to set anomaly report threshold to non-null values
         updateDeviceConfig();
+
+        // Register for Config Updates
+        TelephonyConfigUpdateInstallReceiver.getInstance().registerCallback(
+                this::post,
+                new ConfigProviderAdaptor.Callback() {
+                    @Override
+                    public void onChanged(@Nullable ConfigParser config) {
+                        if (config instanceof DataConfigParser
+                                && mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
+                            DataConfig newDataConfig = (DataConfig) config.getConfig();
+                            // Only update and notify if the new data configuration is
+                            // functionally different
+                            if (!Objects.equals(mDataConfig, newDataConfig)) {
+                                DataConfigDiff diff = DataConfig.calculateDiff(mDataConfig,
+                                        newDataConfig);
+                                mDataConfig = newDataConfig;
+                                log("DataConfig updated: version="
+                                        + (mDataConfig != null ? mDataConfig.getVersion()
+                                        : "null") + ", diff=" + diff);
+                                mDataConfigManagerCallbacks.forEach(callback ->
+                                        callback.invokeFromExecutor(
+                                                () -> callback.onDynamicConfigChanged(diff)));
+                            } else {
+                                log("DataConfig update ignored: version=" + (mDataConfig != null
+                                        ? mDataConfig.getVersion() : "null"));
+                            }
+                        }
+                    }
+                }
+        );
+
+        // Initial load of the config
+        ConfigParser parser = TelephonyConfigUpdateInstallReceiver.getInstance()
+                .getConfigParser(ConfigProviderAdaptor.DOMAIN_DATA);
+        if (parser != null && mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
+            mDataConfig = (DataConfig) parser.getConfig();
+        }
     }
 
     /**
@@ -402,6 +464,13 @@ public class DataConfigManager extends Handler {
 
         /** Callback on device config update.*/
         public void onDeviceConfigChanged() {}
+
+        /**
+         * Called when dynamic data config changed.
+         *
+         * @param diff The difference between the old and new configuration.
+         */
+        public void onDynamicConfigChanged(@NonNull DataConfigDiff diff) {}
     }
 
     /**
@@ -460,8 +529,6 @@ public class DataConfigManager extends Handler {
         mNetworkDisconnectingTimeout = properties.getInt(
                 KEY_ANOMALY_NETWORK_DISCONNECTING_TIMEOUT,
                 DEFAULT_NETWORK_TRANSIT_STATE_TIMEOUT_MS);
-        mNetworkHandoverTimeout = properties.getInt(
-                KEY_ANOMALY_NETWORK_HANDOVER_TIMEOUT, DEFAULT_NETWORK_TRANSIT_STATE_TIMEOUT_MS);
         mIsApnConfigAnomalyReportEnabled = properties.getBoolean(
                 KEY_ANOMALY_APN_CONFIG_ENABLED, false);
     }
@@ -489,7 +556,7 @@ public class DataConfigManager extends Handler {
 
         updateNetworkCapabilityPriority();
         updateDataRetryRules();
-        updateMeteredApnTypes();
+        updateMeteredApnTypesAndCapabilities();
         updateSingleDataNetworkTypeAndCapabilityExemption();
         updateVopsConfig();
         updateUnmeteredNetworkTypes();
@@ -540,10 +607,8 @@ public class DataConfigManager extends Handler {
      * @return The priority range from 0 ~ 100. 100 is the highest priority.
      */
     public int getNetworkCapabilityPriority(@NetCapability int capability) {
-        if (mNetworkCapabilityPriorityMap.containsKey(capability)) {
-            return mNetworkCapabilityPriorityMap.get(capability);
-        }
-        return 0;
+        // Safe because ConcurrentHashMap does not allow a null value for a non-null key.
+        return mNetworkCapabilityPriorityMap.getOrDefault(capability, 0);
     }
 
     /**
@@ -576,6 +641,15 @@ public class DataConfigManager extends Handler {
                     }
                 }
             }
+
+            Set<Integer> causesSet = Collections.emptySet();
+            int[] causes = mCarrierConfig.getIntArray(
+                    CarrierConfigManager
+                      .KEY_TELEPHONY_DATA_SETUP_IGNORE_NETWORK_SUGGESTED_RETRY_CAUSES_INT_ARRAY);
+            if (causes != null) {
+                causesSet = Arrays.stream(causes).boxed().collect(Collectors.toUnmodifiableSet());
+            }
+            mIgnoreNetworkSuggestedRetryCauses = causesSet;
         }
     }
 
@@ -596,6 +670,25 @@ public class DataConfigManager extends Handler {
     }
 
     /**
+     * Check if the framework should ignore the network-suggested retry timer for the failure cause
+     * and instead fall back to the framework's own retry rules (DataSetupRetryRule).
+     *
+     * When ignored, the failed data profile is still throttled for the network-suggested duration
+     * to avoid infinite retry loops on that profile, while the framework proactively schedules
+     * retry setup attempts with other suitable profiles based on its own retry rules.
+     * Note that if the cause is ignored but no framework retry rule is configured for it,
+     * no retry will be scheduled.
+     *
+     * @param cause Data failure cause
+     * @return {@code true} if the network-suggested retry timer should be ignored and the framework
+     * should fall back to its own retry rules for scheduling attempts on other profiles.
+     */
+    public boolean shouldIgnoreNetworkSuggestedRetry(@DataFailureCause int cause) {
+        return mFeatureFlags.ignoreNetworkSuggestedRetryFallback()
+                && mIgnoreNetworkSuggestedRetryCauses.contains(cause);
+    }
+
+    /**
      * @return Whether data roaming is enabled by default in carrier config.
      */
     public boolean isDataRoamingEnabledByDefault() {
@@ -604,9 +697,10 @@ public class DataConfigManager extends Handler {
     }
 
     /**
-     * Update the home and roaming metered APN types from the carrier config.
+     * Update the home and roaming metered APN types and network capabilities from the carrier
+     * config.
      */
-    private void updateMeteredApnTypes() {
+    private void updateMeteredApnTypesAndCapabilities() {
         synchronized (this) {
             mMeteredApnTypes.clear();
             String[] meteredApnTypes = mCarrierConfig.getStringArray(
@@ -624,6 +718,26 @@ public class DataConfigManager extends Handler {
                         .map(ApnSetting::getApnTypeInt)
                         .forEach(mRoamingMeteredApnTypes::add);
             }
+
+            mMeteredCapabilities.clear();
+            String[] meteredCaps = mCarrierConfig.getStringArray(
+                    CarrierConfigManager.KEY_CARRIER_METERED_NETWORK_CAPABILITIES_STRINGS);
+            if (meteredCaps != null) {
+                Arrays.stream(meteredCaps)
+                        .map(DataUtils::getNetworkCapabilityFromString)
+                        .filter(cap -> cap >= 0)
+                        .forEach(mMeteredCapabilities::add);
+            }
+
+            mRoamingMeteredCapabilities.clear();
+            String[] roamingMeteredCaps = mCarrierConfig.getStringArray(
+                    CarrierConfigManager.KEY_CARRIER_METERED_ROAMING_NETWORK_CAPABILITIES_STRINGS);
+            if (roamingMeteredCaps != null) {
+                Arrays.stream(roamingMeteredCaps)
+                        .map(DataUtils::getNetworkCapabilityFromString)
+                        .filter(cap -> cap >= 0)
+                        .forEach(mRoamingMeteredCapabilities::add);
+            }
         }
     }
 
@@ -637,17 +751,39 @@ public class DataConfigManager extends Handler {
     @NonNull
     @NetCapability
     public Set<Integer> getMeteredNetworkCapabilities(boolean isRoaming) {
-        Set<Integer> meteredApnTypes = isRoaming ? mRoamingMeteredApnTypes : mMeteredApnTypes;
-        Set<Integer> meteredCapabilities = meteredApnTypes.stream()
-                .map(DataUtils::apnTypeToNetworkCapability)
-                .filter(cap -> cap >= 0)
-                .collect(Collectors.toSet());
+        Set<Integer> meteredCapabilities = new HashSet<>();
+        synchronized (this) {
+            Set<Integer> meteredApnTypes = isRoaming ? mRoamingMeteredApnTypes : mMeteredApnTypes;
+            meteredApnTypes.stream()
+                    .map(DataUtils::apnTypeToNetworkCapability)
+                    .filter(cap -> cap >= 0)
+                    .forEach(meteredCapabilities::add);
 
-        // Consumer slices are the slices that are allowed to be accessed by regular application to
-        // get better performance. They should be metered. This can be turned into configurations in
-        // the future.
-        meteredCapabilities.add(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
-        meteredCapabilities.add(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+            if (mFeatureFlags.makeMeteredUnmeteredConfigurableForSliceNetwork()) {
+                meteredCapabilities.addAll(isRoaming
+                        ? mRoamingMeteredCapabilities : mMeteredCapabilities);
+            }
+        }
+
+        Set<Integer> dynamicCaps = null;
+        if (mDataConfig != null) {
+            // This returns NULL if no config (default or specific) exists.
+            // It returns an Empty Set if config exists but is empty (carrier explicitly wants no
+            // metering).
+            dynamicCaps = mDataConfig.getMeteredNetworkCapabilities(
+                    mPhone.getCarrierId(), isRoaming);
+        }
+
+        if (dynamicCaps != null) {
+            // Case: Config exists (either specific or default). Use it strictly.
+            meteredCapabilities.addAll(dynamicCaps);
+        } else if (!mFeatureFlags.makeMeteredUnmeteredConfigurableForSliceNetwork()) {
+            // Case: No config found in Proto (or DataConfig not loaded). Revert to Hardcoded
+            // Defaults.
+            meteredCapabilities.add(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+            meteredCapabilities.add(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+            meteredCapabilities.add(DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS);
+        }
 
         return Collections.unmodifiableSet(meteredCapabilities);
     }
@@ -887,20 +1023,13 @@ public class DataConfigManager extends Handler {
     }
 
     /**
-     * @return What kind of traffic is supported on an unrestricted satellite network.
-     */
-    @CarrierConfigManager.SATELLITE_DATA_SUPPORT_MODE
-    public int getSatelliteDataSupportMode() {
-        return mCarrierConfig.getInt(CarrierConfigManager.KEY_SATELLITE_DATA_SUPPORT_MODE_INT);
-    }
-
-    /**
-     * Returns whether the data roaming setting for satellite connection is ignored.
+     * Returns whether data roaming is allowed on satellite even if the data roaming setting is
+     * disabled.
      *
-     * @return {@code true} if data roaming setting for satellite connection is ignored,
-     * {@code false} otherwise.
+     * @return {@code true} if data roaming is allowed on satellite even if data roaming setting is
+     *     disabled, {@code false} otherwise.
      */
-    public boolean isIgnoringDataRoamingSettingForSatellite() {
+    public boolean isDataRoamingAllowedOnSatellite() {
         return mCarrierConfig.getBoolean(
             CarrierConfigManager.KEY_SATELLITE_IGNORE_DATA_ROAMING_SETTING_BOOL);
     }
@@ -1100,8 +1229,6 @@ public class DataConfigManager extends Handler {
                     }
                 }
             }
-            mCarrierOverriddenAutoDataSwitchPolicyForOppt = mCarrierConfig.getInt(
-                    CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT);
         }
     }
 
@@ -1241,6 +1368,14 @@ public class DataConfigManager extends Handler {
     }
 
     /**
+     * @return {@code true} if a successful APN database match is mandatory to proceed with a data
+     * call setup.
+     */
+    public boolean isApnMatchedRequired() {
+        return mCarrierConfig.getBoolean(CarrierConfigManager.KEY_APN_MATCHED_REQUIRED);
+    }
+
+    /**
      * @return The bandwidth estimation source.
      */
     @DataNetwork.BandwidthEstimationSource
@@ -1289,13 +1424,26 @@ public class DataConfigManager extends Handler {
     }
 
     /**
-     * @return The unsupported network capabilities. The unsupported capabilities will be removed
-     * from the default network capabilities that {@link TelephonyNetworkProvider} use to inform
-     * connectivity service what network capabilities are supported by telephony.
+     * Returns the set of network capabilities that are not supported by the carrier. The values
+     * are from either carrier config
+     * {@link CarrierConfigManager#KEY_TELEPHONY_UNSUPPORTED_NETWORK_CAPABILITY_STRING_ARRAY} or
+     * resource overlay {@code config_unsupported_network_capabilities}. Carrier config takes
+     * precedence over the resource overlay.
+     *
+     * @return The set of unsupported network capabilities.
      */
     @NonNull
     @NetCapability
     public Set<Integer> getUnsupportedNetworkCapabilities() {
+        // Carrier config should take precedence over resource overlay.
+        String[] unsupportedCapStringArray = mCarrierConfig.getStringArray(
+                CarrierConfigManager.KEY_TELEPHONY_UNSUPPORTED_NETWORK_CAPABILITY_STRING_ARRAY);
+        if (unsupportedCapStringArray != null) {
+            return Arrays.stream(unsupportedCapStringArray)
+                    .map(DataUtils::getNetworkCapabilityFromString)
+                    .collect(Collectors.toSet());
+        }
+
         return Arrays.stream(mResources.getStringArray(com.android.internal.R.array
                         .config_unsupported_network_capabilities))
                 .map(DataUtils::getNetworkCapabilityFromString)
@@ -1451,6 +1599,18 @@ public class DataConfigManager extends Handler {
     }
 
     /**
+     * @return Get recovery timers in milliseconds that will be randomly added to the delay time
+     * between recovery actions.
+     *
+     * @see CarrierConfigManager#KEY_DATA_STALL_RECOVERY_TIMERS_RANDOMIZATION_MILLIS_LONG_ARRAY
+     */
+    @NonNull
+    public long[] getDataStallRecoveryRandomizationMillis() {
+        return mCarrierConfig.getLongArray(
+            CarrierConfigManager.KEY_DATA_STALL_RECOVERY_TIMERS_RANDOMIZATION_MILLIS_LONG_ARRAY);
+    }
+
+    /**
      * @return Get the data stall recovery should skip boolean array.
      *
      * @see CarrierConfigManager#KEY_DATA_STALL_RECOVERY_SHOULD_SKIP_BOOL_ARRAY
@@ -1545,12 +1705,114 @@ public class DataConfigManager extends Handler {
     }
 
     /**
-     * @return Auto data switch policy for opportunistic network from carrier config
+     * Convert NetworkCapability to ConnectionCapability.
+     * Checks dynamic config first, then falls back to DataUtils static mapping.
      */
-    public int getCarrierOverriddenAutoDataSwitchPolicyForOppt() {
-        synchronized (this) {
-            return mCarrierOverriddenAutoDataSwitchPolicyForOppt;
+    public int networkCapabilityToConnectionCapability(@NetCapability int netCap) {
+        if (mDataConfig != null) {
+            // Get the parsed map from DataConfig
+            Map<Integer, Integer> map = mDataConfig.getConnectionCapabilities(
+                    mPhone.getCarrierId());
+            if (map != null && map.containsKey(netCap)) {
+                return map.get(netCap);
+            }
         }
+        // Fallback to static logic
+        return networkCapabilityToConnectionCapabilityStatic(netCap);
+    }
+
+    /**
+     * Convert ConnectionCapability to NetworkCapability.
+     * Checks dynamic config first, then falls back to DataUtils static mapping.
+     */
+    public int connectionCapabilityToNetworkCapability(
+            @TrafficDescriptor.ConnectionCapability int connCap) {
+        if (mDataConfig != null) {
+            // Get the parsed map from DataConfig
+            Map<Integer, Integer> map = mDataConfig.getConnectionCapabilities(
+                    mPhone.getCarrierId());
+            // Reverse lookup
+            if (map != null) {
+                for (Map.Entry<Integer, Integer> entry : map.entrySet()) {
+                    if (entry.getValue() == connCap) {
+                        return entry.getKey();
+                    }
+                }
+            }
+        }
+        // Fallback to static logic
+        return connectionCapabilityToNetworkCapabilityStatic(connCap);
+    }
+
+    /**
+     * Checks if APN match is required for the given NetworkCapability using dynamic config.
+     */
+    public boolean isApnMatchedRequired(@NetCapability int netCap) {
+        if (mDataConfig != null) {
+            Map<Integer, Boolean> map = mDataConfig.getApnRequired(mPhone.getCarrierId());
+            if (map != null && map.containsKey(netCap)) {
+                return map.get(netCap);
+            }
+        }
+        // Default to carrier config value if no config found
+        return isApnMatchedRequired();
+    }
+
+    /**
+     * Convert NetworkCapability to ConnectionCapability. This is the static logic used as the
+     * default in case the Dynamic mapping is absent OR null.
+     *
+     * @param netCap The {@code NetworkCapabilities.NET_CAPABILITY_*} constant.
+     * @return The {@code TrafficDescriptor.CONNECTION_CAPABILITY_*} constant.
+     */
+    @TrafficDescriptor.ConnectionCapability
+    private int networkCapabilityToConnectionCapabilityStatic(@NetCapability int netCap) {
+        return switch (netCap) {
+            case NetworkCapabilities.NET_CAPABILITY_MMS ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_MMS;
+            case NetworkCapabilities.NET_CAPABILITY_SUPL ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_SUPL;
+            case NetworkCapabilities.NET_CAPABILITY_IMS ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_IMS;
+            case NetworkCapabilities.NET_CAPABILITY_INTERNET ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_INTERNET;
+            case NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_REAL_TIME_INTERACTIVE;
+            case NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_DOWNLINK_STREAMING;
+            case DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS;
+            default -> TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
+        };
+    }
+
+    /**
+     * Convert ConnectionCapability to NetworkCapability. This is the static logic used as the
+     * default in case the Dynamic mapping is absent OR null.
+     *
+     * @param connCap The {@code TrafficDescriptor.CONNECTION_CAPABILITY_*} constant.
+     * @return The {@code NetworkCapabilities.NET_CAPABILITY_*} constant.
+     */
+    @NetCapability
+    private int connectionCapabilityToNetworkCapabilityStatic(
+            @TrafficDescriptor.ConnectionCapability int connCap) {
+        return switch (connCap) {
+            case TrafficDescriptor.CONNECTION_CAPABILITY_MMS ->
+                    NetworkCapabilities.NET_CAPABILITY_MMS;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_SUPL ->
+                    NetworkCapabilities.NET_CAPABILITY_SUPL;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_IMS ->
+                    NetworkCapabilities.NET_CAPABILITY_IMS;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_INTERNET ->
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_REAL_TIME_INTERACTIVE ->
+                    NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_DOWNLINK_STREAMING ->
+                    NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS ->
+                    DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS;
+            default -> -1; // Corresponds to no capability
+        };
     }
 
     /**
@@ -1664,11 +1926,9 @@ public class DataConfigManager extends Handler {
         pw.println("forcedCellularTransportCapabilities=" + getForcedCellularTransportCapabilities()
                 .stream().map(DataUtils::networkCapabilityToString)
                 .collect(Collectors.joining(",")));
-        if (!mFeatureFlags.monitorCarrierConfigChangeForAutoDataSwitch()) {
-            pw.println(
-                    "autoDataSwitchPolicyForOppt="
-                            + getCarrierOverriddenAutoDataSwitchPolicyForOppt());
-        }
+        pw.println("getUnsupportedNetworkCapabilities=" + getUnsupportedNetworkCapabilities()
+                .stream().map(DataUtils::networkCapabilityToString)
+                .collect(Collectors.joining(",")));
         pw.decreaseIndent();
     }
 }

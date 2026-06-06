@@ -66,7 +66,6 @@ public class WapPushOverSmsTest extends TelephonyTest {
         // in the cache, a real instance is used.
         mServiceManagerMockedServices.put("isms", mISmsStub);
         mFeatureFlags = Mockito.mock(FeatureFlags.class);
-        doReturn(true).when(mFeatureFlags).smsMmsDeliverBroadcastsRedirectToMainUser();
         doReturn(mISmsStub).when(mISmsStub).queryLocalInterface(anyString());
 
         UserManager userManager = (UserManager) mContext.getSystemService(Context.USER_SERVICE);
@@ -190,5 +189,52 @@ public class WapPushOverSmsTest extends TelephonyTest {
 
         mWapPushOverSmsUT.dispatchWapPdu(pdu, null, mInboundSmsHandler, null, 0, 0L);
         assertEquals(2, WapPushCache.size());
+    }
+
+    @Test @SmallTest
+    public void testDispatchWapPdu_malformedHeaderLength_failsGracefully() {
+        doReturn(true).when(mWspTypeDecoder).decodeUintvarInteger(anyInt());
+        doReturn(4294967295L).when(mWspTypeDecoder).getValue32();
+        doReturn(2).when(mWspTypeDecoder).getDecodedDataLength();
+
+        byte[] pdu = {
+                (byte) 0xFF,
+                (byte) 0x06,
+                (byte) 0x8F, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0x7F
+        };
+
+        assertEquals(Telephony.Sms.Intents.RESULT_SMS_GENERIC_ERROR,
+                mWapPushOverSmsUT.dispatchWapPdu(pdu, null, mInboundSmsHandler, null, 0, 0L));
+    }
+
+    @Test @SmallTest
+    public void testDispatchWapPdu_headerLengthExceedsPdu_failsGracefully() {
+        doReturn(true).when(mWspTypeDecoder).decodeUintvarInteger(anyInt());
+        doReturn(200L).when(mWspTypeDecoder).getValue32();
+        doReturn(2).when(mWspTypeDecoder).getDecodedDataLength();
+
+        byte[] pdu = {
+                (byte) 0xFF,
+                (byte) 0x06,
+                (byte) 0xC8, (byte) 0x00
+        };
+
+        assertEquals(Telephony.Sms.Intents.RESULT_SMS_GENERIC_ERROR,
+                mWapPushOverSmsUT.dispatchWapPdu(pdu, null, mInboundSmsHandler, null, 0, 0L));
+    }
+
+    @Test @SmallTest
+    public void testIsWapPushForMms_malformedHeaderLength_returnsFalse() {
+        doReturn(true).when(mWspTypeDecoder).decodeUintvarInteger(anyInt());
+        doReturn(4294967295L).when(mWspTypeDecoder).getValue32();
+        doReturn(2).when(mWspTypeDecoder).getDecodedDataLength();
+
+        byte[] pdu = {
+                (byte) 0xFF,
+                (byte) 0x06,
+                (byte) 0x8F, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0x7F
+        };
+
+        org.junit.Assert.assertFalse(mWapPushOverSmsUT.isWapPushForMms(pdu, mInboundSmsHandler));
     }
 }

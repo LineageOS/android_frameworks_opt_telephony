@@ -86,6 +86,9 @@ public class SmsDispatchersController extends Handler {
     private static final String TAG = "SmsDispatchersController";
     private static final boolean VDBG = false; // STOPSHIP if true
     private static final boolean ENABLE_CDMA_DISPATCHER = true; // see b/388540508
+    private static final int PDU_MTI_MASK = 0x03;
+    private static final int PDU_MTI_SMS_SUBMIT = 0x01;
+    private static final int PDU_MTI_SMS_COMMAND = 0x02;
 
     /** Radio is ON */
     private static final int EVENT_RADIO_ON = 11;
@@ -227,6 +230,7 @@ public class SmsDispatchersController extends Handler {
         public static final int TYPE_TEXT = 2;
         public static final int TYPE_MULTIPART_TEXT = 3;
         public static final int TYPE_RETRY_SMS = 4;
+        public static final int TYPE_RAW_SMS = 5;
         private static final AtomicLong sNextUniqueMessageId = new AtomicLong(0);
 
         public final int type;
@@ -594,7 +598,7 @@ public class SmsDispatchersController extends Handler {
         }
     }
 
-    private String getSmscAddressFromUSIMWithPhoneIdentity(String callingPkg) {
+    protected String getSmscAddressFromUSIMWithPhoneIdentity(String callingPkg) {
         final long identity = Binder.clearCallingIdentity();
         try {
             IccSmsInterfaceManager iccSmsIntMgr = mPhone.getIccSmsInterfaceManager();
@@ -1410,6 +1414,9 @@ public class SmsDispatchersController extends Handler {
                 case PendingRequest.TYPE_MULTIPART_TEXT:
                     sendMultipartText(domain, r);
                     break;
+                case PendingRequest.TYPE_RAW_SMS:
+                    sendRawPdu(domain, r);
+                    break;
                 case PendingRequest.TYPE_RETRY_SMS:
                     sendRetrySms(r.tracker, (domain == NetworkRegistrationInfo.DOMAIN_PS));
                     break;
@@ -1663,6 +1670,69 @@ public class SmsDispatchersController extends Handler {
                     PendingRequest.getNextUniqueMessageId(), uid);
         }
     }
+
+    /**
+     * Send a raw SMS PDU.
+     * @param callingPackage the package name of the caller
+     * @param callingUser the user of the caller
+     * @param destAddr the address to send the message to
+     * @param pdu the raw SMS PDU to send
+     * @param sentIntent if not NULL this <code>PendingIntent</code> is
+     *  broadcast when the message is successfully sent, or failed.
+     *  The result code will be <code>Activity.RESULT_OK</code> for success, or relevant errors
+     *  the sentIntent may include the extra "errorCode" containing a radio technology specific
+     *  value, generally only useful for troubleshooting.
+     * @param deliveryIntent if not NULL this <code>PendingIntent</code> is
+     *  broadcast when the message is delivered to the recipient.  The
+     *  raw pdu of the status report is in the extended data ("pdu").
+     * @param uid the android uid of the caller
+     */
+    public void sendRawPdu(String callingPackage, int callingUser, String destAddr, String scAddr,
+            byte[] pdu, PendingIntent sentIntent, PendingIntent deliveryIntent, int uid) {
+        if (scAddr == null || TextUtils.isEmpty(scAddr)) {
+            Rlog.d(TAG, "sendRawPdu: scAddr is null or empty");
+            scAddr = getSmscAddressFromUSIMWithPhoneIdentity(callingPackage);
+        }
+        if (isSmsDomainSelectionEnabled()) {
+            sendSmsUsingDomainSelection(getDomainSelectionConnectionHolder(false),
+                    new PendingRequest(PendingRequest.TYPE_RAW_SMS, null, callingPackage,
+                            callingUser, destAddr, scAddr, asArrayList(sentIntent),
+                            asArrayList(deliveryIntent), false, pdu, 0, null, null, false, 0,
+                            false, 0, 0L, false, false, uid), "sendRawPdu");
+            return;
+        }
+
+        if (mImsSmsDispatcher.isAvailable()) {
+            mImsSmsDispatcher.sendRawPdu(callingPackage, callingUser, destAddr, scAddr, pdu,
+                    sentIntent, deliveryIntent, uid);
+        } else if (isCdmaMo()) {
+            mCdmaDispatcher.sendRawPdu(callingPackage, callingUser, destAddr, scAddr, pdu,
+                    sentIntent, deliveryIntent, uid);
+        } else {
+            mGsmDispatcher.sendRawPdu(callingPackage, callingUser, destAddr, scAddr,
+                    pdu, sentIntent, deliveryIntent, uid);
+        }
+    }
+
+    private void sendRawPdu(@NetworkRegistrationInfo.Domain int domain,
+            @NonNull PendingRequest request) {
+        if (domain == NetworkRegistrationInfo.DOMAIN_PS) {
+            mImsSmsDispatcher.sendRawPdu(request.callingPackage, request.callingUser,
+                    request.destAddr, request.scAddr, request.data, request.sentIntents.get(0),
+                    request.deliveryIntents.get(0), request.mApplicationUid);
+        } else {
+            if (isCdmaMo(domain)) {
+                mCdmaDispatcher.sendRawPdu(request.callingPackage, request.callingUser,
+                        request.destAddr, request.scAddr, request.data, request.sentIntents.get(0),
+                        request.deliveryIntents.get(0), request.mApplicationUid);
+            } else {
+                mGsmDispatcher.sendRawPdu(request.callingPackage, request.callingUser,
+                        request.destAddr, request.scAddr, request.data, request.sentIntents.get(0),
+                        request.deliveryIntents.get(0), request.mApplicationUid);
+            }
+        }
+    }
+
 
     /**
      * Send a text based SMS.
@@ -2269,7 +2339,7 @@ public class SmsDispatchersController extends Handler {
 
         SubscriptionManager subscriptionManager = (SubscriptionManager) mContext
                 .getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
-        String destAddr = subscriptionManager.getPhoneNumber(mPhone.getSubId());
+        String destAddr = subscriptionManager.getLastKnownPhoneNumber(mPhone.getSubId());
         if (TextUtils.isEmpty(destAddr)) {
             logd("sendMtSmsPollingMessage: destAddr is null or empty.");
             return;
@@ -2307,9 +2377,27 @@ public class SmsDispatchersController extends Handler {
      *
      * @return The new value of the message reference.
      */
-    public int incrementMessageReference() {
+    public synchronized int incrementMessageReference() {
         mMessageRef = (mMessageRef + 1) % 256;
         return mMessageRef;
+    }
+
+    /**
+     * Returns the SMS Dispatcher for CS domain.
+     */
+    public SMSDispatcher getGsmDispatcher() {
+        return mGsmDispatcher;
+    }
+
+    /**
+     * Returns true if 3GPP format is used for MO SMS and the PDU is a SUBMIT or COMMAND.
+     */
+    public boolean is3gppFormatAndSmsSubmitOrCommandPdu(byte[] pdu) {
+        if (isCdmaMo() || pdu == null || pdu.length <= 1) {
+            return false;
+        }
+        return (pdu[0] & PDU_MTI_MASK) == PDU_MTI_SMS_SUBMIT
+                || (pdu[0] & PDU_MTI_MASK) == PDU_MTI_SMS_COMMAND;
     }
 
     public interface SmsInjectionCallback {

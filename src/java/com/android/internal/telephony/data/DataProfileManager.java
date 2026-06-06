@@ -17,6 +17,7 @@
 package com.android.internal.telephony.data;
 
 import android.annotation.CallbackExecutor;
+import android.annotation.ElapsedRealtimeLong;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.ContentResolver;
@@ -46,8 +47,10 @@ import android.util.IndentingPrintWriter;
 import android.util.LocalLog;
 import android.util.LruCache;
 
+import com.android.internal.telephony.HalVersion;
 import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
+import com.android.internal.telephony.RIL;
 import com.android.internal.telephony.data.DataConfigManager.DataConfigManagerCallback;
 import com.android.internal.telephony.data.DataNetworkController.DataNetworkControllerCallback;
 import com.android.internal.telephony.flags.FeatureFlags;
@@ -56,12 +59,14 @@ import com.android.telephony.Rlog;
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -76,6 +81,9 @@ public class DataProfileManager extends Handler {
 
     /** Event for SIM refresh. */
     private static final int EVENT_SIM_REFRESH = 3;
+
+    /** Event for clearing the last internet data profiles cache. */
+    private static final int EVENT_CLEAR_LAST_INTERNET_DATA_PROFILES = 4;
 
     private final Phone mPhone;
     private final String mLogTag;
@@ -97,9 +105,21 @@ public class DataProfileManager extends Handler {
      * All data profiles for the current carrier. Note only data profiles loaded from the APN
      * database will be stored here. The on-demand data profiles (generated dynamically, for
      * example, enterprise data profiles with differentiator) are not stored here.
+     *
+     * @see #updateDataProfiles(boolean) for how this is updated.
+     *
+     * Thread-safety: This list is read by multiple threads (e.g., Binder threads for API calls
+     * like {@link TelephonyManager#isTetheringApnRequired()}) but is only ever modified on the main
+     * thread.
+     *
+     * To ensure thread safety without locks (which can cause performance issues), this list is
+     * treated as immutable. It is declared {@code volatile}, and any modifications are performed
+     * by creating a new list and swapping this reference atomically (a copy-on-write pattern).
+     * This guarantees that reader threads will always see a consistent, fully-formed snapshot
+     * of the list.
      */
     @NonNull
-    private final List<DataProfile> mAllDataProfiles = new ArrayList<>();
+    private volatile List<DataProfile> mAllDataProfiles = Collections.emptyList();
 
     /** The data profile used for initial attach. */
     @Nullable
@@ -212,10 +232,24 @@ public class DataProfileManager extends Handler {
                 log("Update data profiles due to APN db updated.");
                 updateDataProfiles(false/*force update IA*/);
                 break;
+            case EVENT_CLEAR_LAST_INTERNET_DATA_PROFILES:
+                int subId = msg.arg1;
+                log("Clearing last internet data profiles cache for subId " + subId + ".");
+                mLastInternetDataProfiles.remove(subId);
+                break;
             default:
                 loge("Unexpected event " + msg);
                 break;
         }
+    }
+
+    /**
+     * Clear the last internet data profiles cache for the given subId.
+     *
+     * @param subId The subscription id.
+     */
+    public void clearLastInternetDataProfiles(int subId) {
+        sendMessage(obtainMessage(EVENT_CLEAR_LAST_INTERNET_DATA_PROFILES, subId, 0));
     }
 
     /**
@@ -361,8 +395,7 @@ public class DataProfileManager extends Handler {
         boolean profilesChanged = false;
         if (mAllDataProfiles.size() != profiles.size() || !mAllDataProfiles.containsAll(profiles)) {
             log("Data profiles changed.");
-            mAllDataProfiles.clear();
-            mAllDataProfiles.addAll(profiles);
+            mAllDataProfiles = Collections.unmodifiableList(new ArrayList<>(profiles));
             profilesChanged = true;
         }
 
@@ -445,7 +478,13 @@ public class DataProfileManager extends Handler {
         // If the live default internet network is not using the preferred data profile, since
         // brought up a network means it passed sophisticated checks, update the preferred data
         // profile so that this network won't be torn down in future network evaluations.
-        if (defaultProfile == null || defaultProfile.equals(mPreferredDataProfile)) return;
+        if (defaultProfile == null
+                || DataUtils.areDataProfilesEqual(
+                        defaultProfile,
+                        mPreferredDataProfile,
+                        mPhone.getHalVersion(TelephonyManager.HAL_SERVICE_DATA))) {
+            return;
+        }
         logv("onInternetDataNetworkConnected: defaultProfile=" + defaultProfile
                 + " previous preferredDataProfile=" + mPreferredDataProfile
                 + " internetNetworks=" + internetNetworks);
@@ -519,6 +558,26 @@ public class DataProfileManager extends Handler {
             // into the database.
             values.put(Telephony.Carriers.APN_ID, dataProfile.getApnSetting().getId());
             resolver.insert(uri, values);
+        }
+    }
+
+    /**
+     * Set the timestamp of when the data profile was last used to set up a data network.
+     * This is used for sorting the data profiles so the least recently used ones can be
+     * prioritized.
+     *
+     * @param dataProfile The data profile that was used.
+     * @param timestamp The timestamp from {@link android.os.SystemClock#elapsedRealtime()}.
+     */
+    public void setDataProfileUsedTime(@NonNull DataProfile dataProfile,
+            @ElapsedRealtimeLong long timestamp) {
+        // Because in data profile manager, only the pre-built APN-based data profiles are stored..
+        // So this method is only meaningful when the data profile has APN in it.
+        for (DataProfile dp : mAllDataProfiles) {
+            if (dp.getApnSetting() != null
+                    && dp.getApnSetting().equals(dataProfile.getApnSetting())) {
+                dp.setLastSetupTimestamp(timestamp);
+            }
         }
     }
 
@@ -654,11 +713,50 @@ public class DataProfileManager extends Handler {
     public DataProfile getDataProfileForNetworkRequest(
             @NonNull TelephonyNetworkRequest networkRequest, @NetworkType int networkType,
             boolean isNtn, boolean isEsimBootstrapProvisioning, boolean ignorePermanentFailure) {
+        return getDataProfileForNetworkRequest(networkRequest, networkType, isNtn,
+                isEsimBootstrapProvisioning, ignorePermanentFailure, null);
+    }
+
+    /**
+     * Get the data profile for the given network request.
+     *
+     * @param networkRequest The network request.
+     * @param networkType The current network type.
+     * @param isNtn {@code true} if the network is a non-terrestrial network.
+     * @param isEsimBootstrapProvisioning {@code true} if eSIM bootstrap provisioning is in
+     * progress.
+     * @param ignorePermanentFailure {@code true} if the evaluation is due to environment changes,
+     * then we should ignore the permanent failure reached earlier.
+     * This should be set to true for condition-based retry/setup.
+     * @param candidateFilter An optional supplementary predicate to further filter candidate data
+     * profiles. Only profiles for which the predicate returns {@code true} will be considered.
+     * <b>Note:</b> This filter must only be used for transient, environmental constraints (such
+     * as throttling or temporary exclusion lists) and must NOT be used to override the core
+     * capability matching logic (which is strictly governed by the {@code networkRequest}).
+     * @return The data profile. {@code null} if can't find any satisfiable data profile.
+     */
+    @Nullable
+    public DataProfile getDataProfileForNetworkRequest(
+            @NonNull TelephonyNetworkRequest networkRequest, @NetworkType int networkType,
+            boolean isNtn, boolean isEsimBootstrapProvisioning, boolean ignorePermanentFailure,
+            @Nullable Predicate<DataProfile> candidateFilter) {
         ApnSetting apnSetting = null;
         if (networkRequest.hasAttribute(TelephonyNetworkRequest
                 .CAPABILITY_ATTRIBUTE_APN_SETTING)) {
             apnSetting = getApnSettingForNetworkRequest(networkRequest, networkType, isNtn,
-                    isEsimBootstrapProvisioning, ignorePermanentFailure);
+                    isEsimBootstrapProvisioning, ignorePermanentFailure, candidateFilter);
+        }
+
+        HalVersion halVersion = mPhone.getHalVersion();
+        boolean useApnOnly = halVersion != null
+                && halVersion.lessOrEqual(RIL.RADIO_HAL_VERSION_1_5);
+        if (useApnOnly) {
+            for (DataProfile dataProfile : mAllDataProfiles) {
+                if (Objects.equals(apnSetting, dataProfile.getApnSetting())) {
+                    return dataProfile;
+                }
+            }
+            return null;
         }
 
         TrafficDescriptor.Builder trafficDescriptorBuilder = new TrafficDescriptor.Builder();
@@ -677,6 +775,23 @@ public class DataProfileManager extends Handler {
             }
         }
 
+        if (mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
+            if (networkRequest.hasAttribute(
+                    TelephonyNetworkRequest
+                            .CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)) {
+                // Get the highest priority capability from the request.
+                int highestPriorityCapability =
+                        networkRequest.getHighestPrioritySupportedNetworkCapability();
+                // Convert it to ConnectionCapability using the utility method.
+                int connectionCapability =
+                        mDataConfigManager.networkCapabilityToConnectionCapability(
+                                highestPriorityCapability);
+                if (connectionCapability != TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN) {
+                    trafficDescriptorBuilder.setConnectionCapability(connectionCapability);
+                }
+            }
+        }
+
         TrafficDescriptor trafficDescriptor;
         try {
             trafficDescriptor = trafficDescriptorBuilder.build();
@@ -686,13 +801,36 @@ public class DataProfileManager extends Handler {
             return null;
         }
 
+        int targetCapability = networkRequest.getHighestPrioritySupportedNetworkCapability();
+        boolean isApnRequired = mDataConfigManager.isApnMatchedRequired(targetCapability);
+
+        if (!mFeatureFlags.enableTrafficDescriptorConnectionCapability() || isApnRequired) {
+            if (trafficDescriptor.getDataNetworkName() == null
+                    && trafficDescriptor.getOsAppId() == null
+                    && trafficDescriptor.getConnectionCapability()
+                    != TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN) {
+                return null;
+            }
+        }
+
         // Instead of building the data profile from APN setting and traffic descriptor on-the-fly,
         // find the existing one from mAllDataProfiles so the last-setup timestamp can be retained.
-        // Only create a new one when it can't be found.
-        for (DataProfile dataProfile : mAllDataProfiles) {
-            if (Objects.equals(apnSetting, dataProfile.getApnSetting())
-                    && trafficDescriptor.equals(dataProfile.getTrafficDescriptor())) {
-                return dataProfile;
+        // Note that the pre-built data profile in mAllDataProfiles all have connection capability
+        // unknown, so we need to apply the connection capability to it.
+        if (mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
+            for (DataProfile dataProfile : mAllDataProfiles) {
+                if (Objects.equals(apnSetting, dataProfile.getApnSetting())) {
+                    return new DataProfile.Builder(dataProfile)
+                            .setTrafficDescriptor(trafficDescriptor)
+                            .build();
+                }
+            }
+        } else {
+            for (DataProfile dataProfile : mAllDataProfiles) {
+                if (Objects.equals(apnSetting, dataProfile.getApnSetting())
+                        && trafficDescriptor.equals(dataProfile.getTrafficDescriptor())) {
+                    return dataProfile;
+                }
             }
         }
 
@@ -720,12 +858,18 @@ public class DataProfileManager extends Handler {
      * @param isNtn {@code true} if the device is currently attached to non-terrestrial network.
      * @param ignorePermanentFailure {@code true} to ignore {@link ApnSetting#getPermanentFailed()}.
      * This should be set to true for condition-based retry/setup.
+     * @param candidateFilter An optional supplementary predicate to further filter candidate data
+     * profiles. Only profiles for which the predicate returns {@code true} will be considered.
+     * <b>Note:</b> This filter must only be used for transient, environmental constraints (such
+     * as throttling or temporary exclusion lists) and must NOT be used to override the core
+     * capability matching logic (which is strictly governed by the {@code networkRequest}).
      * @return The APN setting. {@code null} if can't find any satisfiable data profile.
      */
     @Nullable
     private ApnSetting getApnSettingForNetworkRequest(
             @NonNull TelephonyNetworkRequest networkRequest, @NetworkType int networkType,
-            boolean isNtn, boolean isEsimBootStrapProvisioning, boolean ignorePermanentFailure) {
+            boolean isNtn, boolean isEsimBootstrapProvisioning, boolean ignorePermanentFailure,
+            @Nullable Predicate<DataProfile> candidateFilter) {
         if (!networkRequest.hasAttribute(
                 TelephonyNetworkRequest.CAPABILITY_ATTRIBUTE_APN_SETTING)) {
             loge("Network request does not have APN setting attribute.");
@@ -733,18 +877,16 @@ public class DataProfileManager extends Handler {
         }
 
         // if esim bootstrap provisioning in progress, do not apply preferred data profile
-        if (!isEsimBootStrapProvisioning) {
+        if (!isEsimBootstrapProvisioning) {
                 // If the preferred data profile can be used, always use it if it can satisfy the
                 // network request with current network type (even though it's been marked as
                 // permanent failed.)
                 if (mPreferredDataProfile != null
+                        && (candidateFilter == null || candidateFilter.test(mPreferredDataProfile))
                         && networkRequest.canBeSatisfiedBy(mPreferredDataProfile)
-                        && mPreferredDataProfile.getApnSetting() != null
-                        && mPreferredDataProfile.getApnSetting().canSupportNetworkType(networkType)
-                        && ((isNtn && mPreferredDataProfile.getApnSetting().isForInfrastructure(
-                        ApnSetting.INFRASTRUCTURE_SATELLITE))
-                        || (!isNtn && mPreferredDataProfile.getApnSetting().isForInfrastructure(
-                        ApnSetting.INFRASTRUCTURE_CELLULAR)))) {
+                        && isDataProfileSuitable(mPreferredDataProfile, networkType, isNtn,
+                                isEsimBootstrapProvisioning, true /* ignorePermanentFailure */,
+                                false /* checkPreferredApnSetId */)) {
                     if (ignorePermanentFailure || !mPreferredDataProfile.getApnSetting()
                             .getPermanentFailed()) {
                         return mPreferredDataProfile.getApnSetting();
@@ -759,6 +901,7 @@ public class DataProfileManager extends Handler {
         // Preferred data profile should be returned in the top of the list.
         List<DataProfile> dataProfiles = mAllDataProfiles.stream()
                 .filter(networkRequest::canBeSatisfiedBy)
+                .filter(dp -> candidateFilter == null || candidateFilter.test(dp))
                 // The longest time hasn't used data profile will be in the front so all the data
                 // profiles can be tried.
                 .sorted(Comparator.comparing(DataProfile::getLastSetupTimestamp))
@@ -772,52 +915,20 @@ public class DataProfileManager extends Handler {
             return null;
         }
 
-        // Check if the remaining data profiles can used in current data network type.
         dataProfiles = dataProfiles.stream()
-                .filter((dp) -> {
-                    if (dp.getApnSetting() == null) return false;
-                    if (!dp.getApnSetting().canSupportNetworkType(networkType)) return false;
-                    if (isEsimBootStrapProvisioning
-                            != dp.getApnSetting().isEsimBootstrapProvisioning()) return false;
-                    if (isNtn && !dp.getApnSetting().isForInfrastructure(
-                            ApnSetting.INFRASTRUCTURE_SATELLITE)) {
-                        return false;
-                    }
-                    return isNtn || dp.getApnSetting().isForInfrastructure(
-                            ApnSetting.INFRASTRUCTURE_CELLULAR);
-                })
+                .filter(dp -> isDataProfileSuitable(dp, networkType, isNtn,
+                        isEsimBootstrapProvisioning, ignorePermanentFailure,
+                        true /* checkPreferredApnSetId */))
                 .collect(Collectors.toList());
         if (dataProfiles.isEmpty()) {
-            log("Can't find any data profile for network type "
-                    + TelephonyManager.getNetworkTypeName(networkType) + " and infrastructure for "
-                    + NetworkRegistrationInfo.isNonTerrestrialNetworkToString(isNtn));
+            log("Can't find any suitable data profile for network type "
+                    + TelephonyManager.getNetworkTypeName(networkType) + ", infrastructure for "
+                    + NetworkRegistrationInfo.isNonTerrestrialNetworkToString(isNtn)
+                    + ", and preferred set ID " + mPreferredDataProfileSetId);
             return null;
         }
 
-        // Check if preferred data profile set id matches.
-        dataProfiles = dataProfiles.stream()
-                .filter(dp -> dp.getApnSetting() != null
-                        && (dp.getApnSetting().getApnSetId()
-                        == Telephony.Carriers.MATCH_ALL_APN_SET_ID
-                        || dp.getApnSetting().getApnSetId() == mPreferredDataProfileSetId))
-                .collect(Collectors.toList());
-        if (dataProfiles.isEmpty()) {
-            log("Can't find any data profile has APN set id matched. mPreferredDataProfileSetId="
-                    + mPreferredDataProfileSetId);
-            return null;
-        }
-
-        // Check if data profiles are permanently failed.
-        dataProfiles = dataProfiles.stream()
-                .filter(dp -> ignorePermanentFailure || (dp.getApnSetting() != null
-                        && !dp.getApnSetting().getPermanentFailed()))
-                .collect(Collectors.toList());
-        if (dataProfiles.isEmpty()) {
-            log("The suitable data profiles are all in permanent failed state.");
-            return null;
-        }
-
-        if (isEsimBootStrapProvisioning) {
+        if (isEsimBootstrapProvisioning) {
             log("Found esim bootstrap provisioning data profile for network request: "
                     + dataProfiles.get(0).getApnSetting());
         }
@@ -1035,6 +1146,64 @@ public class DataProfileManager extends Handler {
                 .setApnSetting(apnBuilder.build())
                 .setTrafficDescriptor(dp1.getTrafficDescriptor())
                 .build();
+    }
+
+    /**
+     * Check if the data profile is suitable for the current environment.
+     *
+     * @param dp The data profile.
+     * @param networkType The current data network type.
+     * @param isNtn {@code true} if the device is currently attached to non-terrestrial network.
+     * @param isEsimBootstrapProvisioning {@code true} if esim bootstrap provisioning is in
+     *                                    progress.
+     * @param ignorePermanentFailure {@code true} to ignore
+     *                               {@link ApnSetting#getPermanentFailed()}.
+     * @param checkPreferredApnSetId {@code true} to check if the APN set ID matches the preferred
+     *                               one.
+     * @return {@code true} if the data profile is suitable.
+     */
+    private boolean isDataProfileSuitable(@NonNull DataProfile dp,
+            @NetworkType int networkType, boolean isNtn, boolean isEsimBootstrapProvisioning,
+            boolean ignorePermanentFailure, boolean checkPreferredApnSetId) {
+        ApnSetting apnSetting = dp.getApnSetting();
+        if (apnSetting == null) return false;
+        if (!ignorePermanentFailure && apnSetting.getPermanentFailed()) return false;
+        if (!apnSetting.canSupportNetworkType(networkType)) return false;
+        if (isEsimBootstrapProvisioning != apnSetting.isEsimBootstrapProvisioning()) return false;
+        if (isNtn) {
+            if (!apnSetting.isForInfrastructure(ApnSetting.INFRASTRUCTURE_SATELLITE)) return false;
+        } else {
+            if (!apnSetting.isForInfrastructure(ApnSetting.INFRASTRUCTURE_CELLULAR)) return false;
+        }
+        if (checkPreferredApnSetId) {
+            if (apnSetting.getApnSetId() != Telephony.Carriers.MATCH_ALL_APN_SET_ID
+                    && apnSetting.getApnSetId() != mPreferredDataProfileSetId) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Get the number of suitable data profiles that can satisfy the given network request.
+     *
+     * @param networkRequest The network request.
+     * @return The number of suitable data profiles.
+     */
+    public int getSuitableDataProfileCount(@NonNull TelephonyNetworkRequest networkRequest,
+            @NetworkType int networkType, boolean isNtn) {
+        boolean isEsimBootstrapProvisioning = mDataNetworkController
+                .isEsimBootStrapProvisioningActivated();
+
+        int count = (int) mAllDataProfiles.stream()
+                .filter(networkRequest::canBeSatisfiedBy)
+                .filter(dp -> isDataProfileSuitable(dp, networkType, isNtn,
+                        isEsimBootstrapProvisioning, false /* ignorePermanentFailure */,
+                        true /* checkPreferredApnSetId */))
+                .count();
+        log("getSuitableDataProfileCount: Found " + count + " suitable data profiles for "
+                + networkRequest);
+        return count;
     }
 
     /**

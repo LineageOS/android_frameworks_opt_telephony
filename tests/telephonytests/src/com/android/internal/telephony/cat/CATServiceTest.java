@@ -24,7 +24,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.anyInt;
-import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doReturn;
@@ -39,17 +38,24 @@ import android.content.Intent;
 import android.os.AsyncResult;
 import android.os.Message;
 import android.os.UserHandle;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.SmsManager;
 import android.telephony.SmsMessage;
+import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.ims.feature.ImsFeature;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 
 import com.android.internal.telephony.ProxyController;
+import com.android.internal.telephony.SMSDispatcher;
 import com.android.internal.telephony.SimulatedCommands;
 import com.android.internal.telephony.SmsController;
 import com.android.internal.telephony.TelephonyTest;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.ims.ImsResolver;
 import com.android.internal.telephony.uicc.IccCardApplicationStatus;
 import com.android.internal.telephony.uicc.IccCardStatus;
@@ -61,6 +67,7 @@ import com.android.internal.telephony.uicc.UiccProfile;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -73,11 +80,14 @@ import java.util.List;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class CATServiceTest extends TelephonyTest {
+    @Rule
+    public SetFlagsRule setFlagsRule = new SetFlagsRule();
 
     private static final String SMS_SENT_ACTION =
             "com.android.internal.telephony.cat.SMS_SENT_ACTION";
     private static final String SMS_DELIVERY_ACTION =
             "com.android.internal.telephony.cat.SMS_DELIVERY_ACTION";
+
     //Mocked Classes
     @Mock
     private RilMessageDecoder mRilMessageDecoder;
@@ -137,6 +147,8 @@ public class CATServiceTest extends TelephonyTest {
     @Before
     public void setUp() throws Exception {
         super.setUp(getClass().getSimpleName());
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_sms_tp_mr_handling, true);
         mRilMessageDecoder = mock(RilMessageDecoder.class);
         mIccFileHandler = mock(IccFileHandler.class);
         mSmsController = mock(SmsController.class);
@@ -166,7 +178,6 @@ public class CATServiceTest extends TelephonyTest {
         createCommandDetails();
         createComprehensionTlvList();
 
-        doReturn(true).when(mFeatureFlags).unregisterSmsBroadcastReceiverFromCatService();
         doReturn(true).when(mFeatureFlags).supportImsRegistrationEventDownload();
     }
 
@@ -220,13 +231,25 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    public void testSendSTKSmsViaCatService() {
-        CommandParams cmdPrms = new CommandParams(mCommandDetails);
+    public void testSendSTKSmsViaCatService() throws Exception {
+        TextMessage textMsg = createTextMessage();
+        textMsg.text = "test";
+        TextMessage destAddr = createTextMessage();
+        destAddr.text = "12345";
+        SendSMSParams cmdPrms = new SendSMSParams(mCommandDetails, textMsg, destAddr, null,
+                mRawdata);
+
         when(mProxyController.getSmsController()).thenReturn(mSmsController);
-        mCatService.sendStkSms("test", "12345", 1, cmdPrms, mProxyController);
-        verify(mSmsController, Mockito.times(1)).sendTextForSubscriber(anyInt(),
-                anyString(), nullable(String.class), anyString(), nullable(String.class),
-                anyString(), Mockito.any(), any(), eq(false), anyLong(), eq(true), eq(true));
+        replaceInstance(ProxyController.class, "sProxyController", null, mProxyController);
+
+        SubscriptionManager sm = mContext.getSystemService(SubscriptionManager.class);
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(1).when(subInfo).getSubscriptionId();
+        doReturn(subInfo).when(sm).getActiveSubscriptionInfoForSimSlotIndex(anyInt());
+
+        mCatService.sendStkSms(cmdPrms);
+        verify(mSmsController, Mockito.times(1)).sendRawPduForSubscriber(anyInt(),
+                anyString(), anyString(), nullable(String.class), any(byte[].class), any(), any());
     }
 
     @Test
@@ -237,10 +260,23 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    public void testSkipFdnCheckforSTKSmsViaCatService() {
-        CommandParams cmdPrms = new CommandParams(mCommandDetails);
+    public void testSkipFdnCheckforSTKSmsViaCatService() throws Exception {
+        TextMessage textMsg = createTextMessage();
+        textMsg.text = "test";
+        TextMessage destAddr = createTextMessage();
+        destAddr.text = "12345";
+        SendSMSParams cmdPrms = new SendSMSParams(mCommandDetails, textMsg, destAddr, null,
+                mRawdata);
+
         when(mProxyController.getSmsController()).thenReturn(mSmsController);
-        mCatService.sendStkSms("test", "12345", 1, cmdPrms, mProxyController);
+        replaceInstance(ProxyController.class, "sProxyController", null, mProxyController);
+
+        SubscriptionManager sm = mContext.getSystemService(SubscriptionManager.class);
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(1).when(subInfo).getSubscriptionId();
+        doReturn(subInfo).when(sm).getActiveSubscriptionInfoForSimSlotIndex(anyInt());
+
+        mCatService.sendStkSms(cmdPrms);
         verify(mSmsController, Mockito.times(0)).isNumberBlockedByFDN(1, "12345",
                 "com.android.internal.telephony");
     }
@@ -262,9 +298,18 @@ public class CATServiceTest extends TelephonyTest {
 
     @Test
     public void testSendTerminalResponseForSendSuccess() {
+        doReturn(true).when(mFeatureFlags).stkSendSmsTerminalResponseOnSendSuccess();
         setBroadcastReceiverPendingResult(mCatService.mSmsBroadcastReceiver, Activity.RESULT_OK);
         Intent intent = new Intent(SMS_SENT_ACTION).putExtra("cmdDetails", mCommandDetails);
         intent.putExtra("ims", true);
+        mContext.sendOrderedBroadcast(intent, null, mCatService.mSmsBroadcastReceiver, null,
+                Activity.RESULT_OK, null, null);
+        processAllMessages();
+        verify(mSimulatedCommands, atLeastOnce()).sendTerminalResponse(
+                any(), any());
+
+        doReturn(false).when(mFeatureFlags).stkSendSmsTerminalResponseOnSendSuccess();
+        Mockito.clearInvocations(mSimulatedCommands);
         mContext.sendOrderedBroadcast(intent, null, mCatService.mSmsBroadcastReceiver, null,
                 Activity.RESULT_OK, null, null);
         processAllMessages();
@@ -317,6 +362,7 @@ public class CATServiceTest extends TelephonyTest {
 
     @Test
     public void testSendTerminalResponseForDeliverySuccess() {
+        doReturn(false).when(mFeatureFlags).stkSendSmsTerminalResponseOnSendSuccess();
         setBroadcastReceiverPendingResult(mCatService.mSmsBroadcastReceiver,
                 Activity.RESULT_OK);
         Intent intent = new Intent(SMS_DELIVERY_ACTION).putExtra("cmdDetails", mCommandDetails);
@@ -326,12 +372,22 @@ public class CATServiceTest extends TelephonyTest {
         //Verify if the command is encoded with correct Result byte as per TS 101.267
         verify(mSimulatedCommands, atLeastOnce()).sendTerminalResponse(
                 eq(mTerminalResponseForDeliverySuccess), any());
+
+        doReturn(true).when(mFeatureFlags).stkSendSmsTerminalResponseOnSendSuccess();
+        Mockito.clearInvocations(mSimulatedCommands);
+        mContext.sendOrderedBroadcast(intent, null, mCatService.mSmsBroadcastReceiver, null,
+                Activity.RESULT_OK, null, null);
+        processAllMessages();
+        verify(mSimulatedCommands, never()).sendTerminalResponse(
+                any(), any());
     }
 
     @Test
     public void testSendUssdAndReceivesUssdResponse() {
         ArgumentCaptor<TelephonyManager.UssdResponseCallback> callbackCaptor =
                 ArgumentCaptor.forClass(TelephonyManager.UssdResponseCallback.class);
+        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
+                new SubscriptionInfo.Builder().setId(1).build());
 
         mCatService.sendUssd(mCommandDetails, "*100#", (byte) 0x04);
         verify(mTelephonyManager).sendUssdRequest(eq("*100#"), callbackCaptor.capture(), any());
@@ -347,6 +403,8 @@ public class CATServiceTest extends TelephonyTest {
     public void testSendUssdAndReceivesUssdResponseFailed() {
         ArgumentCaptor<TelephonyManager.UssdResponseCallback> callbackCaptor =
                 ArgumentCaptor.forClass(TelephonyManager.UssdResponseCallback.class);
+        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
+                new SubscriptionInfo.Builder().setId(1).build());
 
         mCatService.sendUssd(mCommandDetails, "*100#", (byte) 0x04);
         verify(mTelephonyManager).sendUssdRequest(eq("*100#"), callbackCaptor.capture(), any());
@@ -362,6 +420,25 @@ public class CATServiceTest extends TelephonyTest {
         doReturn("receiver1").when(mImsResolver)
                 .getConfiguredImsServicePackageName(anyInt(), eq(ImsFeature.FEATURE_MMTEL));
         String data = "D00D81030105008202818299021704";
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_PROACTIVE_COMMAND,
+                new AsyncResult(null, data, null));
+        mCatService.handleMessage(msg);
+        processAllMessages();
+        waitForLastHandlerAction(mCatService);
+
+        ArgumentCaptor<Intent> captorIntent = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(captorIntent.capture(),
+                eq(UserHandle.ALL), eq(AppInterface.STK_PERMISSION));
+        assertThat(captorIntent.getAllValues().stream().map(Intent::getAction).toList())
+                .contains(TelephonyManager.ACTION_STK_SETUP_EVENT_LIST);
+    }
+
+    @Test
+    public void testBroadcastSetupEventListEvenThoughIncludeUnsupportedEvent() {
+        doReturn("receiver1").when(mImsResolver)
+                .getConfiguredImsServicePackageName(anyInt(), eq(ImsFeature.FEATURE_MMTEL));
+        // event list is 02 (Call disconnected), 03 (Location status), 17 (IMS Registration)
+        String data = "D00E8103010500820281829903020317";
         Message msg = mCatService.obtainMessage(CatService.MSG_ID_PROACTIVE_COMMAND,
                 new AsyncResult(null, data, null));
         mCatService.handleMessage(msg);
@@ -392,5 +469,215 @@ public class CATServiceTest extends TelephonyTest {
                 eq(UserHandle.ALL), eq(AppInterface.STK_PERMISSION));
         assertThat(captorIntent.getAllValues().stream().map(Intent::getAction).toList())
                 .doesNotContain(TelephonyManager.ACTION_STK_SETUP_EVENT_LIST);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
+    public void testHandleSendUssd_FlagOnConfigOn() throws Exception {
+        // Flag ON, Config ON -> Should call sendUssd
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_send_ussd_by_telephony, true);
+        mCatService.dispose();
+        mCatService = CatService.getInstance(mSimulatedCommands, mContext,
+                mUiccProfile, 0, mFeatureFlags);
+
+        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
+                new SubscriptionInfo.Builder().setId(1).build());
+        mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
+        mCommandDetails.commandNumber = 1;
+        mCommandDetails.compRequired = true;
+
+        TextMessage textMsg = createTextMessage();
+        textMsg.text = "USSDReturn";
+        CommandParams params = createSendUssdParams(mCommandDetails, textMsg, "*123#", (byte) 0x44);
+        Object rilMsg = createRilMessage(CatService.MSG_ID_PROACTIVE_COMMAND, "", params,
+                ResultCode.OK);
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_RIL_MSG_DECODED, rilMsg);
+        mCatService.handleMessage(msg);
+        processAllMessages();
+
+        // Verify that sendUssdRequest was called on TelephonyManager
+        verify(mTelephonyManager, atLeastOnce()).sendUssdRequest(eq("*123#"), any(), any());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
+    public void testHandleSendUssd_FlagOnConfigOff() throws Exception {
+        // Flag ON, Config OFF -> Should NOT call sendUssd
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_send_ussd_by_telephony, false);
+        mCatService.dispose();
+        mCatService = CatService.getInstance(mSimulatedCommands, mContext,
+                mUiccProfile, 0, mFeatureFlags);
+
+        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
+                new SubscriptionInfo.Builder().setId(1).build());
+        mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
+        mCommandDetails.commandNumber = 1;
+        mCommandDetails.compRequired = true;
+
+        TextMessage textMsg = createTextMessage();
+        textMsg.text = "USSDReturn";
+        CommandParams params = createDisplayTextParams(mCommandDetails, textMsg);
+        Object rilMsg = createRilMessage(CatService.MSG_ID_PROACTIVE_COMMAND, "", params,
+                ResultCode.OK);
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_RIL_MSG_DECODED, rilMsg);
+        mCatService.handleMessage(msg);
+        processAllMessages();
+
+        // Verify that sendUssdRequest was NOT called on TelephonyManager
+        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
+    public void testHandleSendUssd_FlagOffConfigOn() throws Exception {
+        // Flag OFF, Config ON -> Should NOT call sendUssd
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_send_ussd_by_telephony, true);
+        mCatService.dispose();
+        mCatService = CatService.getInstance(mSimulatedCommands, mContext,
+                mUiccProfile, 0, mFeatureFlags);
+
+        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
+                new SubscriptionInfo.Builder().setId(1).build());
+        mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
+        mCommandDetails.commandNumber = 1;
+        mCommandDetails.compRequired = true;
+
+        TextMessage textMsg = createTextMessage();
+        textMsg.text = "USSDReturn";
+        CommandParams params = createDisplayTextParams(mCommandDetails, textMsg);
+        Object rilMsg = createRilMessage(CatService.MSG_ID_PROACTIVE_COMMAND, "", params,
+                ResultCode.OK);
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_RIL_MSG_DECODED, rilMsg);
+        mCatService.handleMessage(msg);
+        processAllMessages();
+
+        // Verify that sendUssdRequest was NOT called on TelephonyManager
+        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
+    public void testHandleSendUssd_FlagOffConfigOff() throws Exception {
+        // Flag OFF, Config OFF -> Should NOT call sendUssd
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_send_ussd_by_telephony, false);
+        mCatService.dispose();
+        mCatService = CatService.getInstance(mSimulatedCommands, mContext,
+                mUiccProfile, 0, mFeatureFlags);
+
+        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
+                new SubscriptionInfo.Builder().setId(1).build());
+        mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
+        mCommandDetails.commandNumber = 1;
+        mCommandDetails.compRequired = true;
+
+        TextMessage textMsg = createTextMessage();
+        textMsg.text = "USSDReturn";
+        CommandParams params = createDisplayTextParams(mCommandDetails, textMsg);
+        Object rilMsg = createRilMessage(CatService.MSG_ID_PROACTIVE_COMMAND, "", params,
+                ResultCode.OK);
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_RIL_MSG_DECODED, rilMsg);
+        mCatService.handleMessage(msg);
+        processAllMessages();
+
+        // Verify that sendUssdRequest was NOT called on TelephonyManager
+        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+    }
+
+    @Test
+    public void testSendSTKSmsTpMrHandling_Enabled_3gpp_SubmitPdu() throws Exception {
+        TextMessage textMsg = createTextMessage();
+        textMsg.text = "test";
+        TextMessage destAddr = createTextMessage();
+        destAddr.text = "12345";
+        byte[] rawTpdu = new byte[] { 0x01, 0x00, 0x03 }; // SUBMIT PDU
+        SendSMSParams cmdPrms = new SendSMSParams(mCommandDetails, textMsg, destAddr, null,
+                rawTpdu);
+
+        when(mProxyController.getSmsController()).thenReturn(mSmsController);
+        replaceInstance(ProxyController.class, "sProxyController", null, mProxyController);
+
+        SubscriptionManager sm = mContext.getSystemService(SubscriptionManager.class);
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(1).when(subInfo).getSubscriptionId();
+        doReturn(subInfo).when(sm).getActiveSubscriptionInfoForSimSlotIndex(anyInt());
+
+        when(mFeatureFlags.stkSmsTpMrHandling()).thenReturn(true);
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_sms_tp_mr_handling, true);
+        when(mSmsDispatchersController.is3gppFormatAndSmsSubmitOrCommandPdu(any()))
+                .thenReturn(true);
+        SMSDispatcher mockGsmDispatcher = mock(SMSDispatcher.class);
+        when(mSmsDispatchersController.getGsmDispatcher()).thenReturn(mockGsmDispatcher);
+        when(mockGsmDispatcher.nextMessageRef()).thenReturn(25);
+
+        mCatService.sendStkSms(cmdPrms);
+        verify(mSmsController, Mockito.times(1)).sendRawPduForSubscriber(anyInt(),
+                anyString(), anyString(), nullable(String.class), any(byte[].class), any(), any());
+        assertEquals(25, cmdPrms.mRawTpdu[1]);
+    }
+
+    private TextMessage createTextMessage() {
+        try {
+            java.lang.reflect.Constructor<TextMessage> ctor =
+                    TextMessage.class.getDeclaredConstructor();
+            ctor.setAccessible(true);
+            return ctor.newInstance();
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to instantiate TextMessage", e);
+        }
+    }
+
+    private Object createRilMessage(int msgId, String rawData, Object data, ResultCode resCode) {
+        try {
+            Class<?> clazz = Class.forName("com.android.internal.telephony.cat.RilMessage");
+            java.lang.reflect.Constructor<?> ctor =
+                    clazz.getDeclaredConstructor(int.class, String.class);
+            ctor.setAccessible(true);
+            Object rilMsg = ctor.newInstance(msgId, rawData);
+
+            java.lang.reflect.Field dataField = clazz.getDeclaredField("mData");
+            dataField.setAccessible(true);
+            dataField.set(rilMsg, data);
+
+            java.lang.reflect.Field resCodeField = clazz.getDeclaredField("mResCode");
+            resCodeField.setAccessible(true);
+            resCodeField.set(rilMsg, resCode);
+            return rilMsg;
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to instantiate RilMessage", e);
+        }
+    }
+
+    private CommandParams createSendUssdParams(CommandDetails cmdDet, TextMessage textMsg,
+            String ussdString, byte codingScheme) {
+        try {
+            Class<?> clazz = Class.forName("com.android.internal.telephony.cat.SendUssdParams");
+            java.lang.reflect.Constructor<?> ctor = clazz.getDeclaredConstructor(
+                            CommandDetails.class, TextMessage.class, String.class, byte.class);
+            ctor.setAccessible(true);
+            return (CommandParams) ctor.newInstance(cmdDet, textMsg, ussdString, codingScheme);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to instantiate SendUssdParams", e);
+        }
+    }
+
+    private CommandParams createDisplayTextParams(CommandDetails cmdDet, TextMessage textMsg) {
+        try {
+            Class<?> clazz = Class.forName("com.android.internal.telephony.cat.DisplayTextParams");
+            java.lang.reflect.Constructor<?> ctor = clazz.getDeclaredConstructor(
+                    CommandDetails.class, TextMessage.class);
+            ctor.setAccessible(true);
+            return (CommandParams) ctor.newInstance(cmdDet, textMsg);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to instantiate DisplayTextParams", e);
+        }
     }
 }

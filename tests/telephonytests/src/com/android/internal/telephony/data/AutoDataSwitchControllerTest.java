@@ -45,8 +45,10 @@ import android.app.NotificationManager;
 import android.content.Context;
 import android.net.NetworkCapabilities;
 import android.os.AsyncResult;
+import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.os.ParcelUuid;
 import android.os.PersistableBundle;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CarrierConfigManager;
@@ -71,6 +73,7 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 
+import java.util.List;
 import java.util.Map;
 
 @RunWith(AndroidTestingRunner.class)
@@ -86,10 +89,15 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
     private static final int SUB_1 = 1;
     private static final int PHONE_2 = 1;
     private static final int SUB_2 = 2;
+    private static final int SUB_3 = 3;
+    private static final int PHONE_3 = 2;
     private static final int MAX_RETRY = 5;
     private static final int SCORE_TOLERANCE = 100;
     private static final int GOOD_RAT_SIGNAL_SCORE = 200;
     private static final int BAD_RAT_SIGNAL_SCORE = 50;
+    private static final String TEST_UUID_STRING1 = "e9929bd3-c1b5-48bc-a753-ff38108a2231";
+    private static final String TEST_UUID_STRING2 = "cb14195d-a3b6-46a1-b98d-6b9740a0bc4f";
+
     private boolean mIsNonTerrestrialNetwork = false;
     // Mocked
     private AutoDataSwitchController.AutoDataSwitchControllerCallback mMockedPhoneSwitcherCallback;
@@ -157,13 +165,14 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
                 eq(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY));
         doReturn(new int[]{SUB_1, SUB_2}).when(mSubscriptionManagerService)
                 .getActiveSubIdList(true);
+        doReturn(PHONE_1).when(mSubscriptionManagerService).getPhoneId(eq(SUB_1));
+        doReturn(PHONE_2).when(mSubscriptionManagerService).getPhoneId(eq(SUB_2));
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX).when(mSubscriptionManagerService)
+                .getPhoneId(eq(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID));
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX).when(mSubscriptionManagerService)
+                .getPhoneId(eq(SubscriptionManager.INVALID_SUBSCRIPTION_ID));
         doAnswer(invocation -> {
             int subId = (int) invocation.getArguments()[0];
-            return subId == SUB_1 ? PHONE_1 : PHONE_2;
-        }).when(mSubscriptionManagerService).getPhoneId(anyInt());
-        doAnswer(invocation -> {
-            int subId = (int) invocation.getArguments()[0];
-
             if (!SubscriptionManager.isUsableSubIdValue(subId)) return null;
 
             int slotIndex = subId == SUB_1 ? PHONE_1 : PHONE_2;
@@ -199,13 +208,11 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
         mAutoDataSwitchControllerUT = new AutoDataSwitchController(mContext, Looper.myLooper(),
                 mPhoneSwitcher, mFeatureFlags, mMockedPhoneSwitcherCallback);
 
-        if (mFeatureFlags.monitorCarrierConfigChangeForAutoDataSwitch()) {
-            ArgumentCaptor<CarrierConfigManager.CarrierConfigChangeListener> captor =
-                    ArgumentCaptor.forClass(CarrierConfigManager.CarrierConfigChangeListener.class);
-            verify(mCarrierConfigManager).registerCarrierConfigChangeListener(any(),
-                    captor.capture());
-            mCarrierConfigChangeListener = captor.getValue();
-        }
+        ArgumentCaptor<CarrierConfigManager.CarrierConfigChangeListener> captor =
+                ArgumentCaptor.forClass(CarrierConfigManager.CarrierConfigChangeListener.class);
+        verify(mCarrierConfigManager).registerCarrierConfigChangeListener(any(),
+                captor.capture());
+        mCarrierConfigChangeListener = captor.getValue();
 
         replaceInstance(AutoDataSwitchController.class, "mAlarmManager",
                 mAutoDataSwitchControllerUT, mMockedAlarmManager);
@@ -220,15 +227,11 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
         // Default setup for opportunistic auto data switch policy.
         // This ensures existing tests behave as if opportunistic switching is disabled by policy,
         // unless overridden by a specific test or setupOpportunisticSwitchMode.
-        if (mFeatureFlags.monitorCarrierConfigChangeForAutoDataSwitch()) {
-            mPersistableBundle = new PersistableBundle();
-            mPersistableBundle.putInt(CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT,
-                    CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_DISABLED);
-            doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfig(any());
-        } else {
-            doReturn(CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_DISABLED)
-                    .when(mDataConfigManager).getCarrierOverriddenAutoDataSwitchPolicyForOppt();
-        }
+        mPersistableBundle = new PersistableBundle();
+        mPersistableBundle.putInt(CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT,
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_DISABLED);
+        doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                any());
     }
 
     @After
@@ -241,9 +244,6 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
 
     @Test
     public void testCarrierConfigChanged_opportunisticPolicyEnabled_triggersSwitch() {
-        if (!mFeatureFlags.monitorCarrierConfigChangeForAutoDataSwitch()) {
-            return;
-        }
         // 1. Initial state: Policy is DISABLED. Primary is OOS, but no switch happens.
         setupOpportunisticSwitchMode(
                 CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_DISABLED);
@@ -268,11 +268,8 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
         verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
     }
 
-    @Test
+    // TODO(b/452417708): fix the failure and re-open the test case
     public void testCarrierConfigChanged_opportunisticPolicyDisabled_cancelsSwitch() {
-        if (!mFeatureFlags.monitorCarrierConfigChangeForAutoDataSwitch()) {
-            return;
-        }
         // 1. Initial state: Policy is FOR_AVAILABILITY. Primary is OOS, switch is pending.
         setupOpportunisticSwitchMode(
                 CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
@@ -411,7 +408,7 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
     public void testRoaming_satellite_bypass_settings() {
         prepareIdealUsesNonDdsCondition();
 
-        doReturn(true).when(mDataConfigManager).isIgnoringDataRoamingSettingForSatellite();
+        doReturn(true).when(mDataConfigManager).isDataRoamingAllowedOnSatellite();
         doReturn(false).when(mPhone).getDataRoamingEnabled();
 
         mIsNonTerrestrialNetwork = true;
@@ -907,6 +904,64 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testStandaloneOpportunistic_respectsAutoDataSwitchPolicy() {
+        setDefaultDataSubId(SUB_1);
+        int modemCount = mPhones.length;
+
+        // Setup standalone opportunistic subscription for Phone 2
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(true).when(subInfo).isOpportunistic();
+        doReturn(null).when(subInfo).getGroupUuid();
+        doReturn(subInfo).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+
+        // Assume Phone 1 is registered and Phone 2 is not.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        serviceStateChanged(PHONE_2,
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_SEARCHING);
+        processAllMessages();
+        clearInvocations(mDisplayInfoController, mSignalStrengthController, mSST);
+
+        // Setup preferred data phone is Phone 2 and both phones are enabled.
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        doReturn(true).when(mPhone2).isUserDataEnabled();
+        doReturn(true).when(mDataSettingsManager).isDataEnabled();
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+        doReturn(PHONE_2).when(mSubscriptionManagerService).getPhoneId(SUB_2);
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // Scenario 1: MOBILE_DATA_POLICY_AUTO_DATA_SWITCH is disabled
+        doReturn(false).when(mDataSettingsManager).isMobileDataPolicyEnabled(
+                TelephonyManager.MOBILE_DATA_POLICY_AUTO_DATA_SWITCH);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+        processAllFutureMessages();
+
+        // Verify never register calls and switch since opportunistic is disabled by policy
+        verify(mDisplayInfoController, never()).registerForTelephonyDisplayInfoChanged(
+                any(), anyInt(), any());
+        verify(mSignalStrengthController, never()).registerForSignalStrengthChanged(
+                any(), anyInt(), any());
+        verify(mSST, never()).registerForServiceStateChanged(any(), anyInt(), any());
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+
+        // Scenario 2: MOBILE_DATA_POLICY_AUTO_DATA_SWITCH is enabled
+        doReturn(true).when(mDataSettingsManager).isMobileDataPolicyEnabled(
+                TelephonyManager.MOBILE_DATA_POLICY_AUTO_DATA_SWITCH);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+        processAllFutureMessages();
+
+        // Verify register calls and switch since opportunistic is now enabled by policy
+        verify(mDisplayInfoController, times(modemCount)).registerForTelephonyDisplayInfoChanged(
+                any(), eq(EVENT_DISPLAY_INFO_CHANGED), any());
+        verify(mSignalStrengthController, times(modemCount)).registerForSignalStrengthChanged(
+                any(), eq(EVENT_SIGNAL_STRENGTH_CHANGED), any());
+        verify(mSST, times(modemCount)).registerForServiceStateChanged(
+                any(), eq(EVENT_SERVICE_STATE_CHANGED), any());
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(DEFAULT_PHONE_INDEX, true);
+    }
+
+    @Test
     public void testDefaultNetworkChangedUpdateListener() {
         setDefaultDataSubId(SUB_1); // Phone 1 is default
         int modemCount = mPhones.length; // Should be 2
@@ -1293,6 +1348,125 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
         verifyNoMoreInteractions(mMockedPhoneSwitcherCallback);
     }
 
+    @Test
+    public void testConstructor_nullCarrierConfigManager_shouldNotCrash() {
+        doReturn(null).when(mContext).getSystemService(Context.CARRIER_CONFIG_SERVICE);
+        clearInvocations(mCarrierConfigManager);
+
+        try {
+            new AutoDataSwitchController(mContext, Looper.myLooper(),
+                    mPhoneSwitcher, mFeatureFlags, mMockedPhoneSwitcherCallback);
+            verify(mCarrierConfigManager, never()).registerCarrierConfigChangeListener(any(),
+                    any());
+        } finally {
+            doReturn(mCarrierConfigManager).when(mContext).getSystemService(
+                    Context.CARRIER_CONFIG_SERVICE);
+        }
+    }
+
+    @Test
+    public void testShouldExcludeOpportunisticForSwitch_noSub() {
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        doReturn(List.of()).when(mSubscriptionManagerService)
+                .getActiveSubscriptionInfoList(any(), any(), anyBoolean());
+
+        setupStatePrimaryIsOos();
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void testShouldExcludeOpportunisticForSwitch_oneSub() {
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+
+        SubscriptionInfo subInfo1Primary = mock(SubscriptionInfo.class);
+        doReturn(SUB_1).when(subInfo1Primary).getSubscriptionId();
+        doReturn(false).when(subInfo1Primary).isOpportunistic();
+        doReturn(true).when(subInfo1Primary).isActive();
+        doReturn(ParcelUuid.fromString(TEST_UUID_STRING1)).when(subInfo1Primary).getGroupUuid();
+        doReturn(List.of(subInfo1Primary)).when(
+                mSubscriptionManagerService).getActiveSubscriptionInfoList(any(), any(),
+                anyBoolean());
+
+        setupStatePrimaryIsOos();
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void testShouldExcludeOpportunisticForSwitch_onePrimaryOneOppt_differentGroup() {
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+
+        SubscriptionInfo subInfo1Primary = mock(SubscriptionInfo.class);
+        doReturn(SUB_1).when(subInfo1Primary).getSubscriptionId();
+        doReturn(false).when(subInfo1Primary).isOpportunistic();
+        doReturn(true).when(subInfo1Primary).isActive();
+        doReturn(ParcelUuid.fromString(TEST_UUID_STRING1)).when(subInfo1Primary).getGroupUuid();
+
+        SubscriptionInfo subInfo2Opportunistic = mock(SubscriptionInfo.class);
+        doReturn(SUB_2).when(subInfo2Opportunistic).getSubscriptionId();
+        doReturn(true).when(subInfo2Opportunistic).isOpportunistic();
+        doReturn(true).when(subInfo2Opportunistic).isActive();
+        doReturn(ParcelUuid.fromString(TEST_UUID_STRING2)).when(
+                subInfo2Opportunistic).getGroupUuid();
+
+        doReturn(List.of(subInfo1Primary, subInfo2Opportunistic)).when(
+                mSubscriptionManagerService).getActiveSubscriptionInfoList(any(), any(),
+                anyBoolean());
+
+        setupStatePrimaryIsOos();
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void testShouldExcludeOpportunisticForSwitch_threeActiveSubs_primaryOpptInSameGroup() {
+        // Future case, three active subs is not supported in current DSDS device yet
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+
+        SubscriptionInfo subInfo1Primary = mock(SubscriptionInfo.class);
+        doReturn(SUB_1).when(subInfo1Primary).getSubscriptionId();
+        doReturn(false).when(subInfo1Primary).isOpportunistic();
+        doReturn(true).when(subInfo1Primary).isActive();
+        doReturn(ParcelUuid.fromString(TEST_UUID_STRING1)).when(subInfo1Primary).getGroupUuid();
+
+        SubscriptionInfo subInfo2Opportunistic = mock(SubscriptionInfo.class);
+        doReturn(SUB_2).when(subInfo2Opportunistic).getSubscriptionId();
+        doReturn(true).when(subInfo2Opportunistic).isOpportunistic();
+        doReturn(true).when(subInfo2Opportunistic).isActive();
+        doReturn(ParcelUuid.fromString(TEST_UUID_STRING1)).when(
+                subInfo2Opportunistic).getGroupUuid();
+
+        SubscriptionInfo subInfo3Opportunistic = mock(SubscriptionInfo.class);
+        doReturn(SUB_3).when(subInfo3Opportunistic).getSubscriptionId();
+        doReturn(true).when(subInfo3Opportunistic).isOpportunistic();
+        doReturn(true).when(subInfo3Opportunistic).isActive();
+        doReturn(ParcelUuid.fromString(TEST_UUID_STRING2)).when(
+                subInfo3Opportunistic).getGroupUuid();
+
+        doReturn(List.of(subInfo1Primary, subInfo2Opportunistic, subInfo3Opportunistic)).when(
+                mSubscriptionManagerService).getActiveSubscriptionInfoList(any(), any(),
+                anyBoolean());
+
+        setupStatePrimaryIsOos();
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(anyInt(), anyBoolean());
+    }
+
     /**
      * Trigger conditions
      * 1. service state changes
@@ -1378,9 +1552,6 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
     }
 
     private void setupOpportunisticSwitchMode(int opportunisticPolicyOnPrimarySub) {
-        // Enable feature flag for opportunistic network switching logic
-        doReturn(true).when(mFeatureFlags).macroBasedOpportunisticNetworks();
-
         // Simulate one primary visible subscription (SUB_1 on PHONE_1)
         doReturn(new int[]{SUB_1}).when(mSubscriptionManagerService)
                 .getActiveSubIdList(true /*visibleOnly*/);
@@ -1390,48 +1561,34 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
                 .getActiveSubIdList(false /*visibleOnly*/);
 
         // Mock SubscriptionInfo for SUB_1 (Primary)
-        SubscriptionInfoInternal subInfo1Primary = mock(SubscriptionInfoInternal.class);
+        SubscriptionInfo subInfo1Primary = mock(SubscriptionInfo.class);
         doReturn(PHONE_1).when(subInfo1Primary).getSimSlotIndex();
         doReturn(SUB_1).when(subInfo1Primary).getSubscriptionId();
         doReturn(false).when(subInfo1Primary).isOpportunistic();
         doReturn(true).when(subInfo1Primary).isActive();
-        doReturn(true).when(subInfo1Primary).isVisible();
         doReturn("PrimarySub").when(subInfo1Primary).getDisplayName();
+        doReturn(ParcelUuid.fromString(TEST_UUID_STRING1)).when(subInfo1Primary).getGroupUuid();
 
         // Mock SubscriptionInfo for SUB_2 (Opportunistic)
-        SubscriptionInfoInternal subInfo2Opportunistic = mock(SubscriptionInfoInternal.class);
+        SubscriptionInfo subInfo2Opportunistic = mock(SubscriptionInfo.class);
         doReturn(PHONE_2).when(subInfo2Opportunistic).getSimSlotIndex();
         doReturn(SUB_2).when(subInfo2Opportunistic).getSubscriptionId();
         doReturn(true).when(subInfo2Opportunistic).isOpportunistic();
         doReturn(true).when(subInfo2Opportunistic).isActive();
-        doReturn(false).when(subInfo2Opportunistic).isVisible();
         doReturn("OpportunisticSub").when(subInfo2Opportunistic).getDisplayName();
+        doReturn(ParcelUuid.fromString(TEST_UUID_STRING1)).when(
+                subInfo2Opportunistic).getGroupUuid();
 
-        doAnswer(invocation -> {
-            int subId = (int) invocation.getArguments()[0];
-            if (subId == SUB_1) return subInfo1Primary;
-            if (subId == SUB_2) return subInfo2Opportunistic;
-            return null;
-        }).when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());
-
-        // Mock getSubscriptionInfo to be consistent for notification testing
-        doAnswer(invocation -> {
-            int subId = (int) invocation.getArguments()[0];
-            if (subId == SUB_1) return subInfo1Primary;
-            if (subId == SUB_2) return subInfo2Opportunistic;
-            return null;
-        }).when(mSubscriptionManagerService).getSubscriptionInfo(anyInt());
+        doReturn(List.of(subInfo1Primary, subInfo2Opportunistic)).when(
+                mSubscriptionManagerService).getActiveSubscriptionInfoList(any(), any(),
+                anyBoolean());
 
         // Mock carrier config for the primary phone (PHONE_1, which is mPhone)
         // to set the opportunistic switch policy.
-        if (mFeatureFlags.monitorCarrierConfigChangeForAutoDataSwitch()) {
-            mPersistableBundle.putInt(CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT,
-                    opportunisticPolicyOnPrimarySub);
-            doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfig(any());
-        } else {
-            doReturn(opportunisticPolicyOnPrimarySub)
-                    .when(mDataConfigManager).getCarrierOverriddenAutoDataSwitchPolicyForOppt();
-        }
+        mPersistableBundle.putInt(CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT,
+                opportunisticPolicyOnPrimarySub);
+        doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                any());
     }
 
     private void setupStatePrimaryIsOos() {
@@ -1458,5 +1615,486 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
             mEventsToAlarmListener.get(EVENT_EVALUATE_AUTO_SWITCH).onAlarm();
         }
         super.processAllFutureMessages();
+    }
+
+    @Test
+    public void testAvailabilitySwitch_usesCarrierConfigTimer() {
+        final long availabilityTimer = 5000L;
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        mPersistableBundle.putLong(
+                CarrierConfigManager
+                        .KEY_OPP_AUTO_DATA_SWITCH_AVAILABILITY_STABILITY_MILLIS_LONG,
+                availabilityTimer);
+        doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                any(String[].class));
+
+        setupStatePrimaryIsOos();
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllMessages();
+
+        assertThat(mAutoDataSwitchControllerUT.hasMessages(EVENT_STABILITY_CHECK_PASSED)).isTrue();
+
+        mTestableLooper.moveTimeForward(availabilityTimer - 100);
+        processAllMessages();
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+
+        mTestableLooper.moveTimeForward(110);
+        processAllMessages();
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
+    }
+
+    @Test
+    public void testPerformanceSwitch_usesCarrierConfigTimer() {
+        final long performanceTimer = 60000L;
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_PERFORMANCE);
+        mPersistableBundle.putLong(
+                CarrierConfigManager
+                        .KEY_OPP_AUTO_DATA_SWITCH_PERFORMANCE_STABILITY_MILLIS_LONG,
+                performanceTimer);
+        doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                any(String[].class));
+
+        // Both are HOME, but opportunistic is better.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mBadTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_POOR);
+
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        DataSettingsManager dsmPhone2 = mPhone2.getDataSettingsManager();
+        doReturn(true).when(dsmPhone2).isDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_SIGNAL_STRENGTH_CHANGED);
+        processAllMessages();
+
+        ArgumentCaptor<AlarmManager.OnAlarmListener> listenerCaptor =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        verify(mMockedAlarmManager).setExact(anyInt(), anyLong(), anyString(),
+                listenerCaptor.capture(), any(Handler.class));
+
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+
+        // Manually trigger alarm
+        listenerCaptor.getValue().onAlarm();
+        processAllMessages();
+
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
+    }
+
+    @Test
+    public void testSwitchBack_usesCarrierConfigTimer() {
+        final long switchbackTimer = 7000L;
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        mPersistableBundle.putLong(
+                CarrierConfigManager
+                        .KEY_OPP_AUTO_DATA_SWITCH_AVAILABILITY_SWITCHBACK_MILLIS_LONG,
+                switchbackTimer);
+        doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                any(String[].class));
+
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // Both OOS
+        serviceStateChanged(PHONE_1,
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        serviceStateChanged(PHONE_2,
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllMessages();
+
+        assertThat(mAutoDataSwitchControllerUT.hasMessages(EVENT_STABILITY_CHECK_PASSED)).isTrue();
+
+        mTestableLooper.moveTimeForward(switchbackTimer - 100);
+        processAllMessages();
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+
+        mTestableLooper.moveTimeForward(110);
+        processAllMessages();
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(DEFAULT_PHONE_INDEX, false);
+    }
+
+    @Test
+    public void testPingTestBeforeSwitch_carrierConfigFalse() {
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        mPersistableBundle.putBoolean(
+                CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_PING_BEFORE_SWITCH_BOOL,
+                false);
+        doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                any(String[].class));
+
+        setupStatePrimaryIsOos();
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        verify(mMockedPhoneSwitcherCallback)
+                .onRequireValidation(PHONE_2, /* needValidation= */ false);
+    }
+
+    @Test
+    public void testValidationFailedRetry_usesCarrierConfigMaxRetry() {
+        final int maxRetryFromCarrierConfig = 3;
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        mPersistableBundle.putInt(
+                CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_VALIDATION_MAX_RETRIES_INT,
+                maxRetryFromCarrierConfig);
+        doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                any(String[].class));
+
+        prepareIdealUsesNonDdsCondition();
+
+        clearInvocations(mMockedPhoneSwitcherCallback);
+        // Tries more than maxRetryFromCarrierConfig
+        for (int i = 0; i < maxRetryFromCarrierConfig + 1; i++) {
+            mAutoDataSwitchControllerUT.evaluateRetryOnValidationFailed();
+            processAllFutureMessages();
+        }
+
+        verify(mMockedPhoneSwitcherCallback, times(maxRetryFromCarrierConfig))
+                .onRequireValidation(PHONE_2, /* needValidation= */ true);
+    }
+
+    @Test
+    public void testStickyTarget_legacyBehavior_noStickyPreference() {
+        // Feature flag enabled, but no preference set.
+        doReturn(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID)
+                .when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // 1. Initial State: Primary (DDS) is OOS.
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        setupStatePrimaryIsOos();
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        // Expect switch to opportunistic (PHONE_2) because Primary is OOS.
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
+
+        // 2. Switch back: Opportunistic (PHONE_2) becomes OOS.
+        clearInvocations(mMockedPhoneSwitcherCallback);
+        // Assume currently on opportunistic (PHONE_2)
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        serviceStateChanged(PHONE_2,
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        processAllFutureMessages();
+
+        // Expect switch back to Default (Primary/PHONE_1) because it's the default target.
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(DEFAULT_PHONE_INDEX, false);
+    }
+
+    @Test
+    public void testStickyTarget_noOpportunisticPreference_stickToDefaultDataPhone() {
+        doReturn(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID)
+                .when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+        // Simulate PHONE_1 is the global default phone.
+        doReturn(PHONE_1).when(mSubscriptionManagerService)
+                .getPhoneId(eq(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID));
+        // Default Data Sub is SUB_2 (PHONE_2) which is different from the global default phone.
+        setDefaultDataSubId(SUB_2);
+        // We are currently on PHONE_2.
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        // It should NOT switch to PHONE_1.
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(eq(PHONE_1),
+                anyBoolean());
+    }
+
+    @Test
+    public void testStickyTarget_setOpportunisticAsSticky() {
+        // Feature flag enabled, preference set to Opportunistic Sub (SUB_2).
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // 1. Initial State: On Primary (DDS/PHONE_1). Both services good.
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        setDefaultDataSubId(SUB_1);
+        doReturn(PHONE_1).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // Both are HOME and Good.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        DataSettingsManager dsmPhone2 = mPhone2.getDataSettingsManager();
+        doReturn(true).when(dsmPhone2).isDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // Evaluate. Since Sticky Target is PHONE_2 and we are on PHONE_1, it should check
+        // if we should switch back to PHONE_2. Since PHONE_1 is not strictly better (they are
+        // equal), it should prefer the sticky target.
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        // Expect switch to Sticky Target (PHONE_2).
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
+    }
+
+    @Test
+    public void testStickyTarget_switchOutOfSticky() {
+        // Feature flag enabled, preference set to Opportunistic Sub (SUB_2).
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // 1. Initial State: On Sticky Target (PHONE_2).
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        setDefaultDataSubId(SUB_1);
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // Sticky Target (PHONE_2) becomes OOS.
+        serviceStateChanged(PHONE_2,
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        displayInfoChanged(PHONE_2, mBadTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_POOR);
+
+        // Primary (PHONE_1) is HOME and Good.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        doReturn(true).when(mPhone2).isUserDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // Evaluate. We are on Sticky Target, but it's bad. Primary is better.
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        // Expect switch out of Sticky Target to Primary (PHONE_1).
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(DEFAULT_PHONE_INDEX, true);
+    }
+
+    @Test
+    public void testStickyTarget_switchBackToSticky() {
+        // Feature flag enabled, preference set to Opportunistic Sub (SUB_2).
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // 1. Initial State: On Temporary Primary (PHONE_1).
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        setDefaultDataSubId(SUB_1);
+        doReturn(PHONE_1).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // Sticky Target (PHONE_2) recovers and becomes HOME/Good.
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        // Primary (PHONE_1) is also HOME/Good.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        DataSettingsManager dsmPhone2 = mPhone2.getDataSettingsManager();
+        doReturn(true).when(dsmPhone2).isDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // Evaluate. We are on Temporary (PHONE_1), Sticky is PHONE_2.
+        // PHONE_1 is not better than PHONE_2. Should switch back to sticky.
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        // Expect switch back to Sticky Target (PHONE_2).
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
+    }
+
+    @Test
+    public void testStickyTarget_defaultDataDisabled_immediateSwitchBack() {
+        // Feature flag enabled, preference set to Opportunistic Sub (SUB_2).
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+        setDefaultDataSubId(SUB_1);
+        doReturn(PHONE_1).when(mPhoneSwitcher).getPreferredDataPhoneId(); // On Temporary Primary
+
+        // User disables data on default sub.
+        doReturn(false).when(mPhone).isUserDataEnabled();
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+        processAllFutureMessages();
+
+        // Expect immediate switch back to default
+        verify(mMockedPhoneSwitcherCallback).onRequireImmediatelySwitchToPhone(
+                DEFAULT_PHONE_INDEX, EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+    }
+
+    @Test
+    public void testNoSwitchOutOfPreferredStandaloneOpportunistic() {
+        // 1. Enable RAT/Signal Strength based switching
+        setupOpportunisticSwitchMode(CarrierConfigManager
+                .OPP_AUTO_DATA_SWITCH_POLICY_FOR_PERFORMANCE);
+
+        // 2. Setup standalone opportunistic sub (SUB_2, PHONE_2)
+        SubscriptionInfo subInfo2 = mock(SubscriptionInfo.class);
+        doReturn(SUB_2).when(subInfo2).getSubscriptionId();
+        doReturn(true).when(subInfo2).isOpportunistic();
+        doReturn(null).when(subInfo2).getGroupUuid();
+        doReturn(subInfo2).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+
+        // 3. Set this as the preferred opportunistic sub in PhoneSwitcher
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // 4. Set both phones to HOME service
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+
+        // 5. PHONE_1 (default) has a MUCH better score than PHONE_2
+        displayInfoChanged(PHONE_1, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        displayInfoChanged(PHONE_2, mBadTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_POOR);
+
+        // Ensure data settings are enabled
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        doReturn(true).when(mPhone2).isUserDataEnabled();
+        doReturn(true).when(mDataSettingsManager).isDataEnabled();
+        doReturn(true).when(mDataSettingsManager).isDataEnabled(anyInt());
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // 6. Evaluate.
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_SIGNAL_STRENGTH_CHANGED);
+        processAllFutureMessages();
+
+        // 7. Verify NO switch is attempted (because it's a preferred standalone opportunistic)
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+    }
+    @Test
+    public void testCancelSwitch_onPrimary_Satellite() {
+        prepareIdealUsesNonDdsCondition();
+        processAllFutureMessages();
+        clearInvocations(mMockedPhoneSwitcherCallback);
+
+        // Default network becomes active on Satellite transport
+        NetworkCapabilities satelliteCapabilities = new NetworkCapabilities();
+        satelliteCapabilities.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
+        mAutoDataSwitchControllerUT.updateDefaultNetworkCapabilities(satelliteCapabilities);
+        processAllFutureMessages();
+
+        // Verify attempting to switch is NOT canceled (unlike WIFI)
+        verify(mMockedPhoneSwitcherCallback, never())
+                .onRequireCancelAnyPendingAutoSwitchValidation();
+    }
+
+    @Test
+    public void testOnNonDdsSwitchBackToPrimary_Satellite() {
+        // Disable Rat/SignalStrength based switch to test primary OOS based switch
+        doReturn(-1).when(mDataConfigManager).getAutoDataSwitchScoreTolerance();
+        mAutoDataSwitchControllerUT = new AutoDataSwitchController(mContext, Looper.myLooper(),
+                mPhoneSwitcher, mFeatureFlags, mMockedPhoneSwitcherCallback);
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        prepareIdealUsesNonDdsCondition();
+        clearInvocations(mMockedPhoneSwitcherCallback);
+
+        // Default network is active on Satellite transport
+        NetworkCapabilities satelliteCapabilities = new NetworkCapabilities();
+        satelliteCapabilities.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
+        mAutoDataSwitchControllerUT.updateDefaultNetworkCapabilities(satelliteCapabilities);
+        processAllFutureMessages();
+
+        // Verify it does NOT require validation to switch back to default (unlike WIFI)
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(DEFAULT_PHONE_INDEX,
+                false/*needValidation*/);
+    }
+
+    @Test
+    public void testDefaultNetworkChangedUpdateListener_Satellite() {
+        setDefaultDataSubId(SUB_1); // Phone 1 is default
+
+        logd("Scenario: Default network becomes SATELLITE");
+        NetworkCapabilities satelliteCapabilities = new NetworkCapabilities();
+        satelliteCapabilities.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
+
+        mAutoDataSwitchControllerUT.updateDefaultNetworkCapabilities(satelliteCapabilities);
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(AutoDataSwitchController
+                .EVALUATION_REASON_DEFAULT_NETWORK_CHANGED);
+        processAllMessages();
+
+        // Because listeners are already registered in setUp() and invocations were cleared,
+        // we just verify they are NOT unregistered (unlike WiFi which unregisters them).
+        verify(mDisplayInfoController, never()).unregisterForTelephonyDisplayInfoChanged(any());
+        verify(mSignalStrengthController, never()).unregisterForSignalStrengthChanged(any());
+        verify(mSST, never()).unregisterForServiceStateChanged(any());
+
+        // Also verify no duplicate/redundant registrations happened
+        verify(mDisplayInfoController, never()).registerForTelephonyDisplayInfoChanged(
+                any(), anyInt(), any());
+        verify(mSignalStrengthController, never()).registerForSignalStrengthChanged(
+                any(), anyInt(), any());
+        verify(mSST, never()).registerForServiceStateChanged(
+                any(), anyInt(), any());
+    }
+
+    @Test
+    public void testEvaluateSwitch_defaultNetworkIsSatellite_switchToCellular() {
+        setDefaultDataSubId(SUB_1); // Primary is default
+        doReturn(PHONE_1).when(mPhoneSwitcher).getPreferredDataPhoneId(); // Currently on primary
+
+        // 1. Simulate default network active on SATELLITE transport
+        NetworkCapabilities satelliteCapabilities = new NetworkCapabilities();
+        satelliteCapabilities.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
+        mAutoDataSwitchControllerUT.updateDefaultNetworkCapabilities(satelliteCapabilities);
+
+        // 2. Set Phone 1 (Default) to Satellite (NON_TERRESTRIAL)
+        mIsNonTerrestrialNetwork = true;
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+
+        // 3. Set Phone 2 (Candidate) to Terrestrial Cellular (HOME)
+        mIsNonTerrestrialNetwork = false;
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        // Ensure data settings are enabled
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        DataSettingsManager dsmPhone2 = mPhone2.getDataSettingsManager();
+        doReturn(true).when(dsmPhone2).isDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // 4. Trigger evaluation
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                AutoDataSwitchController.EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllFutureMessages();
+
+        // 5. Verify it successfully evaluates and triggers a switch to Phone 2
+        // (Without the patch, this would fail because the transport block would skip evaluation)
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
     }
 }

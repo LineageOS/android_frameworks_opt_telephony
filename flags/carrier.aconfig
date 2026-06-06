@@ -22,28 +22,6 @@ flag {
     bug:"326610112"
 }
 
-# OWNER=melhuishj TARGET=25Q3
-flag {
-    name: "disable_carrier_network_change_on_carrier_app_lost"
-    namespace: "telephony"
-    description: "Set carrier network change status to false whenever the carrier app is lost"
-    bug:"333571417"
-    metadata {
-      purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=melhuishj TARGET=25Q3
-flag {
-    name: "cleanup_carrier_network_change_by_phoneid"
-    namespace: "telephony"
-    description: "use phoneId to cleanup carrierNetworkChange status when carrier app is lost"
-    bug:"333571417"
-    metadata {
-      purpose: PURPOSE_BUGFIX
-    }
-}
-
 # OWNER=tgunn TARGET=26Q2
 flag {
     name: "log_calls_answered_elsewhere"
@@ -51,6 +29,17 @@ flag {
     namespace: "telephony"
     description: "New CC key Log calls which were answered on another device."
     bug: "405460896"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
+# OWNER=mloh TARGET=26Q4
+flag {
+    name: "carrier_privilege_segmentation"
+    namespace: "telephony"
+    description: "Enable granular category/segment-based filtering for carrier API privileges."
+    bug: "509967622"
     metadata {
         purpose: PURPOSE_FEATURE
     }

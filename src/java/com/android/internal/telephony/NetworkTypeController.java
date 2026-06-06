@@ -28,8 +28,6 @@ import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
 import android.os.AsyncResult;
-import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.PowerManager;
@@ -125,9 +123,13 @@ public class NetworkTypeController extends StateMachine {
     private static final int EVENT_DEVICE_IDLE_MODE_CHANGED = 12;
     /** Event for qos sessions changed. */
     private static final int EVENT_QOS_SESSION_CHANGED = 13;
+    /** Event for modem display network type override */
     private static final int EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE = 14;
+    /** Event for update request for satellite bandwidth constrained status */
+    private static final int EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS = 15;
 
-    private static final String[] sEvents = new String[EVENT_QOS_SESSION_CHANGED + 1];
+    private static final String[] sEvents =
+            new String[EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS + 1];
     static {
         sEvents[EVENT_UPDATE] = "EVENT_UPDATE";
         sEvents[EVENT_QUIT] = "EVENT_QUIT";
@@ -144,6 +146,10 @@ public class NetworkTypeController extends StateMachine {
         sEvents[EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED] = "EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED";
         sEvents[EVENT_DEVICE_IDLE_MODE_CHANGED] = "EVENT_DEVICE_IDLE_MODE_CHANGED";
         sEvents[EVENT_QOS_SESSION_CHANGED] = "EVENT_QOS_SESSION_CHANGED";
+        sEvents[EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE] =
+                "EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE";
+        sEvents[EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS] =
+                "EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS";
     }
 
     @NonNull private final Phone mPhone;
@@ -200,13 +206,14 @@ public class NetworkTypeController extends StateMachine {
     @NonNull private String mLteEnhancedPattern = "";
     @Annotation.OverrideNetworkType private int mOverrideNetworkType;
     private static final ModemDisplayNetworkType DEFAULT_MODEM_NETWORK_TYPE =
-            new ModemDisplayNetworkType(TelephonyManager.NETWORK_TYPE_UNKNOWN,
-            TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE);
+            new ModemDisplayNetworkType(TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE);
     private boolean mIsPhysicalChannelConfigOn;
     private boolean mIsPrimaryTimerActive;
     private boolean mIsSecondaryTimerActive;
     private long mSecondaryTimerExpireTimestamp;
     private boolean mIsTimerResetEnabledForLegacyStateRrcIdle;
+    private boolean mIsTimerResetEnabledForNrAdvancedRrcIdle;
+
     /** Carrier config to reset timers when mccmnc changes */
     private boolean mIsTimerResetEnabledOnPlmnChanges;
     /** Carrier config to reset timers when QCI(LTE) or 5QI(NR) is 1(conversational voice) */
@@ -251,6 +258,8 @@ public class NetworkTypeController extends StateMachine {
     private boolean mIsSatelliteConstrainedData = false;
     private boolean mIsSatelliteNetworkCallbackRegistered = false;
     private ConnectivityManager mConnectivityManager;
+    private boolean mEndcStatus = false;
+    private boolean mIsTimerResetEnabledOnEndcToSaTransit;
 
     private final ConnectivityManager.NetworkCallback mNetworkCallback =
             new ConnectivityManager.NetworkCallback() {
@@ -260,7 +269,7 @@ public class NetworkTypeController extends StateMachine {
                         NetworkCapabilities capabilities =
                                 mConnectivityManager.getNetworkCapabilities(network);
                         if (capabilities != null) {
-                            updateBandwidthConstrainedStatus(
+                            sendMessage(EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS,
                                     isBandwidthConstrainedCapabilitySupported(capabilities));
                         }
                     }
@@ -269,13 +278,13 @@ public class NetworkTypeController extends StateMachine {
                 @Override
                 public void onCapabilitiesChanged(@NonNull Network network,
                         @NonNull NetworkCapabilities networkCapabilities) {
-                    updateBandwidthConstrainedStatus(
+                    sendMessage(EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS,
                             isBandwidthConstrainedCapabilitySupported(networkCapabilities));
                 }
 
                 @Override
                 public void onLost(@NonNull Network network) {
-                    updateBandwidthConstrainedStatus(false);
+                    sendMessage(EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS, false);
                 }
             };
 
@@ -296,14 +305,11 @@ public class NetworkTypeController extends StateMachine {
     }
 
     private record ModemDisplayNetworkType(
-            @Annotation.NetworkType int dataNetworkType,
             @Annotation.OverrideNetworkType int overrideNetworkType) {
         public boolean isOverridden() {
-            return dataNetworkType != TelephonyManager.NETWORK_TYPE_UNKNOWN
-                    || overrideNetworkType != TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE;
+            return overrideNetworkType != TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE;
         }
     }
-
 
     private void updateBandwidthConstrainedStatus(boolean isConstrained) {
         if (isConstrained != mIsSatelliteConstrainedData) {
@@ -353,10 +359,6 @@ public class NetworkTypeController extends StateMachine {
     public synchronized void registerForSatelliteNetwork() {
         if (!mIsSatelliteNetworkCallbackRegistered) {
             mIsSatelliteNetworkCallbackRegistered = true;
-            HandlerThread handlerThread = new HandlerThread("SatelliteDataUsageThread");
-            handlerThread.start();
-            Handler handler = new Handler(handlerThread.getLooper());
-
             NetworkRequest.Builder builder = new NetworkRequest.Builder();
             builder.addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
             // TODO (b/382002908: Remove try catch exception for
@@ -373,7 +375,7 @@ public class NetworkTypeController extends StateMachine {
                             .getSystemService(Context.CONNECTIVITY_SERVICE);
             if (mConnectivityManager != null) {
                 mConnectivityManager.registerBestMatchingNetworkCallback(
-                        builder.build(), mNetworkCallback, handler);
+                        builder.build(), mNetworkCallback, getHandler());
             } else {
                 loge("network callback not registered");
             }
@@ -396,9 +398,6 @@ public class NetworkTypeController extends StateMachine {
      * DisplayInfoController.
      */
     public @Annotation.NetworkType int getDataNetworkType() {
-        if (mModemOverrideNetworkType.isOverridden()) {
-            return mModemOverrideNetworkType.dataNetworkType();
-        }
         NetworkRegistrationInfo nri = mServiceState.getNetworkRegistrationInfo(
                 NetworkRegistrationInfo.DOMAIN_PS, AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
         return nri == null ? TelephonyManager.NETWORK_TYPE_UNKNOWN
@@ -478,10 +477,15 @@ public class NetworkTypeController extends StateMachine {
                 CarrierConfigManager.KEY_SHOW_CARRIER_DATA_ICON_PATTERN_STRING);
         mIsTimerResetEnabledForLegacyStateRrcIdle = config.getBoolean(
                 CarrierConfigManager.KEY_NR_TIMERS_RESET_IF_NON_ENDC_AND_RRC_IDLE_BOOL);
+        mIsTimerResetEnabledForNrAdvancedRrcIdle =
+                config.getBoolean(
+                        CarrierConfigManager.KEY_NR_TIMERS_RESET_IF_NR_ADVANCED_AND_RRC_IDLE_BOOL);
         mIsTimerResetEnabledOnPlmnChanges = config.getBoolean(
                 CarrierConfigManager.KEY_NR_TIMERS_RESET_ON_PLMN_CHANGE_BOOL);
         mIsTimerResetEnabledOnVoiceQos = config.getBoolean(
                 CarrierConfigManager.KEY_NR_TIMERS_RESET_ON_VOICE_QOS_BOOL);
+        mIsTimerResetEnabledOnEndcToSaTransit = config.getBoolean(
+            CarrierConfigManager.KEY_NR_TIMERS_RESET_ON_ENDC_TO_SA_TRANSIT_BOOL);
         mLtePlusThresholdBandwidth = config.getInt(
                 CarrierConfigManager.KEY_LTE_PLUS_THRESHOLD_BANDWIDTH_KHZ_INT);
         mNrAdvancedThresholdBandwidth = config.getInt(
@@ -640,9 +644,22 @@ public class NetworkTypeController extends StateMachine {
         mDisplayInfoController.updateTelephonyDisplayInfo();
     }
 
+    /**
+     * Calculates the current override network type based on the underlying network registration
+     * state.
+     * <p>
+     * This method determines the internal state ignoring any active modem override.
+     * This ensures that when a modem override is released, the system falls back to
+     * the correct state instead of a stale or invalid state.
+     *
+     * @return The calculated override network type.
+     */
     private @Annotation.OverrideNetworkType int getCurrentOverrideNetworkType() {
         int displayNetworkType = TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NONE;
+
+        // Use underlying network type for fallback calculation, ignoring modem override.
         int dataNetworkType = getDataNetworkType();
+
         boolean nrNsa = isLte(dataNetworkType)
                 && mServiceState.getNrState() != NetworkRegistrationInfo.NR_STATE_NONE;
         boolean nrSa = dataNetworkType == TelephonyManager.NETWORK_TYPE_NR;
@@ -827,13 +844,31 @@ public class NetworkTypeController extends StateMachine {
                 case EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE:
                     if (!mUseModemDisplayNetworkType) break;
                     ar = (AsyncResult) msg.obj;
+                    boolean isNrAdvancedFromModem =
+                            (((int) ar.result) == DisplayNetworkType.NR_ADVANCED);
+
                     // Override radio's opinion, which is considered as higher priority.
-                    mModemOverrideNetworkType =
-                            (((int) ar.result) == DisplayNetworkType.NR_ADVANCED)
-                            ? new ModemDisplayNetworkType(TelephonyManager.NETWORK_TYPE_NR,
-                                    TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED) :
-                                    DEFAULT_MODEM_NETWORK_TYPE;
-                    mDisplayInfoController.updateTelephonyDisplayInfo();
+                    if (isNrAdvancedFromModem) {
+                        mModemOverrideNetworkType = new ModemDisplayNetworkType(
+                                TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED);
+                        mDisplayInfoController.updateTelephonyDisplayInfo();
+                    } else {
+                        mModemOverrideNetworkType = DEFAULT_MODEM_NETWORK_TYPE;
+
+                        // If the modem explicitly revokes NR_ADVANCED, synchronize the framework.
+                        log("Modem override is NOT NR_ADVANCED. Clearing ratcheted PCC fields "
+                                + "and recalculating framework override type.");
+
+                        // Clear the stale bands
+                        mRatchetedNrBands.clear();
+                        mRatchetedNrBandwidths.clear();
+
+                        updatePhysicalChannelConfigs(mPhysicalChannelConfigs);
+                        mDisplayInfoController.updateTelephonyDisplayInfo();
+
+                        // update mOverrideNetworkType to the correct base 5G icon.
+                        transitionToCurrentState();
+                    }
                     break;
                 case EVENT_DEVICE_IDLE_MODE_CHANGED:
                     PowerManager pm = mPhone.getContext().getSystemService(PowerManager.class);
@@ -865,6 +900,10 @@ public class NetworkTypeController extends StateMachine {
                         resetAllTimers();
                         transitionToCurrentState();
                     }
+                    break;
+                case EVENT_UPDATE_BANDWIDTH_CONSTRAINED_STATUS:
+                    boolean isConstrained = (boolean) msg.obj;
+                    updateBandwidthConstrainedStatus(isConstrained);
                     break;
                 default:
                     throw new RuntimeException("Received invalid event: " + msg.what);
@@ -1399,6 +1438,15 @@ public class NetworkTypeController extends StateMachine {
             mPrimaryCellChangedWhileIdle = false;
             mPhysicalChannelConfigs = physicalChannelConfigs;
             mDoesPccListIndicateIdle = true;
+
+            // Clear the stale NR bands and bandwidths so isNrAdvanced() returns false,
+            // but only if the carrier has not explicitly requested to ratchet these fields
+            // during idle.
+            if (!mRatchetPccFieldsForSameAnchorNrCell) {
+                mRatchetedNrBands.clear();
+                mRatchetedNrBandwidths.clear();
+            }
+
             return;
         }
 
@@ -1450,6 +1498,7 @@ public class NetworkTypeController extends StateMachine {
             mRatchetedNrBandwidths = nrBandwidths;
             mRatchetedNrBands = nrBands;
             if (mDoesPccListIndicateIdle
+                    && isPccListDormant(physicalChannelConfigs)
                     && anchorNrCellId != mLastAnchorNrCellId
                     && isUsingPhysicalChannelConfigForRrcDetection()
                     && !mPrimaryCellChangedWhileIdle
@@ -1504,6 +1553,14 @@ public class NetworkTypeController extends StateMachine {
 
     private void transitionWithTimerTo(IState destState) {
         String destName = destState.getName();
+        if (mIsTimerResetEnabledForNrAdvancedRrcIdle
+                && mPrimaryTimerState.equals(STATE_CONNECTED_NR_ADVANCED)
+                && (destName.equals(STATE_CONNECTED_RRC_IDLE)
+                        || destName.equals(STATE_NOT_RESTRICTED_RRC_IDLE))) {
+            if (DBG) log("transitionWithTimerTo: Reset NR advanced timers at NR idle state");
+            resetAllTimers();
+        }
+
         if (mIsPrimaryTimerActive) {
             log("Transition without timer from " + getCurrentState().getName() + " to " + destName
                     + " due to existing " + mPrimaryTimerState + " primary timer.");
@@ -1592,7 +1649,26 @@ public class NetworkTypeController extends StateMachine {
         }
     }
 
+    /**
+     * Updates the current ENDC status and returns the previous value.
+     * @param currentRat The current data network type.
+     * @return The ENDC status before the update.
+     */
+    private boolean updateEndcStateAndGetPrevious(int currentRat) {
+        boolean previous = mEndcStatus;
+        mEndcStatus = isLte(currentRat) &&
+            mServiceState.getNrState() != NetworkRegistrationInfo.NR_STATE_NONE;
+        if (DBG) {
+            log("endc state currRat: " + currentRat + " (Endc: " + mEndcStatus + ")"
+                + ", prevIsEndc: " + previous);
+        }
+        return previous;
+    }
+
     private void updateTimers() {
+        int currentRat = getDataNetworkType();
+        boolean previousIsEndc = updateEndcStateAndGetPrevious(currentRat);
+
         if ((mPhone.getCachedAllowedNetworkTypesBitmask()
                 & TelephonyManager.NETWORK_TYPE_BITMASK_NR) == 0) {
             if (DBG) log("Reset timers since NR is not allowed.");
@@ -1640,9 +1716,19 @@ public class NetworkTypeController extends StateMachine {
                     && !mSecondaryTimerState.equals(STATE_CONNECTED_NR_ADVANCED)) {
                 if (DBG) log("Reset non-NR advanced timers since state is NR connected/idle");
                 resetAllTimers();
+            } else if (mIsTimerResetEnabledOnEndcToSaTransit
+                && currentRat == TelephonyManager.NETWORK_TYPE_NR && previousIsEndc) {
+                if (DBG) log("Reset timers since SA transit (from ENDC).");
+                resetAllTimers();
+            } else if (mIsTimerResetEnabledForNrAdvancedRrcIdle
+                    && mPrimaryTimerState.equals(STATE_CONNECTED_NR_ADVANCED)
+                    && (currentState.equals(STATE_CONNECTED_RRC_IDLE)
+                            || currentState.equals(STATE_NOT_RESTRICTED_RRC_IDLE))) {
+
+                if (DBG) log("Reset NR advanced timers since state is NR idle");
+                resetAllTimers();
             } else {
-                int rat = getDataNetworkType();
-                if (!isLte(rat) && rat != TelephonyManager.NETWORK_TYPE_NR) {
+                if (!isLte(currentRat) && currentRat != TelephonyManager.NETWORK_TYPE_NR) {
                     if (DBG) log("Reset timers since 2G and 3G don't need NR timers.");
                     resetAllTimers();
                 }
@@ -1861,6 +1947,23 @@ public class NetworkTypeController extends StateMachine {
         return mIsPhysicalChannelConfig16Supported && !mIsUsingUserDataForRrcDetection;
     }
 
+    private boolean isPccListDormant(List<PhysicalChannelConfig> physicalChannelConfigs) {
+        if (physicalChannelConfigs == null || physicalChannelConfigs.isEmpty()) {
+            return true;
+        }
+
+        for (PhysicalChannelConfig config : physicalChannelConfigs) {
+            if (config.getContextIds().length > 0) {
+                if (DBG) {
+                    log("isPccListDormant: found active context IDs "
+                                    + Arrays.toString(config.getContextIds()));
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
     protected void log(String s) {
         Rlog.d(TAG, "[" + mPhone.getPhoneId() + "] " + s);
     }
@@ -1898,6 +2001,9 @@ public class NetworkTypeController extends StateMachine {
         pw.println("mIsSecondaryTimerActive=" + mIsSecondaryTimerActive);
         pw.println("mIsTimerResetEnabledForLegacyStateRrcIdle="
                 + mIsTimerResetEnabledForLegacyStateRrcIdle);
+        pw.println(
+                "mIsTimerResetEnabledForNrAdvancedRrcIdle="
+                        + mIsTimerResetEnabledForNrAdvancedRrcIdle);
         pw.println("mLtePlusThresholdBandwidth=" + mLtePlusThresholdBandwidth);
         pw.println("mNrAdvancedThresholdBandwidth=" + mNrAdvancedThresholdBandwidth);
         pw.println("mIncludeLteForNrAdvancedThresholdBandwidth="

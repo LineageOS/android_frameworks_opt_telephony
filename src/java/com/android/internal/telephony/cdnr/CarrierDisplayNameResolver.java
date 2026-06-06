@@ -434,9 +434,10 @@ public class CarrierDisplayNameResolver {
         ServiceState ss = getServiceState();
         // The slot is emc only or oos but the device is emc only.
         boolean isEmcOnly = ss.isEmergencyOnly() || Phone.isEmergencyCallOnly();
-        if (ss.getState() == ServiceState.STATE_POWER_OFF && !forceDisplayNoService
-                && !isEmcOnly) {
+        boolean showSpn = data.shouldShowSpn();
+        if (ss.getState() == ServiceState.STATE_POWER_OFF && !forceDisplayNoService && !isEmcOnly) {
             plmn = null;
+            showSpn = false;
         } else if (forceDisplayNoService || !isEmcOnly) {
             plmn = mContext.getResources().getString(
                     com.android.internal.R.string.lockscreen_carrier_default);
@@ -444,10 +445,11 @@ public class CarrierDisplayNameResolver {
             plmn = mContext.getResources().getString(
                     com.android.internal.R.string.emergency_calls_only);
         }
+
         return new CarrierDisplayNameData.Builder()
                 .setSpn(data.getSpn())
                 .setDataSpn(data.getDataSpn())
-                .setShowSpn(data.shouldShowSpn())
+                .setShowSpn(showSpn)
                 .setPlmn(plmn)
                 .setShowPlmn(true)
                 .build();
@@ -605,8 +607,11 @@ public class CarrierDisplayNameResolver {
          * @return formatted string if {@code name} is not empty, otherwise return {@code name}.
          */
         public String formatVoiceName(String name) {
-            if (TextUtils.isEmpty(name)) return name;
-            return String.format(mVoiceFormat, name.trim());
+            String trimmedName = TextUtils.emptyIfNull(name).trim();
+            if (TextUtils.isEmpty(trimmedName) && mVoiceFormat.contains("%s")) {
+                return name;
+            }
+            return String.format(mVoiceFormat, trimmedName);
         }
 
         /**
@@ -615,8 +620,11 @@ public class CarrierDisplayNameResolver {
          * @return formatted string if {@code name} is not empty, otherwise return {@code name}.
          */
         public String formatDataName(String name) {
-            if (TextUtils.isEmpty(name)) return name;
-            return String.format(mDataFormat, name.trim());
+            String trimmedName = TextUtils.emptyIfNull(name).trim();
+            if (TextUtils.isEmpty(trimmedName) && mDataFormat.contains("%s")) {
+                return name;
+            }
+            return String.format(mDataFormat, trimmedName);
         }
     }
 }

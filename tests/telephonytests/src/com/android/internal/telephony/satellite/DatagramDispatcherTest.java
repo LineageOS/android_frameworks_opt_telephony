@@ -170,6 +170,7 @@ public class DatagramDispatcherTest extends TelephonyTest {
                 mMockSessionMetricsStats);
 
         doReturn(true).when(mFeatureFlags).satelliteImproveMultiThreadDesign();
+        doReturn(SatelliteConstants.DEFAULT_PLMN).when(mPhone).getOperatorNumeric();
         mDatagramDispatcherUT = new TestDatagramDispatcher(mContext, Looper.myLooper(),
                 mFeatureFlags,
                 mMockDatagramController);
@@ -181,6 +182,10 @@ public class DatagramDispatcherTest extends TelephonyTest {
         when(mMockSatelliteController.getSatellitePhone()).thenReturn(mPhone);
         when(mPhone.getSmsDispatchersController()).thenReturn(mMockSmsDispatchersController);
         when(mMockSatelliteController.getSatelliteCarrierId()).thenReturn(UNKNOWN_CARRIER_ID);
+        when(mMockSatelliteController.getSupportedConnectTypeMetrics())
+                .thenReturn(SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN);
+        when(mMockSatelliteController.getSessionConnectTypeMetrics()).thenReturn(SatelliteConstants
+                .SESSION_NTN_CONNECT_TYPE_UNKNOWN);
         mPendingSms = createPendingRequest();
 
         mContextFixture.putIntResource(R.integer.config_mt_sms_polling_throttle_millis,
@@ -1231,6 +1236,46 @@ public class DatagramDispatcherTest extends TelephonyTest {
         processAllMessages();
 
         verify(mMockSmsDispatchersController, times(1)).sendMtSmsPollingMessage();
+    }
+
+    @Test
+    public void testHandleMessage_cmdSendMtSmsPollingMessage_sendsMtSmsPoll() {
+        logd("testHandleMessage_cmdSendMtSmsPollingMessage_sendsMtSmsPoll");
+        doReturn(false).when(mMockSatelliteController).isSatelliteBeingDisabled();
+        doReturn(false).when(mMockSatelliteController).isSatelliteDisabled();
+        setShouldPollMtSmsTrue();
+        mDatagramDispatcherUT.setDeviceAlignedWithSatellite(true);
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_allow_check_message_in_not_connected, true);
+
+        mDatagramDispatcherUT.obtainMessage(11/*CMD_SEND_MT_SMS_POLLING_MESSAGE*/).sendToTarget();
+        processAllMessages();
+        verify(mMockSmsDispatchersController, times(1)).sendMtSmsPollingMessage();
+
+        logd("testHandleMessage_cmdSendMtSmsPollingMessage_sendsMtSmsPoll: beingDisabled");
+        clearInvocations(mMockSmsDispatchersController);
+        doReturn(true).when(mMockSatelliteController).isSatelliteBeingDisabled();
+        doReturn(false).when(mMockSatelliteController).isSatelliteDisabled();
+        mDatagramDispatcherUT.obtainMessage(11/*CMD_SEND_MT_SMS_POLLING_MESSAGE*/).sendToTarget();
+        processAllMessages();
+        verify(mMockSmsDispatchersController, never()).sendMtSmsPollingMessage();
+
+        logd("testHandleMessage_cmdSendMtSmsPollingMessage_sendsMtSmsPoll: disabled");
+        clearInvocations(mMockSmsDispatchersController);
+        doReturn(false).when(mMockSatelliteController).isSatelliteBeingDisabled();
+        doReturn(true).when(mMockSatelliteController).isSatelliteDisabled();
+        mDatagramDispatcherUT.obtainMessage(11/*CMD_SEND_MT_SMS_POLLING_MESSAGE*/).sendToTarget();
+        processAllMessages();
+        verify(mMockSmsDispatchersController, never()).sendMtSmsPollingMessage();
+
+        logd("testHandleMessage_cmdSendMtSmsPollingMessage_sendsMtSmsPoll: "
+                + "disabled and beingDisabled");
+        clearInvocations(mMockSmsDispatchersController);
+        doReturn(true).when(mMockSatelliteController).isSatelliteBeingDisabled();
+        doReturn(true).when(mMockSatelliteController).isSatelliteDisabled();
+        mDatagramDispatcherUT.obtainMessage(11/*CMD_SEND_MT_SMS_POLLING_MESSAGE*/).sendToTarget();
+        processAllMessages();
+        verify(mMockSmsDispatchersController, never()).sendMtSmsPollingMessage();
     }
 
     @Test

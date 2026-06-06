@@ -65,15 +65,17 @@ public class GsmInboundSmsHandler extends InboundSmsHandler {
         mDataDownloadHandler = new UsimDataDownloadHandler(phone.mCi, phone.getPhoneId());
         mCellBroadcastServiceManager.enable();
 
-        if (TEST_MODE) {
-            if (mTestBroadcastReceiver == null) {
-                mTestBroadcastReceiver = new GsmCbTestBroadcastReceiver();
-                IntentFilter filter = new IntentFilter();
-                filter.addAction(TEST_ACTION);
-                context.registerReceiver(mTestBroadcastReceiver, filter,
-                        Context.RECEIVER_EXPORTED);
+        new Thread(() -> {
+            if (TEST_MODE) {
+                if (mTestBroadcastReceiver == null) {
+                    mTestBroadcastReceiver = new GsmCbTestBroadcastReceiver();
+                    IntentFilter filter = new IntentFilter();
+                    filter.addAction(TEST_ACTION);
+                    context.registerReceiver(mTestBroadcastReceiver, filter,
+                            Context.RECEIVER_EXPORTED);
+                }
             }
-        }
+        }).start();
     }
 
 

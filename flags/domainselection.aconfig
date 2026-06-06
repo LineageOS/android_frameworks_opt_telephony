@@ -3,14 +3,6 @@ container: "system"
 
 # OWNER=forestchoi TARGET=24Q3
 flag {
-    name: "ap_domain_selection_enabled"
-    namespace: "telephony"
-    description: "This flag controls AP domain selection feature."
-    bug:"258112541"
-}
-
-# OWNER=forestchoi TARGET=24Q3
-flag {
     name: "use_aosp_domain_selection_service"
     namespace: "telephony"
     description: "This flag controls AOSP's domain selection service supported."
@@ -40,48 +32,62 @@ flag {
     namespace: "telephony"
     description: "This flag controls the addition of EMERGENCY_REDIAL_ON_IMS and EMERGENCY_REDIAL_ON_VOWIFI redial codes for normal routed emergency calls."
     bug:"357980439"
+    is_exported: true
 }
 
-# OWNER=jaesikkong TARGET=25Q2
+# OWNER=hwangoo TARGET=26Q2
 flag {
-    name: "disable_ecbm_based_on_rat"
+    name: "domain_selection_emergency_mode_notification"
     namespace: "telephony"
-    description: "Fix bug entering the emergency callback mode in GSM or UMTS network."
-    bug:"389010789"
+    description: "Used to notify the emergency mode for call/SMS to other applications when AP domain selection is enabled."
+    bug:"423761083"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
+#OWNER=jaesikkong TARGET=26Q2
+flag {
+    name: "emergency_over_nr_requires_vonr_enabled"
+    namespace: "telephony"
+    description: "This flag specifies whether emergency call over NR requires VoNR setting enabled."
+    bug:"461166509"
+}
+
+# OWNER=kimjiny TARGET=26Q2
+flag {
+    name: "enable_emergency_sms_roaming_pdn_selection"
+    namespace: "telephony"
+    description: "This flag controls the PDN selection for sending emergency SMS while roaming."
+    bug:"461740128"
+}
+
+#OWNER=hwangoo TARGET=26Q3
+flag {
+    name: "disconnect_other_domain_calls_on_emergency_redial"
+    namespace: "telephony"
+    description: "Ensures that active calls on a different domain are disconnected when an emergency call is redialed following domain reselection."
+    bug:"502363778"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
 }
 
-# OWNER=hwangoo TARGET=25Q2
+#OWNER=hwangoo TARGET=26Q3
 flag {
-    name: "hangup_active_call_based_on_emergency_call_domain"
+    name: "enforce_emergency_exit_multi_call"
     namespace: "telephony"
-    description: "This flag disconnects an active call if the domain selected for the emergency call is different from the domain of the currently active call."
-    bug:"391287237"
+    description: "Ensures emergency mode exit even when an emergency connection is not properly managed due to a second emergency call."
+    bug:"492062910"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
 }
 
-# OWNER=hwangoo TARGET=25Q2
+# OWNER=kimjiny TARGET=26Q3
 flag {
-    name: "perform_cross_stack_redial_check_for_emergency_call"
+    name: "use_emergency_over_ims_supported_3gpp_network_types_for_emergency_sms_on_nr"
     namespace: "telephony"
-    description: "This flag performs a quick cross stack redial if the subscription is being invalid and an exception occurs, while an emergency call is in progress."
-    bug:"389190613"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-#OWNER=hwangoo TARGET=25Q4
-flag {
-    name: "ignore_state_details_update_for_domain_reselection"
-    namespace: "telephony"
-    description: "This flag ignores the state details update of the connection while domain reselection is performing due to a call failure."
-    bug:"429443154"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
+    description: "Controls whether to trigger a fallback to LTE for sending an emergency SMS when the device is on an NR network that supports emergency services, but does not explicitly support emergency over IMS via carrier configuration."
+    bug: "464151633"
 }

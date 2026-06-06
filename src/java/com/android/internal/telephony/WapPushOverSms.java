@@ -214,10 +214,18 @@ public class WapPushOverSms implements ServiceConnection {
                 result.statusCode = Intents.RESULT_SMS_GENERIC_ERROR;
                 return result;
             }
-            int headerLength = (int) pduDecoder.getValue32();
+            long rawHeaderLength = pduDecoder.getValue32();
             index += pduDecoder.getDecodedDataLength();
 
             int headerStartIndex = index;
+
+            if (rawHeaderLength < 0 || rawHeaderLength > Integer.MAX_VALUE
+                    || headerStartIndex + rawHeaderLength > pdu.length) {
+                if (DBG) Rlog.w(TAG, "Received PDU. Invalid header length: " + rawHeaderLength);
+                result.statusCode = Intents.RESULT_SMS_GENERIC_ERROR;
+                return result;
+            }
+            int headerLength = (int) rawHeaderLength;
 
             /**
              * Parse Content-Type.
@@ -410,6 +418,12 @@ public class WapPushOverSms implements ServiceConnection {
         // Direct the intent to only the default MMS app. If we can't find a default MMS app
         // then sent it to all broadcast receivers.
         UserHandle userHandle = TelephonyUtils.getSubscriptionUserHandle(mContext, subId);
+
+        // In case of the default subscription association with userId -1000, assume that the
+        // subscription is associated with the main user.
+        if (userHandle == null) {
+            userHandle = mUserManager.getMainUser();
+        }
         ComponentName componentName = SmsApplication.getDefaultMmsApplicationAsUser(mContext,
                 true, userHandle);
 
@@ -430,13 +444,6 @@ public class WapPushOverSms implements ServiceConnection {
             options = bopts.toBundle();
         }
 
-        if (userHandle == null) {
-            if (mFeatureFlags.smsMmsDeliverBroadcastsRedirectToMainUser()) {
-                userHandle = mUserManager.getMainUser();
-            } else {
-                userHandle = UserHandle.SYSTEM;
-            }
-        }
         handler.dispatchIntent(intent, getPermissionForType(result.mimeType),
                 getAppOpsStringPermissionForIntent(result.mimeType), options, receiver,
                 userHandle, subId);

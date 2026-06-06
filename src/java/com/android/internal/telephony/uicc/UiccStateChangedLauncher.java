@@ -38,7 +38,7 @@ import com.android.internal.telephony.uicc.IccCardStatus.CardState;
  *
  * @see #CARDSTATE_RESTRICTED
  *
- * {@hide}
+ * @hide
  */
 public class UiccStateChangedLauncher extends Handler {
     private static final String TAG = UiccStateChangedLauncher.class.getName();
@@ -75,11 +75,22 @@ public class UiccStateChangedLauncher extends Handler {
                 }
                 for (int i = 0; i < mIsRestricted.length; ++i) {
                     // Update only if restricted state changes.
+                    CardState cardState;
+                    if (mFeatureFlags.refactorUiccProfileToUseCorrectCardState()) {
+                        UiccPort uiccPort = mUiccController.getUiccPortForPhone(i);
+                        cardState =
+                                (uiccPort != null)
+                                        ? uiccPort.getCardState()
+                                        : CardState.CARDSTATE_ABSENT;
+                    } else {
+                        UiccCard uiccCard = mUiccController.getUiccCardForPhone(i);
+                        cardState =
+                                (uiccCard == null)
+                                        ? CardState.CARDSTATE_ABSENT
+                                        : uiccCard.getCardState();
+                    }
 
-                    UiccCard uiccCard = mUiccController.getUiccCardForPhone(i);
-                    if ((uiccCard == null
-                            || uiccCard.getCardState() != CardState.CARDSTATE_RESTRICTED)
-                            != mIsRestricted[i]) {
+                    if ((cardState != CardState.CARDSTATE_RESTRICTED) != mIsRestricted[i]) {
                         mIsRestricted[i] = !mIsRestricted[i];
                         shouldNotify = true;
                     }

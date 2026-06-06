@@ -31,6 +31,7 @@ import com.android.internal.telephony.IccLogicalChannelRequest;
 import com.android.internal.telephony.TelephonyComponentFactory;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.FeatureFlagsImpl;
+import com.android.internal.telephony.uicc.IccCardStatus.CardState;
 import com.android.telephony.Rlog;
 
 import dalvik.system.CloseGuard;
@@ -52,6 +53,7 @@ public class UiccPort {
 
     private String mIccid;
     protected String mCardId;
+    private CardState mCardState;
     private Context mContext;
     private CommandsInterface mCi;
     private UiccProfile mUiccProfile;
@@ -83,6 +85,7 @@ public class UiccPort {
             mContext = c;
             mCi = ci;
             mIccid = ics.iccid;
+            mCardState = ics.mCardState;
             mPortIdx = ics.mSlotPortMapping.mPortIndex;
             mPhysicalSlotIndex = ics.mSlotPortMapping.mPhysicalSlotIndex;
             if (mUiccProfile == null) {
@@ -320,6 +323,15 @@ public class UiccPort {
 
     public int getPhoneId() {
         return mPhoneId;
+    }
+
+    /**
+     * @return The card state of the port.
+     */
+    public CardState getCardState() {
+        synchronized (mLock) {
+            return mCardState;
+        }
     }
 
     public int getPortIdx() {

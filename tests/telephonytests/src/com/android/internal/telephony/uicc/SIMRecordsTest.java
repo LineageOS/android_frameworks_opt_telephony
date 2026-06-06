@@ -1034,4 +1034,23 @@ public class SIMRecordsTest extends TelephonyTest {
         }
         assertEquals("Service Unbound", condition.expected(), condition.actual());
     }
+
+    @Test
+    public void testMncLength3For302620() {
+        // MCC 302, MNC 620
+        String imsi = "302620123456789";
+        // EF_AD data: byte 0: terminal profile, byte 1-2: additional info, byte 3: MNC length
+        // We want MNC length 2 in EF_AD
+        byte[] adData = new byte[]{0x00, 0x00, 0x00, 0x02};
+
+        mSIMRecordsUT.setImsi(imsi);
+        mTestLooper.dispatchAll();
+
+        Message msg = mSIMRecordsUT.obtainMessage(9); // EVENT_GET_AD_DONE
+        AsyncResult.forMessage(msg, adData, null);
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        assertEquals("302620", mSIMRecordsUT.getOperatorNumeric());
+    }
 }

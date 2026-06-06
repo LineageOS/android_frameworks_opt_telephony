@@ -50,9 +50,14 @@ import android.telephony.ims.feature.ImsFeature;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CommandsInterface;
+import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
+import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.ProxyController;
+import com.android.internal.telephony.SMSDispatcher;
+import com.android.internal.telephony.SmsConstants;
 import com.android.internal.telephony.SmsController;
+import com.android.internal.telephony.SmsDispatchersController;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.FeatureFlagsImpl;
 import com.android.internal.telephony.flags.Flags;
@@ -97,7 +102,7 @@ class RilMessage {
  * Class that implements SIM Toolkit Telephony Service. Interacts with the RIL
  * and application.
  *
- * {@hide}
+ * @hide
  */
 public class CatService extends Handler implements AppInterface {
     private static final boolean DBG = false;
@@ -127,6 +132,9 @@ public class CatService extends Handler implements AppInterface {
     private RilMessageDecoder mMsgDecoder = null;
     @UnsupportedAppUsage
     private boolean mStkAppInstalled = false;
+    private boolean mSupportSendUssd = false;
+    private boolean mSupportSetUpCall = false;
+    private boolean mSupportStkSmsTpMrHandling = false;
 
     @UnsupportedAppUsage
     private UiccController mUiccController;
@@ -185,6 +193,26 @@ public class CatService extends Handler implements AppInterface {
         mContext = context;
         mSlotId = slotId;
         mFeatureFlags = featureFlags;
+        try {
+            mSupportSendUssd = mContext.getResources().getBoolean(
+                    com.android.internal.R.bool.config_stk_send_ussd_by_telephony);
+        } catch (NotFoundException e) {
+            CatLog.e(this, "config_stk_send_ussd_by_telephony resource is not found");
+        }
+        try {
+            mSupportSetUpCall = mContext.getResources().getBoolean(
+                    com.android.internal.R.bool.config_stk_set_up_call_by_telephony);
+        } catch (NotFoundException e) {
+            CatLog.e(this, "config_stk_set_up_call_by_telephony resource is not found");
+        }
+        try {
+            mSupportStkSmsTpMrHandling = mContext.getResources().getBoolean(
+                    com.android.internal.R.bool.config_stk_sms_tp_mr_handling);
+        } catch (NotFoundException e) {
+            CatLog.e(this, "config_stk_sms_tp_mr_handling resource is not found");
+        }
+        CatLog.d(this, "Support SEND USSD:" + mSupportSendUssd
+                + " Support SET UP CALL:" + mSupportSetUpCall);
 
         // Get the RilMessagesDecoder for decoding the messages.
         mMsgDecoder = RilMessageDecoder.getInstance(this, fh, context, slotId);
@@ -239,8 +267,7 @@ public class CatService extends Handler implements AppInterface {
              * correctly.
              * To avoid issues, always use the file handler from a known, valid SIM application.
              */
-            if (Flags.catServiceCreationFix() && ca.getType() == APPTYPE_UNKNOWN
-                    && uiccProfile.getNumApplications() > 1) {
+            if (ca.getType() == APPTYPE_UNKNOWN && uiccProfile.getNumApplications() > 1) {
                 for (int i = 1; i < uiccProfile.getNumApplications(); i++) {
                     UiccCardApplication tmpCa = uiccProfile.getApplicationIndex(i);
                     if (tmpCa.getType() != APPTYPE_UNKNOWN) {
@@ -327,12 +354,10 @@ public class CatService extends Handler implements AppInterface {
             CatLog.d(this, "Disposing CatService object");
             mIccRecords.unregisterForRecordsLoaded(this);
 
-            if (mFeatureFlags.unregisterSmsBroadcastReceiverFromCatService()) {
-                try {
-                    mContext.unregisterReceiver(mSmsBroadcastReceiver);
-                } catch (IllegalArgumentException e) {
-                    CatLog.e(this, "mSmsBroadcastReceiver: was not registered" + e);
-                }
+            try {
+                mContext.unregisterReceiver(mSmsBroadcastReceiver);
+            } catch (IllegalArgumentException e) {
+                CatLog.e(this, "mSmsBroadcastReceiver: was not registered" + e);
             }
 
             // Clean up stk icon if dispose is called
@@ -491,11 +516,11 @@ public class CatService extends Handler implements AppInterface {
             case SET_UP_EVENT_LIST:
                 if (isSupportedSetupEventCommand(cmdMsg)) {
                     sendTerminalResponse(cmdParams.mCmdDet, ResultCode.OK, false, 0, null);
-                    broadcastSetupEventList(cmdMsg);
                 } else {
                     sendTerminalResponse(cmdParams.mCmdDet, ResultCode.BEYOND_TERMINAL_CAPABILITY,
                             false, 0, null);
                 }
+                broadcastSetupEventList(cmdMsg);
                 break;
             case PROVIDE_LOCAL_INFORMATION:
                 ResponseData resp;
@@ -536,35 +561,9 @@ public class CatService extends Handler implements AppInterface {
                  * config_stk_sms_send_support is true and the SMS should be sent by framework
                  */
                 if (cmdParams instanceof SendSMSParams) {
-                    String text = null, destAddr = null;
-                    if (((SendSMSParams) cmdParams).mTextSmsMsg != null) {
-                        text = ((SendSMSParams) cmdParams).mTextSmsMsg.text;
-                    }
-                    if (((SendSMSParams) cmdParams).mDestAddress != null) {
-                        destAddr = ((SendSMSParams) cmdParams).mDestAddress.text;
-                    }
-                    if (text != null && destAddr != null) {
-                        ProxyController proxyController = ProxyController
-                                .getInstance(mContext, mFeatureFlags);
-                        SubscriptionManager subscriptionManager = (SubscriptionManager)
-                                mContext.getSystemService(
-                                        Context.TELEPHONY_SUBSCRIPTION_SERVICE);
-                        SubscriptionInfo subInfo =
-                                subscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(
-                                        mSlotId);
-                        if (subInfo != null) {
-                            sendStkSms(text, destAddr, subInfo.getSubscriptionId(), cmdParams,
-                                    proxyController);
-                        } else {
-                            sendTerminalResponse(cmdParams.mCmdDet,
-                                    ResultCode.CMD_DATA_NOT_UNDERSTOOD, false, 0x00, null);
-                            CatLog.d(this, "Subscription info is null");
-                        }
-                    } else {
-                        sendTerminalResponse(cmdParams.mCmdDet, ResultCode.CMD_DATA_NOT_UNDERSTOOD,
-                                false, 0x00, null);
-                        CatLog.d(this, "Sms text or Destination Address is null");
-                    }
+                    sendStkSms((SendSMSParams) cmdParams);
+                    // Execution must continue to broadcast the intent to the STK application to
+                    // display the alpha identifier popup to the user.
                 } else {
                     if ((((DisplayTextParams) cmdParams).mTextMsg.text != null)
                             && (((DisplayTextParams) cmdParams).mTextMsg.text.equals(
@@ -576,8 +575,14 @@ public class CatService extends Handler implements AppInterface {
                 break;
             case SEND_DTMF:
             case SEND_SS:
+                if ((((DisplayTextParams) cmdParams).mTextMsg.text != null)
+                        && (((DisplayTextParams) cmdParams).mTextMsg.text.equals(STK_DEFAULT))) {
+                    message = mContext.getText(com.android.internal.R.string.sending);
+                    ((DisplayTextParams) cmdParams).mTextMsg.text = message.toString();
+                }
+                break;
             case SEND_USSD:
-                if (Flags.supportStkCommandUssdAndCall()) {
+                if (mSupportSendUssd && Flags.supportStkCommandUssdAndCall()) {
                     sendUssd(cmdParams.mCmdDet,
                             ((SendUssdParams) cmdParams).mUssdString,
                             ((SendUssdParams) cmdParams).mCodingScheme);
@@ -668,29 +673,67 @@ public class CatService extends Handler implements AppInterface {
 
     /**
      * Used to send STK based sms via CATService
-     * @param text The message body
-     * @param destAddr The destination Address
-     * @param subId Subscription Id
      * @param cmdParams Send SMS Command Params
-     * @param proxyController ProxyController
      * @hide
      */
-    public void sendStkSms(String text, String destAddr, int subId, CommandParams cmdParams,
-            ProxyController proxyController) {
+    @VisibleForTesting
+    public void sendStkSms(SendSMSParams cmdParams) {
+        String destAddr = null;
+        if (cmdParams.mDestAddress != null) {
+            destAddr = cmdParams.mDestAddress.text;
+        }
+
+        if (cmdParams.mRawTpdu == null || destAddr == null) {
+            sendTerminalResponse(cmdParams.mCmdDet, ResultCode.CMD_DATA_NOT_UNDERSTOOD,
+                    false, 0x00, null);
+            return;
+        }
+
+        SubscriptionManager subscriptionManager = (SubscriptionManager)
+                mContext.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
+        SubscriptionInfo subInfo =
+                subscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(mSlotId);
+
+        if (subInfo == null) {
+            sendTerminalResponse(cmdParams.mCmdDet, ResultCode.CMD_DATA_NOT_UNDERSTOOD,
+                    false, 0x00, null);
+            CatLog.d(this, "Subscription info is null");
+            return;
+        }
+
+        int pendingIntentFlags = Flags.stkSmsPacking()
+                ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE
+                : PendingIntent.FLAG_MUTABLE;
         PendingIntent sentPendingIntent = PendingIntent.getBroadcast(mContext, 0,
                 new Intent(SMS_SENT_ACTION)
                         .putExtra("cmdDetails", cmdParams.mCmdDet)
                         .setPackage(mContext.getPackageName()),
-                PendingIntent.FLAG_MUTABLE);
+                pendingIntentFlags);
         PendingIntent deliveryPendingIntent = PendingIntent.getBroadcast(mContext, 0,
                 new Intent(SMS_DELIVERY_ACTION)
                         .putExtra("cmdDetails", cmdParams.mCmdDet)
                         .setPackage(mContext.getPackageName()),
-                PendingIntent.FLAG_MUTABLE);
+                pendingIntentFlags);
+
+        ProxyController proxyController = ProxyController.getInstance(
+                mContext, mFeatureFlags);
         SmsController smsController = proxyController.getSmsController();
-        smsController.sendTextForSubscriber(subId, mContext.getOpPackageName(),
-                mContext.getAttributionTag(), destAddr, null, text, sentPendingIntent,
-                deliveryPendingIntent, false, 0L, true, true);
+
+        if (mFeatureFlags.stkSmsTpMrHandling() && mSupportStkSmsTpMrHandling) {
+            Phone phone = PhoneFactory.getPhone(mSlotId);
+            // TODO(b/517547666): Create an API to get the next message reference.
+            SmsDispatchersController sdc = phone != null
+                    && phone.getIccSmsInterfaceManager() != null
+                    ? phone.getIccSmsInterfaceManager().mDispatchersController : null;
+            if (sdc != null && sdc.is3gppFormatAndSmsSubmitOrCommandPdu(cmdParams.mRawTpdu)
+                    && sdc.getGsmDispatcher() != null) {
+                cmdParams.mRawTpdu[1] = (byte) sdc.getGsmDispatcher().nextMessageRef();
+            }
+        }
+
+        smsController.sendRawPduForSubscriber(subInfo.getSubscriptionId(),
+                mContext.getOpPackageName(), destAddr, cmdParams.mSmscAddress, cmdParams.mRawTpdu,
+                sentPendingIntent, deliveryPendingIntent);
     }
 
     /**
@@ -736,14 +779,19 @@ public class CatService extends Handler implements AppInterface {
                             true, additionalInfo, null);
                 } else {
                     CatLog.d(this, " STK SMS sent successfully ");
+                    if (mFeatureFlags.stkSendSmsTerminalResponseOnSendSuccess()) {
+                        sendTerminalResponse(commandDetails, ResultCode.OK, false, 0, null);
+                    }
                 }
             }
             if (intent.getAction().equals(SMS_DELIVERY_ACTION)) {
                 int resultCode = getResultCode();
                 switch (resultCode) {
                     case Activity.RESULT_OK:
-                        sendTerminalResponse(commandDetails, ResultCode.OK, false, 0, null);
                         CatLog.d(this, " STK SMS delivered successfully ");
+                        if (!mFeatureFlags.stkSendSmsTerminalResponseOnSendSuccess()) {
+                            sendTerminalResponse(commandDetails, ResultCode.OK, false, 0, null);
+                        }
                         break;
                     default:
                         CatLog.d(this, "Error delivering STK SMS : " + resultCode);
@@ -1332,7 +1380,7 @@ public class CatService extends Handler implements AppInterface {
                         mCurrntCmd = null;
                         return;
                     case SET_UP_CALL:
-                        if (Flags.supportStkCommandUssdAndCall()) {
+                        if (mSupportSetUpCall && Flags.supportStkCommandUssdAndCall()) {
                             if (mSetUpCallHandler != null) {
                                 CatLog.d(this, "Already handling another command");
                                 sendTerminalResponse(
@@ -1348,8 +1396,10 @@ public class CatService extends Handler implements AppInterface {
                             }
 
                             SubscriptionInfo subInfo = getSubscriptionInfo(mSlotId);
-                            if (subInfo == null) {
-                                CatLog.d(this, "Subscription info is null");
+                            if (subInfo == null
+                                    || subInfo.getSubscriptionId()
+                                            == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                                CatLog.e(this, "Invalid subscription info");
                                 sendTerminalResponse(cmdDet, ResultCode.CMD_DATA_NOT_UNDERSTOOD,
                                         false, 0, null);
                                 mCurrntCmd = null;
@@ -1386,12 +1436,13 @@ public class CatService extends Handler implements AppInterface {
                 break;
             case BACKWARD_MOVE_BY_USER:
             case USER_NOT_ACCEPT:
+                // if the user dismissed the alert dialog for a
+                // setup call/open channel, consider that as the user
+                // rejecting the call. Use dedicated API for this, rather than
+                // sending a terminal response.
                 if (Flags.supportStkCommandUssdAndCall()) {
-                    // if the user dismissed the alert dialog for a
-                    // open channel, consider that as the user
-                    // rejecting the call. Use dedicated API for this, rather than
-                    // sending a terminal response.
-                    if (type == CommandType.OPEN_CHANNEL) {
+                    if ((type == CommandType.SET_UP_CALL && !mSupportSetUpCall)
+                            || type == CommandType.OPEN_CHANNEL) {
                         mCmdIf.handleCallSetupRequestFromSim(false, null);
                         mCurrntCmd = null;
                         return;
@@ -1399,10 +1450,6 @@ public class CatService extends Handler implements AppInterface {
                         resp = null;
                     }
                 } else {
-                    // if the user dismissed the alert dialog for a
-                    // setup call/open channel, consider that as the user
-                    // rejecting the call. Use dedicated API for this, rather than
-                    // sending a terminal response.
                     if (type == CommandType.SET_UP_CALL || type == CommandType.OPEN_CHANNEL) {
                         mCmdIf.handleCallSetupRequestFromSim(false, null);
                         mCurrntCmd = null;
@@ -1413,22 +1460,17 @@ public class CatService extends Handler implements AppInterface {
                 }
                 break;
             case NO_RESPONSE_FROM_USER:
-                if (Flags.supportStkCommandUssdAndCall()) {
-                    if (type == CommandType.SET_UP_CALL) {
-                        sendTerminalResponse(cmdDet, ResultCode.USER_NOT_ACCEPT, false, 0, null);
-                        mCurrntCmd = null;
-                        return;
-                    }
-                    resp = null;
-                    break;
-                } else {
-                    // No need to send terminal response for SET UP CALL on user timeout,
-                    // instead use dedicated API
-                    if (type == CommandType.SET_UP_CALL) {
+                if (type == CommandType.SET_UP_CALL) {
+                    if (mSupportSetUpCall && Flags.supportStkCommandUssdAndCall()) {
+                        sendTerminalResponse(
+                                cmdDet, ResultCode.USER_NOT_ACCEPT, false, 0, null);
+                    } else {
+                        // No need to send terminal response for SET UP CALL on user timeout,
+                        // instead use dedicated API
                         mCmdIf.handleCallSetupRequestFromSim(false, null);
-                        mCurrntCmd = null;
-                        return;
                     }
+                    mCurrntCmd = null;
+                    return;
                 }
             case UICC_SESSION_TERM_BY_USER:
                 resp = null;
@@ -1554,7 +1596,16 @@ public class CatService extends Handler implements AppInterface {
                     }
                 };
 
+        SubscriptionInfo subInfo = getSubscriptionInfo(mSlotId);
+        if (subInfo == null
+                || subInfo.getSubscriptionId() == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            CatLog.e(this, "Invalid subscription info");
+            sendTerminalResponse(cmdDet, ResultCode.TERMINAL_CRNTLY_UNABLE_TO_PROCESS,
+                    false, 0x00, null);
+            return;
+        }
         mContext.getSystemService(TelephonyManager.class)
+                .createForSubscriptionId(subInfo.getSubscriptionId())
                 .sendUssdRequest(request, ussdCallback, null);
     }
 }

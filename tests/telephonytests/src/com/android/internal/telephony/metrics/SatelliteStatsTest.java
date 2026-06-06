@@ -29,6 +29,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import android.telephony.SatelliteProtoEnums;
 import android.telephony.TelephonyProtoEnums;
+import android.telephony.satellite.SatelliteManager;
 
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.nano.PersistAtomsProto.CarrierRoamingSatelliteControllerStats;
@@ -42,6 +43,7 @@ import com.android.internal.telephony.nano.PersistAtomsProto.SatelliteOutgoingDa
 import com.android.internal.telephony.nano.PersistAtomsProto.SatelliteProvision;
 import com.android.internal.telephony.nano.PersistAtomsProto.SatelliteSession;
 import com.android.internal.telephony.nano.PersistAtomsProto.SatelliteSosMessageRecommender;
+import com.android.internal.telephony.satellite.SatelliteConstants;
 
 import org.junit.After;
 import org.junit.Before;
@@ -185,6 +187,8 @@ public class SatelliteStatsTest extends TelephonyTest {
                 stats.countOfSatelliteAccessCheckFail);
         assertEquals(SatelliteStats.SatelliteControllerParams.isProvisioned(), stats.isProvisioned);
         assertEquals(SatelliteStats.SatelliteControllerParams.getCarrierId(), stats.carrierId);
+        assertEquals(SatelliteStats.SatelliteControllerParams.getSupportedConnectionMode(),
+                stats.supportedConnectionMode);
         assertEquals(param.getCountOfP2PSmsAvailableNotificationShown(),
                 stats.countOfP2PSmsAvailableNotificationShown);
         assertEquals(param.getCountOfP2PSmsAvailableNotificationRemoved(),
@@ -279,6 +283,11 @@ public class SatelliteStatsTest extends TelephonyTest {
                         .setIsDemoMode(false)
                         .setMaxNtnSignalStrengthLevel(NTN_SIGNAL_STRENGTH_GOOD)
                         .setCarrierId(1589)
+                        .setSupportedConnectionMode(
+                                SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN)
+                        .setSessionConnectionMode(
+                                SatelliteConstants.SESSION_NTN_CONNECT_TYPE_UNKNOWN)
+                        .setPlmn("")
                         .setCountOfSatelliteNotificationDisplayed(5)
                         .setCountOfAutoExitDueToScreenOff(7)
                         .setCountOfAutoExitDueToTnNetwork(3)
@@ -308,6 +317,9 @@ public class SatelliteStatsTest extends TelephonyTest {
         assertEquals(param.getIsDemoMode(), stats.isDemoMode);
         assertEquals(param.getMaxNtnSignalStrengthLevel(), stats.maxNtnSignalStrengthLevel);
         assertEquals(param.getCarrierId(), stats.carrierId);
+        assertEquals(param.getSupportedConnectionMode(), stats.supportedConnectionMode);
+        assertEquals(param.getPlmn(), stats.plmn);
+        assertEquals(param.getSessionConnectionMode(), stats.sessionConnectionMode);
         assertEquals(param.getCountOfSatelliteNotificationDisplayed(),
                 stats.countOfSatelliteNotificationDisplayed);
         assertEquals(param.getCountOfAutoExitDueToScreenOff(), stats.countOfAutoExitDueToScreenOff);
@@ -404,6 +416,16 @@ public class SatelliteStatsTest extends TelephonyTest {
                         .setIsSatelliteAllowedInCurrentLocation(true)
                         .setIsWifiConnected(true)
                         .setCarrierId(1)
+                        .setSupportedConnectionMode(
+                                SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN)
+                        .setSessionConnectionMode(
+                                SatelliteConstants.SESSION_NTN_CONNECT_TYPE_UNKNOWN)
+                        .setPlmn("")
+                        .setIsInCarrierRoamingNtnMode(true)
+                        .setCarrierRoamingSatelliteEmergencyMessagingProvider(SatelliteManager
+                            .CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_PROVIDER_CONCIERGE)
+                        .setEmergencyNumberSourceUsedInHandoverIntent(
+                            SatelliteConstants.EMERGENCY_NUMBER_SOURCE_CARRIER_REDIRECTION)
                         .build();
 
         mSatelliteStats.onSatelliteSosMessageRecommender(param);
@@ -423,6 +445,14 @@ public class SatelliteStatsTest extends TelephonyTest {
                 stats.isSatelliteAllowedInCurrentLocation);
         assertEquals(param.isWifiConnected(), stats.isWifiConnected);
         assertEquals(param.getCarrierId(), stats.carrierId);
+        assertEquals(param.getSupportedConnectionMode(), stats.supportedConnectionMode);
+        assertEquals(param.getSessionConnectionMode(), stats.sessionConnectionMode);
+        assertEquals(param.getPlmn(), stats.plmn);
+        assertEquals(param.getIsInCarrierRoamingNtnMode(), stats.isInCarrierRoamingNtnMode);
+        assertEquals(param.getCarrierRoamingSatelliteEmergencyMessagingProvider(),
+            stats.carrierRoamingSatelliteEmergencyMessagingProvider);
+        assertEquals(param.getEmergencyNumberSourceUsedInHandoverIntent(),
+            stats.emergencyNumberSourceUsedInHandoverIntent);
         verifyNoMoreInteractions(mPersistAtomsStorage);
     }
 
@@ -431,6 +461,11 @@ public class SatelliteStatsTest extends TelephonyTest {
         SatelliteStats.CarrierRoamingSatelliteSessionParams param =
                 new SatelliteStats.CarrierRoamingSatelliteSessionParams.Builder()
                         .setCarrierId(100)
+                        .setSupportedConnectionMode(
+                                SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN)
+                        .setSessionConnectionMode(
+                                SatelliteConstants.SESSION_NTN_CONNECT_TYPE_UNKNOWN)
+                        .setPlmn("")
                         .setIsNtnRoamingInHomeCountry(true)
                         .setTotalSatelliteModeTimeSec(10 * 60)
                         .setNumberOfSatelliteConnections(5)
@@ -448,6 +483,12 @@ public class SatelliteStatsTest extends TelephonyTest {
                         .setCountOfOutgoingMms(14)
                         .setIsMultiSim(false)
                         .setIsNbIotNtn(false)
+                        .setIsWifiEnabled(false)
+                        .setIsWfcEnabled(false)
+                        .setIsWfcRegistered(false)
+                        .setEligibilitySource(
+                                SatelliteConstants.SATELLITE_ELIGIBILITY_SOURCE_ENTITLEMENT)
+                        .setIsWifiConnected(true)
                         .build();
 
         mSatelliteStats.onCarrierRoamingSatelliteSessionMetrics(param);
@@ -457,6 +498,9 @@ public class SatelliteStatsTest extends TelephonyTest {
         verify(mPersistAtomsStorage).addCarrierRoamingSatelliteSessionStats(captor.capture());
         CarrierRoamingSatelliteSession stats = captor.getValue();
         assertEquals(param.getCarrierId(), stats.carrierId);
+        assertEquals(param.getSupportedConnectionMode(), stats.supportedConnectionMode);
+        assertEquals(param.getSessionConnectionMode(), stats.sessionConnectionMode);
+        assertEquals(param.getPlmn(), stats.plmn);
         assertEquals(param.getIsNtnRoamingInHomeCountry(), stats.isNtnRoamingInHomeCountry);
         assertEquals(param.getTotalSatelliteModeTimeSec(), stats.totalSatelliteModeTimeSec);
         assertEquals(param.getNumberOfSatelliteConnections(), stats.numberOfSatelliteConnections);
@@ -475,6 +519,11 @@ public class SatelliteStatsTest extends TelephonyTest {
         assertEquals(param.getCountOfOutgoingMms(), stats.countOfOutgoingMms);
         assertEquals(param.isMultiSim(), stats.isMultiSim);
         assertEquals(param.isNbIotNtn(), stats.isNbIotNtn);
+        assertEquals(param.isWifiEnabled(), stats.isWifiEnabled);
+        assertEquals(param.isWfcEnabled(), stats.isWfcEnabled);
+        assertEquals(param.isWfcRegistered(), stats.isWfcRegistered);
+        assertEquals(param.getEligibilitySource(), stats.eligibilitySource);
+        assertEquals(param.isWifiConnected(), stats.isWifiConnected);
 
         verifyNoMoreInteractions(mPersistAtomsStorage);
     }
@@ -491,10 +540,17 @@ public class SatelliteStatsTest extends TelephonyTest {
                         .setSatelliteSessionGapAvgSec(30)
                         .setSatelliteSessionGapMaxSec(45)
                         .setCarrierId(10)
+                        .setSupportedConnectionMode(
+                                SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN)
                         .setIsDeviceEntitled(true)
                         .setIsMultiSim(true)
                         .increaseCountOfSatelliteSessions()
+                        .increaseCountOfSessionConnectionModeAutomatic(true)
+                        .increaseCountOfSessionConnectionModeManual(false)
                         .setIsNbIotNtn(true)
+                        .setSatelliteAttachSupported(true)
+                        .setEligibilitySource(
+                                SatelliteConstants.SATELLITE_ELIGIBILITY_SOURCE_ENTITLEMENT)
                         .build();
 
         mSatelliteStats.onCarrierRoamingSatelliteControllerStatsMetrics(param);
@@ -514,10 +570,17 @@ public class SatelliteStatsTest extends TelephonyTest {
         assertEquals(param.getSatelliteSessionGapAvgSec(), stats.satelliteSessionGapAvgSec);
         assertEquals(param.getSatelliteSessionGapMaxSec(), stats.satelliteSessionGapMaxSec);
         assertEquals(param.getCarrierId(), stats.carrierId);
+        assertEquals(param.getSupportedConnectionMode(), stats.supportedConnectionMode);
+        assertEquals(param.getCountOfSessionConnectionModeAutomatic(),
+                stats.countOfSessionConnectionModeAutomatic);
+        assertEquals(param.getCountOfSessionConnectionModeManual(),
+                stats.countOfSessionConnectionModeManual);
         assertEquals(param.isDeviceEntitled(), stats.isDeviceEntitled);
         assertEquals(param.isMultiSim(), stats.isMultiSim);
         assertEquals(param.getCountOfSatelliteSessions(), stats.countOfSatelliteSessions);
         assertEquals(param.isNbIotNtn(), stats.isNbIotNtn);
+        assertEquals(param.isSatelliteAttachSupported(), stats.satelliteAttachSupported);
+        assertEquals(param.getEligibilitySource(), stats.eligibilitySource);
 
         verifyNoMoreInteractions(mPersistAtomsStorage);
     }
@@ -535,9 +598,13 @@ public class SatelliteStatsTest extends TelephonyTest {
                         .setSatelliteSessionGapAvgSec(30)
                         .setSatelliteSessionGapMaxSec(45)
                         .setCarrierId(10)
+                        .setSupportedConnectionMode(
+                                SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN)
                         .setIsDeviceEntitled(true)
                         .setIsMultiSim(true)
                         .increaseCountOfSatelliteSessions()
+                        .increaseCountOfSessionConnectionModeAutomatic(true)
+                        .increaseCountOfSessionConnectionModeManual(false)
                         .setIsNbIotNtn(true)
                         .build();
         mSatelliteStats.onCarrierRoamingSatelliteControllerStatsMetrics(param);
@@ -550,6 +617,7 @@ public class SatelliteStatsTest extends TelephonyTest {
         assertEquals(param.getCountOfEntitlementStatusQueryRequest(),
                 stats.countOfEntitlementStatusQueryRequest);
         assertEquals(param.getCarrierId(), stats.carrierId);
+        assertEquals(param.getSupportedConnectionMode(), stats.supportedConnectionMode);
         assertEquals(param.isDeviceEntitled(), stats.isDeviceEntitled);
 
         param = new SatelliteStats.CarrierRoamingSatelliteControllerStatsParams.Builder()
@@ -563,13 +631,17 @@ public class SatelliteStatsTest extends TelephonyTest {
         stats = captor.getValue();
         // count should be added
         assertEquals(2, stats.countOfSatelliteConfigUpdateRequest);
-        // static values should not be updated
-        assertEquals(10, stats.carrierId);
-        assertEquals(true, stats.isDeviceEntitled);
+        // carrier ID is not updated. and isolate from prior carrier id report.
+        assertEquals(0, stats.carrierId);
+        assertEquals(SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN,
+                stats.supportedConnectionMode);
+        // isDeviceEntitle is not updated, and isolate from prior isDeviceEntitled report.
+        assertEquals(false, stats.isDeviceEntitled);
 
         param = new SatelliteStats.CarrierRoamingSatelliteControllerStatsParams.Builder()
                 .setCountOfSatelliteConfigUpdateRequest(2)
                 .setCarrierId(20)
+                .setSupportedConnectionMode(SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN)
                 .setIsDeviceEntitled(false)
                 .build();
         mSatelliteStats.onCarrierRoamingSatelliteControllerStatsMetrics(param);
@@ -582,9 +654,15 @@ public class SatelliteStatsTest extends TelephonyTest {
         assertEquals(2, stats.countOfSatelliteConfigUpdateRequest);
         // static values should be updated
         assertEquals(20, stats.carrierId);
+        assertEquals(SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN,
+                stats.supportedConnectionMode);
         assertEquals(false, stats.isDeviceEntitled);
         assertEquals(param.isMultiSim(), stats.isMultiSim);
         assertEquals(param.getCountOfSatelliteSessions(), stats.countOfSatelliteSessions);
+        assertEquals(param.getCountOfSessionConnectionModeAutomatic(),
+                stats.countOfSessionConnectionModeAutomatic);
+        assertEquals(param.getCountOfSessionConnectionModeManual(),
+                stats.countOfSessionConnectionModeManual);
 
         verifyNoMoreInteractions(mPersistAtomsStorage);
     }
@@ -594,10 +672,15 @@ public class SatelliteStatsTest extends TelephonyTest {
         SatelliteStats.SatelliteEntitlementParams param =
                 new SatelliteStats.SatelliteEntitlementParams.Builder()
                         .setCarrierId(10)
+                        .setSupportedConnectionMode(
+                                SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_AUTOMATIC)
                         .setResult(500)
                         .setEntitlementStatus(2)
                         .setIsRetry(true)
                         .setCount(5)
+                        .setHttpStatusCode(404)
+                        .setTriggerEvent(SatelliteConstants
+                                .SATELLITE_ENTITLEMENT_QUERY_TRIGGER_UNKNOWN)
                         .build();
 
         mSatelliteStats.onSatelliteEntitlementMetrics(param);
@@ -607,10 +690,13 @@ public class SatelliteStatsTest extends TelephonyTest {
         verify(mPersistAtomsStorage).addSatelliteEntitlementStats(captor.capture());
         SatelliteEntitlement stats = captor.getValue();
         assertEquals(param.getCarrierId(), stats.carrierId);
+        assertEquals(param.getSupportedConnectionMode(), stats.supportedConnectionMode);
         assertEquals(param.getResult(), stats.result);
         assertEquals(param.getEntitlementStatus(), stats.entitlementStatus);
         assertEquals(param.getIsRetry(), stats.isRetry);
         assertEquals(param.getCount(), stats.count);
+        assertEquals(param.getHttpStatusCode(), stats.httpStatusCode);
+        assertEquals(param.getTriggerEvent(), stats.triggerEvent);
 
         verifyNoMoreInteractions(mPersistAtomsStorage);
     }

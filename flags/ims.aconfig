@@ -1,30 +1,6 @@
 package: "com.android.internal.telephony.flags"
 container: "system"
 
-# OWNER=hyosunkim TARGET=24Q2
-flag {
-    name: "conference_hold_unhold_changed_to_send_message"
-    namespace: "telephony"
-    description: "This flag controls Conference’s hold & unHold operation changed to send a message"
-    bug:"288002989"
-}
-
-# OWNER=joonhunshin TARGET=24Q2
-flag {
-    name: "clear_cached_ims_phone_number_when_device_lost_ims_registration"
-    namespace: "telephony"
-    description: "This flag clears cached IMS phone number when device lost IMS registration"
-    bug:"288002989"
-}
-
-# OWNER=sangyun TARGET=24Q2
-flag {
-    name: "update_ims_service_by_gathering_provisioning_changes"
-    namespace: "telephony"
-    description: "This flag is created to prevent unnecessary updates when multiple provisioning items to update ims service are changed."
-    bug:"302281114"
-}
-
 # OWNER=shmun TARGET=24Q3
 flag {
     name: "add_rat_related_suggested_action_to_ims_registration"
@@ -41,17 +17,6 @@ flag {
     namespace: "telephony"
     description: "This flag is created to notify emergency registration state changed."
     bug:"312101946"
-}
-
-# OWNER=breadley TARGET=25Q1
-flag {
-    name: "ims_resolver_user_aware"
-    namespace: "telephony"
-    description: "When enabled, it makes ImsResolver mult-user aware for configurations like HSUM."
-    bug:"371272669"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
 }
 
 # OWNER=meghapatil TARGET=25Q2
@@ -84,39 +49,6 @@ flag {
     }
 }
 
-# OWNER=grantmenke TARGET=25Q4
-flag {
-    name: "reuse_original_conn_remote_conf_behavior"
-    namespace: "telephony"
-    description: "Used to reuse the original Telephony Connection when a remotely hosted IMS conference is created."
-    bug:"391889544"
-    metadata {
-        purpose: PURPOSE_FEATURE
-    }
-}
-
-# OWNER=gwenlin TARGET=26Q2
-flag {
-    name: "allowed_services"
-    namespace: "telephony"
-    description: "Update allowed services to the modem"
-    bug:"389157806"
-    metadata {
-        purpose: PURPOSE_FEATURE
-    }
-}
-
-# OWNER=vodduarun TARGET=25Q4
-flag {
-    name: "send_merge_failure_on_handle_conference_failed"
-    namespace: "telephony"
-    description: "This flag updates merge failure to clients when ImsCall rejects the merge request"
-    bug:"418942310"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
 # OWNER=gpiecyk TARGET=25Q4
 flag {
     name: "enable_rtt_hold_carrier_config"
@@ -126,6 +58,19 @@ flag {
     metadata {
         purpose: PURPOSE_FEATURE
     }
+    is_exported: true
+}
+
+# OWNER=pmadapurmath TARGET=26Q4
+flag {
+    name: "enable_vt_call_low_battery_config"
+    namespace: "telephony"
+    description: "This flag controls the availability and functionality of the KEY_ALLOW_VIDEO_CALL_IN_LOW_BATTERY_BOOL carrier config."
+    bug: "416476913"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+    is_exported: true
 }
 
 # OWNER=shashannk TARGET=26Q2
@@ -134,4 +79,126 @@ flag {
     namespace: "telephony"
     description: "This flag exposes sms memory availability notification related APIs"
     bug:"428178177"
+    is_exported: true
+}
+
+# OWNER=gwenlin TARGET=26Q2
+flag {
+    name: "pcscf_address"
+    namespace: "telephony"
+    description: "This flag adds P-CSCF address in IMS registration attributes"
+    bug:"433593483"
+    is_exported: true
+}
+
+# OWNER=breadley TARGET=26Q3
+flag {
+  name: "init_rcs_provisioning_monitor_async"
+  namespace: "telephony"
+  description: "Init RcsProvisioningMonitor in a background thread to prevent ANR"
+  bug: "469248684"
+  metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=arunrajms TARGET=26Q3
+flag {
+    name: "enable_vonr_check"
+    namespace: "telephony"
+    description: "This flag enables checking KEY_VONR_ENABLED_BOOL before enabling VoNR capability in ImsManager."
+    bug: "476375119"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=shashannk TARGET=26Q2
+flag {
+    name: "stk_send_sms_terminal_response_on_send_success"
+    namespace: "telephony"
+    description: "This flag controls whether the terminal response for STK SMS is sent on send success or delivery success."
+    bug:"480768765"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=breadley TARGET=26Q3
+flag {
+    name: "reset_ims_registration_on_invalid_subid"
+    namespace: "telephony"
+    description: "Fix race condition during fast eSIM swap by notifying unregistered on reset"
+    bug: "493248036"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=shashannk TARGET=26Q2
+flag {
+    name: "stk_smsc_address_extraction"
+    namespace: "telephony"
+    description: "Extract and use SMSC Address from STK SEND SHORT MESSAGE command"
+    bug: "480768765"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=shashannk TARGET=26Q2
+flag {
+    name: "skip_stk_short_code_check"
+    namespace: "telephony"
+    description: "Skip premium short code checks for STK SMS"
+    bug: "491386743"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=breadley TARGET=26Q3
+flag {
+    name: "synchronous_rcs_uce_callback_registration"
+    namespace: "telephony"
+    description: "This flag controls the synchronous registration of the RCS UCE capability event listener to avoid race conditions during initialization."
+    bug: "492270527"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=donaldahn TARGET=26Q3
+
+# OWNER=shashannk TARGET=26Q3
+flag {
+    name: "stk_sms_packing"
+    namespace: "telephony"
+    description: "Support correct 7-bit packing for STK SMS when required by UICC"
+    bug: "501062383"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=donaldahn TARGET=26Q3
+flag {
+    name: "enable_vonr_provisioning_status"
+    namespace: "telephony"
+    description: "This flag enables the VoNR provisioning status checking."
+    bug:"464841258"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=shashannk TARGET=26Q3
+flag {
+    name: "stk_sms_tp_mr_handling"
+    namespace: "telephony"
+    description: "Support STK SMS retry and correct TP-MR handling for proactive command SEND SMS"
+    bug: "484292623"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
 }

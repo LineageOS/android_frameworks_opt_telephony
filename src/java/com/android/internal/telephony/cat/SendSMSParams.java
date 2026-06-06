@@ -16,18 +16,29 @@
 
 package com.android.internal.telephony.cat;
 
-class SendSMSParams extends CommandParams {
+import android.annotation.Nullable;
+
+public class SendSMSParams extends CommandParams {
 
     TextMessage mTextSmsMsg;
     TextMessage mDestAddress;
     DisplayTextParams mDisplayText;
+    @Nullable public byte[] mRawTpdu;
+    @Nullable String mSmscAddress;
 
-    SendSMSParams(CommandDetails cmdDet, TextMessage textMsg, TextMessage destAddress,
-            DisplayTextParams displayText) {
+    public SendSMSParams(CommandDetails cmdDet, TextMessage textMsg, TextMessage destAddress,
+            DisplayTextParams displayText, @Nullable String smscAddress, @Nullable byte[] rawTpdu) {
         super(cmdDet);
         mTextSmsMsg = textMsg;
         mDestAddress = destAddress;
         mDisplayText = displayText;
+        mSmscAddress = smscAddress;
+        mRawTpdu = rawTpdu;
+    }
+
+    public SendSMSParams(CommandDetails cmdDet, TextMessage textMsg, TextMessage destAddress,
+            DisplayTextParams displayText, @Nullable byte[] rawTpdu) {
+        this(cmdDet, textMsg, destAddress, displayText, null, rawTpdu);
     }
 
 }

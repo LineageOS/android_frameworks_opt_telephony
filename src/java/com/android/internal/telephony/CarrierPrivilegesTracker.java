@@ -84,6 +84,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -95,7 +96,7 @@ import java.util.function.Function;
  * change.
  */
 @SuppressLint("MissingPermission")
-public class CarrierPrivilegesTracker extends Handler {
+public class CarrierPrivilegesTracker {
     private static final String TAG = CarrierPrivilegesTracker.class.getSimpleName();
 
     private static final boolean VDBG = false;
@@ -177,10 +178,31 @@ public class CarrierPrivilegesTracker extends Handler {
      */
     private static final int ACTION_SET_TEST_OVERRIDE_CARRIER_SERVICE_PACKAGE = 11;
 
-    private final Context mContext;
-    @NonNull
-    private final FeatureFlags mFeatureFlags;
-    private final Phone mPhone;
+    /**
+     * Action used to synchronize variables after initialization is done.
+     */
+    private static final int ACTION_INITIALIZE_TRACKER_DONE = 12;
+
+    /**
+     * Action to handle carrier config change.
+     *
+     * <p>arg1: subId
+     * <p>arg2: slotIndex
+     */
+    private static final int ACTION_CARRIER_CONFIG_CHANGE = 13;
+
+    /**
+     * Action to execute dump() on the handler thread.
+     * <p>obj: DumpArgs containing {FileDescriptor, PrintWriter, String[], CountDownLatch}
+     */
+    private static final int ACTION_DUMP = 14;
+
+    @NonNull private final Phone mPhone;
+    @NonNull private final Context mContext;
+    @NonNull private final FeatureFlags mFeatureFlags;
+
+    @NonNull private final Handler mMainThreadHandler;
+
     private final PackageManager mPackageManager;
     private final UserManager mUserManager;
     private final CarrierConfigManager mCarrierConfigManager;
@@ -304,7 +326,7 @@ public class CarrierPrivilegesTracker extends Handler {
                             }
 
                             mCurrentHandler.sendMessage(
-                                    mCurrentHandler.obtainMessage(
+                                    obtainMessage(
                                             ACTION_SIM_STATE_UPDATED, slotId, simState));
                             break;
                         }
@@ -337,8 +359,7 @@ public class CarrierPrivilegesTracker extends Handler {
                                     ? ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER
                                     : ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED;
 
-                            mCurrentHandler.sendMessage(
-                                    mCurrentHandler.obtainMessage(what, pkgName));
+                            mCurrentHandler.sendMessage(obtainMessage(what, pkgName));
                             break;
                         }
                     }
@@ -348,7 +369,6 @@ public class CarrierPrivilegesTracker extends Handler {
     public CarrierPrivilegesTracker(
             @NonNull Looper looper, @NonNull Phone phone,
             @NonNull Context context, @NonNull FeatureFlags featureFlags) {
-        super(looper);
         mPhone = phone;
         mContext = context;
         mFeatureFlags = featureFlags;
@@ -356,16 +376,12 @@ public class CarrierPrivilegesTracker extends Handler {
         mUserManager = (UserManager) mContext.getSystemService(Context.USER_SERVICE);
         mCarrierConfigManager =
                 (CarrierConfigManager) mContext.getSystemService(Context.CARRIER_CONFIG_SERVICE);
-        // Callback is executed in handler thread and directly handles carrier config update
-        if (mCarrierConfigManager != null) {
-            mCarrierConfigManager.registerCarrierConfigChangeListener(this::post,
-                    (slotIndex, subId, carrierId, specificCarrierId) -> handleCarrierConfigUpdated(
-                            subId, slotIndex));
-        }
         mTelephonyManager = (TelephonyManager) mContext.getSystemService(Context.TELEPHONY_SERVICE);
         mTelephonyRegistryManager =
                 (TelephonyRegistryManager)
                         mContext.getSystemService(Context.TELEPHONY_REGISTRY_SERVICE);
+
+        mMainThreadHandler = new MainThreadHandler(looper);
 
         mCurrentHandler = new Handler(WorkerThread.get().getLooper()) {
             @Override
@@ -373,34 +389,43 @@ public class CarrierPrivilegesTracker extends Handler {
                 switch(msg.what) {
                     case ACTION_INITIALIZE_TRACKER:
                         handleInitializeTracker();
+                        mMainThreadHandler.sendEmptyMessage(ACTION_INITIALIZE_TRACKER_DONE);
                         if (!hasMessagesOrCallbacks()) {
-                            mCurrentHandler = CarrierPrivilegesTracker.this;
+                            mCurrentHandler = mMainThreadHandler;
                         }
                         break;
                     default:
-                        Message m = CarrierPrivilegesTracker.this.obtainMessage();
+                        // Explicitly post to the main thread handler
+                        Message m = mMainThreadHandler.obtainMessage();
                         m.copyFrom(msg);
                         m.sendToTarget();
                         if (!hasMessagesOrCallbacks()) {
-                            mCurrentHandler = CarrierPrivilegesTracker.this;
+                            mCurrentHandler = mMainThreadHandler;
                         }
                         break;
                 }
             }
         };
 
-        mCurrentHandler.sendMessage(obtainMessage(ACTION_INITIALIZE_TRACKER));
+        mCurrentHandler.sendEmptyMessage(ACTION_INITIALIZE_TRACKER);
+
+        // Callback is executed in handler thread and directly handles carrier config update
+        if (mCarrierConfigManager != null) {
+            mCarrierConfigManager.registerCarrierConfigChangeListener(
+                    Runnable::run,
+                    (slotIndex, subId, carrierId, specificCarrierId) -> {
+                        mCurrentHandler.sendMessage(
+                                mCurrentHandler.obtainMessage(
+                                        ACTION_CARRIER_CONFIG_CHANGE, subId, slotIndex));
+                    });
+        }
 
         IntentFilter certFilter = new IntentFilter();
         certFilter.addAction(TelephonyManager.ACTION_SIM_CARD_STATE_CHANGED);
         certFilter.addAction(TelephonyManager.ACTION_SIM_APPLICATION_STATE_CHANGED);
-        if (mFeatureFlags.supportCarrierServicesForHsum()) {
-            mContext.registerReceiverAsUser(
-                    mIntentReceiver, UserHandle.of(ActivityManager.getCurrentUser()), certFilter,
-                    /* broadcastPermission= */ null, /* scheduler= */ null);
-        } else {
-            mContext.registerReceiver(mIntentReceiver, certFilter);
-        }
+        mContext.registerReceiverAsUser(
+                mIntentReceiver, UserHandle.of(ActivityManager.getCurrentUser()), certFilter,
+                /* broadcastPermission= */ null, /* scheduler= */ null);
 
         IntentFilter packageFilter = new IntentFilter();
         packageFilter.addAction(Intent.ACTION_PACKAGE_ADDED);
@@ -411,57 +436,70 @@ public class CarrierPrivilegesTracker extends Handler {
         // For package-related broadcasts, specify the data scheme for "package" to receive the
         // package name along with the broadcast
         packageFilter.addDataScheme("package");
-        if (mFeatureFlags.supportCarrierServicesForHsum()) {
-            mContext.registerReceiverAsUser(
-                    mIntentReceiver, UserHandle.of(ActivityManager.getCurrentUser()), packageFilter,
-                    /* broadcastPermission= */ null, /* scheduler= */ null);
-        } else {
-            mContext.registerReceiver(mIntentReceiver, packageFilter);
-        }
-
+        mContext.registerReceiverAsUser(
+                mIntentReceiver, UserHandle.of(ActivityManager.getCurrentUser()), packageFilter,
+                /* broadcastPermission= */ null, /* scheduler= */ null);
     }
 
-    @Override
-    public void handleMessage(Message msg) {
-        switch (msg.what) {
-            case ACTION_SIM_STATE_UPDATED: {
-                handleSimStateChanged(msg.arg1, msg.arg2);
+    private class MainThreadHandler extends Handler {
+        MainThreadHandler(@NonNull Looper looper) {
+            super(looper);
+        }
+
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case ACTION_SIM_STATE_UPDATED: {
+                    handleSimStateChanged(msg.arg1, msg.arg2);
+                }
                 break;
-            }
-            case ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED: {
-                String pkgName = (String) msg.obj;
-                handlePackageAddedReplacedOrChanged(pkgName);
+                case ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED: {
+                    String pkgName = (String) msg.obj;
+                    handlePackageAddedReplacedOrChanged(pkgName);
+                }
                 break;
-            }
-            case ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER: {
-                String pkgName = (String) msg.obj;
-                handlePackageRemovedOrDisabledByUser(pkgName);
+                case ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER: {
+                    String pkgName = (String) msg.obj;
+                    handlePackageRemovedOrDisabledByUser(pkgName);
+                }
                 break;
-            }
-            case ACTION_INITIALIZE_TRACKER: {
-                handleInitializeTracker();
+                case ACTION_SET_TEST_OVERRIDE_RULE: {
+                    String carrierPrivilegeRules = (String) msg.obj;
+                    handleSetTestOverrideRules(carrierPrivilegeRules);
+                }
                 break;
-            }
-            case ACTION_SET_TEST_OVERRIDE_RULE: {
-                String carrierPrivilegeRules = (String) msg.obj;
-                handleSetTestOverrideRules(carrierPrivilegeRules);
+                case ACTION_CLEAR_UICC_RULES: {
+                    handleClearUiccRules();
+                }
                 break;
-            }
-            case ACTION_CLEAR_UICC_RULES: {
-                handleClearUiccRules();
+                case ACTION_UICC_ACCESS_RULES_LOADED: {
+                    handleUiccAccessRulesLoaded();
+                }
                 break;
-            }
-            case ACTION_UICC_ACCESS_RULES_LOADED: {
-                handleUiccAccessRulesLoaded();
+                case ACTION_SET_TEST_OVERRIDE_CARRIER_SERVICE_PACKAGE: {
+                    String carrierServicePackage = (String) msg.obj;
+                    handleSetTestOverrideCarrierServicePackage(carrierServicePackage);
+                }
                 break;
-            }
-            case ACTION_SET_TEST_OVERRIDE_CARRIER_SERVICE_PACKAGE: {
-                String carrierServicePackage = (String) msg.obj;
-                handleSetTestOverrideCarrierServicePackage(carrierServicePackage);
+                case ACTION_INITIALIZE_TRACKER_DONE: {
+                    synchronized (CarrierPrivilegesTracker.this) {
+                        // now we are guaranteed that updated values are visible in this thread
+                    }
+                }
                 break;
-            }
-            default: {
-                Rlog.e(TAG, "Received unknown msg type: " + msg.what);
+                case ACTION_CARRIER_CONFIG_CHANGE: {
+                    handleCarrierConfigUpdated(msg.arg1, msg.arg2);
+                }
+                break;
+                case ACTION_DUMP: {
+                    DumpArgs dumpArgs = (DumpArgs) msg.obj;
+                    dumpInternal(dumpArgs.fd(), dumpArgs.pw(), dumpArgs.args());
+                    dumpArgs.latch().countDown();
+                }
+                break;
+                default: {
+                    Rlog.e(TAG, "Received unknown msg type: " + msg.what);
+                }
                 break;
             }
         }
@@ -554,7 +592,7 @@ public class CarrierPrivilegesTracker extends Handler {
 
     /** Called when UiccAccessRules has been loaded */
     public void onUiccAccessRulesLoaded() {
-        sendEmptyMessage(ACTION_UICC_ACCESS_RULES_LOADED);
+        mCurrentHandler.sendEmptyMessage(ACTION_UICC_ACCESS_RULES_LOADED);
     }
 
     private void handleClearUiccRules() {
@@ -592,15 +630,12 @@ public class CarrierPrivilegesTracker extends Handler {
 
         PackageInfo pkg;
         try {
-            return mFeatureFlags.supportCarrierServicesForHsum()
-                        ? mPackageManager.getPackageInfoAsUser(
-                                pkgName,
-                                INSTALLED_PACKAGES_QUERY_FLAGS,
-                                ActivityManager.getCurrentUser())
-                        : mPackageManager.getPackageInfo(
-                                pkgName, INSTALLED_PACKAGES_QUERY_FLAGS);
+            return mPackageManager.getPackageInfoAsUser(
+                    pkgName,
+                    INSTALLED_PACKAGES_QUERY_FLAGS,
+                    ActivityManager.getCurrentUser());
         } catch (NameNotFoundException e) {
-            Rlog.e(TAG, "Error getting installed package: " + pkgName, e);
+            Rlog.w(TAG, "Error getting installed package: " + pkgName, e);
             return null;
         }
     }
@@ -698,9 +733,7 @@ public class CarrierPrivilegesTracker extends Handler {
         List<PackageInfo> installedPackages =
                 mPackageManager.getInstalledPackagesAsUser(
                         INSTALLED_PACKAGES_QUERY_FLAGS,
-                        mFeatureFlags.supportCarrierServicesForHsum()
-                                ? ActivityManager.getCurrentUser()
-                                : UserHandle.SYSTEM.getIdentifier());
+                        ActivityManager.getCurrentUser());
         for (PackageInfo pkg : installedPackages) {
             updateCertHashHashesForPackage(pkg);
             // This may be unnecessary before initialization, but invalidate the cache all the time
@@ -791,6 +824,9 @@ public class CarrierPrivilegesTracker extends Handler {
         Set<String> carrierServiceEligiblePackages = new ArraySet<>();
         Set<String> privilegedPackageNames = new ArraySet<>();
         Set<Integer> privilegedUids = new ArraySet<>();
+        int simPrivilegedPackageCount = 0;
+        int configPrivilegedPackageCount = 0;
+
         for (Map.Entry<String, Set<Integer>> e : mInstalledPackageCertHashes.entrySet()) {
             if (!isPackageMaybePrivileged(e.getKey(), e.getValue())) continue;
 
@@ -798,16 +834,27 @@ public class CarrierPrivilegesTracker extends Handler {
 
             final int priv = getPackagePrivilegedStatus(e.getKey(), fullCerts);
             switch (priv) {
-                case PACKAGE_PRIVILEGED_FROM_SIM:
-                case PACKAGE_PRIVILEGED_FROM_CARRIER_SERVICE_TEST_OVERRIDE: // fallthrough
+                case PACKAGE_PRIVILEGED_FROM_SIM: // fallthrough
+                case PACKAGE_PRIVILEGED_FROM_CARRIER_SERVICE_TEST_OVERRIDE:
                     carrierServiceEligiblePackages.add(e.getKey());
-                    // fallthrough
+                    simPrivilegedPackageCount++;
+                    break;
                 case PACKAGE_PRIVILEGED_FROM_CARRIER_CONFIG:
-                    privilegedPackageNames.add(e.getKey());
-                    privilegedUids.addAll(
-                            getUidsForPackage(e.getKey(), /* invalidateCache= */ false));
+                    configPrivilegedPackageCount++;
+                    break;
+                default:
+                    continue;
             }
+
+            privilegedPackageNames.add(e.getKey());
+            privilegedUids.addAll(
+                    getUidsForPackage(e.getKey(), /* invalidateCache= */ false));
         }
+
+        TelephonyStatsLog.write(TelephonyStatsLog.CARRIER_PRIVILEGES_REPORTED,
+                mPhone.getSpecificCarrierId(),
+                simPrivilegedPackageCount,
+                configPrivilegedPackageCount);
 
         return new PrivilegedPackageInfo(
                 privilegedPackageNames,
@@ -904,9 +951,7 @@ public class CarrierPrivilegesTracker extends Handler {
     private int getPackageUid(@Nullable String pkgName) {
         int uid = Process.INVALID_UID;
         try {
-            uid = mFeatureFlags.supportCarrierServicesForHsum()
-                    ? mPackageManager.getPackageUidAsUser(pkgName, ActivityManager.getCurrentUser())
-                    : mPackageManager.getPackageUid(pkgName, /* flags= */0);
+            uid = mPackageManager.getPackageUidAsUser(pkgName, ActivityManager.getCurrentUser());
         } catch (NameNotFoundException e) {
             Rlog.e(TAG, "Unable to find uid for package " + pkgName);
         }
@@ -914,9 +959,67 @@ public class CarrierPrivilegesTracker extends Handler {
     }
 
     /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what) {
+        return Message.obtain(null, what);
+    }
+
+    /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what, @Nullable Object obj) {
+        return Message.obtain(null, what, obj);
+    }
+
+    /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what, int arg1, int arg2) {
+        return Message.obtain(null, what, arg1, arg2);
+    }
+
+    /**
+     * Ensure that all messages are always removed.
+     */
+    private void removeMessages(int what) {
+        mCurrentHandler.removeMessages(what);
+        if (mCurrentHandler != mMainThreadHandler) {
+            mMainThreadHandler.removeMessages(what);
+        }
+    }
+
+    private record DumpArgs(
+            @NonNull FileDescriptor fd,
+            @NonNull PrintWriter pw,
+            @NonNull String[] args,
+            @NonNull CountDownLatch latch) {}
+
+    /**
      * Dump the local log buffer and other internal state of CarrierPrivilegesTracker.
      */
     public void dump(@NonNull FileDescriptor fd, @NonNull PrintWriter pw, @NonNull String[] args) {
+        if (mMainThreadHandler.getLooper().isCurrentThread()) {
+            dumpInternal(fd, pw, args);
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        mMainThreadHandler.sendMessage(
+                obtainMessage(ACTION_DUMP, new DumpArgs(fd, pw, args, latch)));
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                pw.println("CarrierPrivilegesTracker - dump timed out");
+            }
+        } catch (InterruptedException e) {
+            pw.println("CarrierPrivilegesTracker - dump interrupted");
+        }
+    }
+
+    private void dumpInternal(@NonNull FileDescriptor fd, @NonNull PrintWriter pw,
+            @NonNull String[] args) {
         pw.println("CarrierPrivilegesTracker - phoneId: " + mPhone.getPhoneId());
         pw.println("CarrierPrivilegesTracker - Log Begin ----");
         mLocalLog.dump(fd, pw, args);
@@ -1107,25 +1210,19 @@ public class CarrierPrivilegesTracker extends Handler {
         // Do the PackageManager queries before we take the lock, as these are the longest-running
         // pieces of this method and don't depend on the set of carrier apps.
         List<ResolveInfo> resolveInfos = new ArrayList<>();
-        if (mFeatureFlags.supportCarrierServicesForHsum()) {
-            resolveInfos.addAll(
-                    mPackageManager.queryBroadcastReceiversAsUser(
-                            intent, /* flags= */ 0, ActivityManager.getCurrentUser()));
-            resolveInfos.addAll(
-                    mPackageManager.queryIntentActivitiesAsUser(
-                            intent, /* flags= */ 0, ActivityManager.getCurrentUser()));
-            resolveInfos.addAll(
-                    mPackageManager.queryIntentServicesAsUser(
-                            intent, /* flags= */ 0, ActivityManager.getCurrentUser()));
-            resolveInfos.addAll(
-                    mPackageManager.queryIntentContentProvidersAsUser(
-                            intent, /* flags= */ 0, ActivityManager.getCurrentUser()));
-        } else {
-            resolveInfos.addAll(mPackageManager.queryBroadcastReceivers(intent, 0));
-            resolveInfos.addAll(mPackageManager.queryIntentActivities(intent, 0));
-            resolveInfos.addAll(mPackageManager.queryIntentServices(intent, 0));
-            resolveInfos.addAll(mPackageManager.queryIntentContentProviders(intent, 0));
-        }
+        resolveInfos.addAll(
+                mPackageManager.queryBroadcastReceiversAsUser(
+                        intent, /* flags= */ 0, ActivityManager.getCurrentUser()));
+        resolveInfos.addAll(
+                mPackageManager.queryIntentActivitiesAsUser(
+                        intent, /* flags= */ 0, ActivityManager.getCurrentUser()));
+        resolveInfos.addAll(
+                mPackageManager.queryIntentServicesAsUser(
+                        intent, /* flags= */ 0, ActivityManager.getCurrentUser()));
+        resolveInfos.addAll(
+                mPackageManager.queryIntentContentProvidersAsUser(
+                        intent, /* flags= */ 0, ActivityManager.getCurrentUser()));
+
 
         // Now actually check which of the resolved packages have carrier privileges.
         mPrivilegedPackageInfoLock.readLock().lock();
@@ -1160,14 +1257,10 @@ public class CarrierPrivilegesTracker extends Handler {
     @NonNull
     private Pair<String, Integer> getCarrierService(@NonNull Set<String> simPrivilegedPackages) {
         List<ResolveInfo> carrierServiceResolveInfos =
-                mFeatureFlags.supportCarrierServicesForHsum()
-                        ? mPackageManager.queryIntentServicesAsUser(
-                                new Intent(CarrierService.CARRIER_SERVICE_INTERFACE),
-                                /* flags= */ 0,
-                                ActivityManager.getCurrentUser())
-                        : mPackageManager.queryIntentServices(
-                                new Intent(CarrierService.CARRIER_SERVICE_INTERFACE),
-                                /* flags= */ 0);
+                mPackageManager.queryIntentServicesAsUser(
+                        new Intent(CarrierService.CARRIER_SERVICE_INTERFACE),
+                        /* flags= */ 0,
+                        ActivityManager.getCurrentUser());
         String carrierServicePackageName = null;
         for (ResolveInfo resolveInfo : carrierServiceResolveInfos) {
             String packageName = getPackageName(resolveInfo);
@@ -1188,13 +1281,9 @@ public class CarrierPrivilegesTracker extends Handler {
 
     private @PackageManager.EnabledState int getApplicationEnabledSetting(
             @NonNull String packageName) {
-        if (mFeatureFlags.supportCarrierServicesForHsum()) {
-            return mContext.createContextAsUser(
-                            UserHandle.of(ActivityManager.getCurrentUser()), /* flags= */ 0)
-                    .getPackageManager()
-                    .getApplicationEnabledSetting(packageName);
-        } else {
-            return mPackageManager.getApplicationEnabledSetting(packageName);
-        }
+        return mContext.createContextAsUser(
+                        UserHandle.of(ActivityManager.getCurrentUser()), /* flags= */ 0)
+                .getPackageManager()
+                .getApplicationEnabledSetting(packageName);
     }
 }

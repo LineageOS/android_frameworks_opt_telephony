@@ -161,7 +161,7 @@ public class EmergencyStateTracker {
     private final Runnable mExitEcmRunnable = () -> exitEmergencyCallbackMode(
             STOP_REASON_TIMER_EXPIRED);
     // Tracks emergency calls by callId that have reached {@link Call.State#ACTIVE}.
-    private final Set<android.telecom.Connection> mActiveEmergencyCalls = new ArraySet<>();
+    private final ArraySet<android.telecom.Connection> mActiveEmergencyCalls = new ArraySet<>();
     private Phone mPhone;
     // Tracks ongoing emergency connection to handle a second emergency call
     private android.telecom.Connection mOngoingConnection;
@@ -178,6 +178,7 @@ public class EmergencyStateTracker {
     private boolean mSentEmergencyCallState;
     private android.telecom.Connection mNormalRoutingEmergencyConnection;
     private boolean mIsEmergencyCallWaitingForEmergencyModeCompletion;
+    private boolean mIsCallInEmergencyMode;
 
     /** For emergency SMS */
     private final Set<String> mOngoingEmergencySmsIds = new ArraySet<>();
@@ -187,6 +188,7 @@ public class EmergencyStateTracker {
     // For tracking the emergency SMS callback mode.
     private boolean mIsInScbm;
     private boolean mIsEmergencySmsStartedDuringScbm;
+    private boolean mIsSmsInEmergencyMode;
 
     private CompletableFuture<Boolean> mEmergencyTransportChangedFuture;
     private final Object mRegistrantidentifier = new Object();
@@ -322,8 +324,7 @@ public class EmergencyStateTracker {
                         // Therefore, based on the emergency registration result and current
                         // subscription status, the current phone is not available for an emergency
                         // call, so we check if an emergency call is possible through cross stack.
-                        if (mFeatureFlags.performCrossStackRedialCheckForEmergencyCall()
-                                && mLastEmergencyRegistrationResult == null
+                        if (mLastEmergencyRegistrationResult == null
                                 && mPhone != null
                                 && !SubscriptionManager.isValidSubscriptionId(mPhone.getSubId())
                                 && needToSwitchPhone(mPhone)) {
@@ -347,7 +348,13 @@ public class EmergencyStateTracker {
                     } else if (emergencyType == EMERGENCY_TYPE_SMS) {
                         if (mPhone != null && mSmsPhone != null) {
                             if (mIsEmergencyCallStartedDuringEmergencySms) {
-                                if (!isSamePhone(mPhone, mSmsPhone) || !isInScbm()) {
+                                if (!isSamePhone(mPhone, mSmsPhone)) {
+                                    exitEmergencyMode(mSmsPhone, emergencyType);
+                                    completeEmergencyMode(emergencyType,
+                                            DisconnectCause.OUTGOING_EMERGENCY_CALL_PLACED);
+                                    exitEmergencySmsCallbackMode(
+                                            STOP_REASON_OUTGOING_EMERGENCY_CALL_INITIATED);
+                                } else if (!isInScbm()) {
                                     // Clear call phone temporarily to exit the emergency mode
                                     // if the emergency call is started.
                                     Phone phone = mPhone;
@@ -355,12 +362,6 @@ public class EmergencyStateTracker {
                                     exitEmergencyMode(mSmsPhone, emergencyType);
                                     // Restore call phone for further use.
                                     mPhone = phone;
-                                    if (!isSamePhone(mPhone, mSmsPhone)) {
-                                        completeEmergencyMode(emergencyType,
-                                                DisconnectCause.OUTGOING_EMERGENCY_CALL_PLACED);
-                                        exitEmergencySmsCallbackMode(
-                                                STOP_REASON_OUTGOING_EMERGENCY_CALL_INITIATED);
-                                    }
                                 } else {
                                     completeEmergencyMode(emergencyType);
                                     mIsEmergencyCallStartedDuringEmergencySms = false;
@@ -641,6 +642,17 @@ public class EmergencyStateTracker {
     }
 
     /**
+     * Checks whether the specified {@link android.telecom.Connection} object is being managed
+     * as an active call.
+     *
+     * @param c the {@link android.telecom.Connection} object to check
+     * @return {@code true} if the connection is managed as an active call, {@code false} otherwise.
+     */
+    public boolean hasActiveCall(@NonNull android.telecom.Connection c) {
+        return mActiveEmergencyCalls.contains(c);
+    }
+
+    /**
      * Starts the process of an emergency call.
      *
      * <p>
@@ -760,9 +772,13 @@ public class EmergencyStateTracker {
         boolean wasActive = mActiveEmergencyCalls.remove(c);
 
         if (Objects.equals(mOngoingConnection, c)) {
-            mOngoingConnection = null;
+            if (mActiveEmergencyCalls.isEmpty()) {
+                mOngoingConnection = null;
+                sendEmergencyCallStateChange(mPhone, false);
+            } else {
+                mOngoingConnection = mActiveEmergencyCalls.valueAt(0);
+            }
             mOngoingCallProperties = 0;
-            sendEmergencyCallStateChange(mPhone, false);
             unregisterForVoiceRegStateOrRatChanged();
         }
 
@@ -892,17 +908,6 @@ public class EmergencyStateTracker {
         setEmergencyModeInProgress(true);
 
         Message m = mHandler.obtainMessage(msg, Integer.valueOf(emergencyType));
-        if (mIsTestEmergencyNumberForSms && emergencyType == EMERGENCY_TYPE_SMS) {
-            Rlog.d(TAG, "TestEmergencyNumber for " + emergencyTypeToString(emergencyType)
-                    + ": Skipping setting emergency mode on modem.");
-            // Send back a response for the command, but with null information
-            AsyncResult.forMessage(m, null, null);
-            // Ensure that we do not accidentally block indefinitely when trying to validate test
-            // emergency numbers
-            m.sendToTarget();
-            return;
-        }
-
         mWasEmergencyModeSetOnModem = true;
         phone.setEmergencyMode(mode, m);
     }
@@ -940,22 +945,31 @@ public class EmergencyStateTracker {
     private void completeEmergencyMode(@EmergencyType int emergencyType,
             @DisconnectCauses int result) {
         CompletableFuture<Integer> emergencyModeFuture = null;
+        Phone phone = null;
 
         if (emergencyType == EMERGENCY_TYPE_CALL) {
             emergencyModeFuture = mCallEmergencyModeFuture;
 
             if (result != DisconnectCause.NOT_DISCONNECTED) {
                 clearEmergencyCallInfo();
+            } else {
+                phone = mPhone;
             }
         } else if (emergencyType == EMERGENCY_TYPE_SMS) {
             emergencyModeFuture = mSmsEmergencyModeFuture;
 
             if (result != DisconnectCause.NOT_DISCONNECTED) {
                 clearEmergencySmsInfo();
+            } else {
+                phone = mSmsPhone;
             }
         }
 
         if (emergencyModeFuture != null && !emergencyModeFuture.isDone()) {
+            if (phone != null) {
+                updateEmergencyModeChanged(phone, emergencyType, true);
+            }
+
             emergencyModeFuture.complete(result);
         }
     }
@@ -1014,12 +1028,14 @@ public class EmergencyStateTracker {
                 // Waits for exiting the emergency mode until the emergency SMS is ended.
                 Rlog.i(TAG, "exitEmergencyMode: waits for emergency SMS end.");
                 setIsInEmergencyCall(false);
+                updateEmergencyModeChanged(phone, emergencyType, false);
                 return;
             }
         } else if (emergencyType == EMERGENCY_TYPE_SMS) {
             if (mPhone != null && isSamePhone(phone, mPhone)) {
                 // Waits for exiting the emergency mode until the emergency call is ended.
                 Rlog.i(TAG, "exitEmergencyMode: waits for emergency call end.");
+                updateEmergencyModeChanged(phone, emergencyType, false);
                 return;
             }
         }
@@ -1040,11 +1056,13 @@ public class EmergencyStateTracker {
             // Ensure that we do not accidentally block indefinitely when trying to validate
             // the exit condition.
             m.sendToTarget();
+            updateEmergencyModeChanged(phone, emergencyType, false);
             return;
         }
 
         mWasEmergencyModeSetOnModem = false;
         phone.exitEmergencyMode(m);
+        updateEmergencyModeChanged(phone, emergencyType, false);
     }
 
     /** Returns last {@link EmergencyRegistrationResult} as set by {@code setEmergencyMode()}. */
@@ -1128,6 +1146,11 @@ public class EmergencyStateTracker {
             if (emergencyType == EMERGENCY_TYPE_CALL) {
                 phone = mPhone;
             } else if (emergencyType == EMERGENCY_TYPE_SMS) {
+                if (!mActiveEmergencyCalls.isEmpty() || mOngoingConnection != null) {
+                    Rlog.i(TAG, "onEmergencyTransportChanged: Emergency call in progress. "
+                            + "Prioritizing emergency call, skipping SMS emergency mode set.");
+                    return;
+                }
                 phone = mSmsPhone;
             }
 
@@ -1237,12 +1260,10 @@ public class EmergencyStateTracker {
         // APIs are deprecated. Replace this logic with a check that utilizes the domain parameter
         // to determine ECBM and SCBM support.
         if (forEcbm) {
-            if (mFeatureFlags.disableEcbmBasedOnRat()) {
-                if ((mEmergencyCallPhoneType == PhoneConstants.PHONE_TYPE_GSM)
-                        || (mEmergencyCallPhoneType == PhoneConstants.PHONE_TYPE_NONE)) {
-                    Rlog.d(TAG, "ecbmUnavailableRat");
-                    return false;
-                }
+            if ((mEmergencyCallPhoneType == PhoneConstants.PHONE_TYPE_GSM)
+                    || (mEmergencyCallPhoneType == PhoneConstants.PHONE_TYPE_NONE)) {
+                Rlog.d(TAG, "ecbmUnavailableRat");
+                return false;
             }
         }
 
@@ -1731,13 +1752,17 @@ public class EmergencyStateTracker {
         // Remove pending message if present.
         mHandler.removeMessages(MSG_EXIT_SCBM);
 
-        if (isInScbm()) {
+        boolean wasInScbm = isInScbm();
+        if (wasInScbm) {
             Rlog.i(TAG, "exit SCBM");
             mSmsPhone.stopEmergencyCallbackMode(EMERGENCY_CALLBACK_MODE_SMS, reason);
             setIsInScbm(false);
         }
 
         if (mOngoingEmergencySmsIds.isEmpty()) {
+            if (wasInScbm) {
+                updateEmergencyModeChanged(mSmsPhone, EMERGENCY_TYPE_SMS, false);
+            }
             mIsTestEmergencyNumberForSms = false;
             mSmsPhone = null;
         }
@@ -2332,7 +2357,7 @@ public class EmergencyStateTracker {
      * @param state the new call state
      */
     public void onNormalRoutingEmergencyCallStateChanged(android.telecom.Connection c,
-            @android.telecom.Connection.ConnectionState int state) {
+            /*@android.telecom.Connection.ConnectionState*/ int state) {
         if (c != mNormalRoutingEmergencyConnection) return;
 
         // If the call is connected, we don't need to monitor incoming call any more.
@@ -2445,5 +2470,38 @@ public class EmergencyStateTracker {
                 return satelliteController.shouldTurnOffCarrierSatelliteForEmergencyCall();
             }
         }
+    }
+
+    private void updateEmergencyModeChanged(@NonNull Phone phone,
+            @EmergencyType int emergencyType, boolean emergencyModeEntered) {
+        if (emergencyType == EMERGENCY_TYPE_CALL) {
+            mIsCallInEmergencyMode = notifyEmergencyModeChanged(phone,
+                    TelephonyManager.DOMAIN_SELECTION_EMERGENCY_TYPE_CALL,
+                    mIsCallInEmergencyMode, emergencyModeEntered, "Call");
+        } else if (emergencyType == EMERGENCY_TYPE_SMS) {
+            mIsSmsInEmergencyMode = notifyEmergencyModeChanged(phone,
+                    TelephonyManager.DOMAIN_SELECTION_EMERGENCY_TYPE_SMS,
+                    mIsSmsInEmergencyMode, emergencyModeEntered, "SMS");
+        }
+    }
+
+    /** Returns the current emergency mode status. */
+    private boolean notifyEmergencyModeChanged(@NonNull Phone phone,
+            @TelephonyManager.DomainSelectionEmergencyType int type,
+            boolean isInEmergencyMode, boolean emergencyModeEntered, String typeTag) {
+        if (!mFeatureFlags.domainSelectionEmergencyModeNotification()) {
+            return isInEmergencyMode;
+        }
+
+        if (emergencyModeEntered != isInEmergencyMode) {
+            Rlog.d(TAG, "notifyEmergencyModeChanged: " + typeTag
+                    + " emergency mode " + (emergencyModeEntered ? "entered" : "exited"));
+            if (emergencyModeEntered) {
+                phone.notifyDomainSelectionEmergencyModeEntered(type);
+            } else {
+                phone.notifyDomainSelectionEmergencyModeExited(type);
+            }
+        }
+        return emergencyModeEntered;
     }
 }

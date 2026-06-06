@@ -54,7 +54,7 @@ import java.util.Map;
 /**
  * This contains Carrier specific logic based on the states/events
  * managed in ServiceStateTracker.
- * {@hide}
+ * @hide
  */
 public class CarrierServiceStateTracker extends Handler {
     private static final String LOG_TAG = "CSST";
@@ -716,9 +716,13 @@ public class CarrierServiceStateTracker extends Handler {
          */
         private Notification.Action createDoNotShowAgainAction(Context c) {
             Intent broadcastIntent = new Intent(ACTION_NEVER_ASK_AGAIN);
-            if (mFeatureFlags.immediatelyProcessDoNotShowAgainBroadcast()) {
-                // Ensure immediate delivery of the broadcast to the receiver!
-                broadcastIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            // Ensure immediate delivery of the broadcast to the receiver!
+            broadcastIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            // Make the intent explicit to ensure delivery to our context-registered
+            // NotificationActionReceiver, as implicit broadcasts are not reliable.
+            if (mPhone != null && mPhone.getContext() != null
+                    && !mPhone.getContext().getPackageName().isEmpty()) {
+                broadcastIntent.setPackage(mPhone.getContext().getPackageName());
             }
             final PendingIntent pendingIntent = PendingIntent.getBroadcast(
                     c,
@@ -726,7 +730,7 @@ public class CarrierServiceStateTracker extends Handler {
                     broadcastIntent,
                     PendingIntent.FLAG_IMMUTABLE);
             CharSequence text = "Do Not Ask Again";
-            if (c != null && mFeatureFlags.dynamicDoNotAskAgainText()) {
+            if (c != null) {
                 text = c.getText(com.android.internal.R.string.emergency_calling_do_not_show_again);
             }
             return new Notification.Action.Builder(null, text, pendingIntent).build();

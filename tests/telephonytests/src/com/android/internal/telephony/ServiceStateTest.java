@@ -387,6 +387,47 @@ public class ServiceStateTest extends TestCase {
     }
 
     @SmallTest
+    public void testDuplexMode_SupplementalLinksNgran() {
+        ServiceState ss = new ServiceState();
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
+                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                .build();
+        ss.addNetworkRegistrationInfo(nri);
+        ss.setChannelNumber(144400); // band n29, SDL
+        assertEquals(ServiceState.DUPLEX_MODE_UNKNOWN, ss.getDuplexMode());
+    }
+
+    @SmallTest
+    public void testDuplexMode_FddChannelNgran() {
+        ServiceState ss = new ServiceState();
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
+                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                .build();
+        ss.addNetworkRegistrationInfo(nri);
+        ss.setChannelNumber(432000); // band n1
+
+        assertEquals(ServiceState.DUPLEX_MODE_FDD, ss.getDuplexMode());
+    }
+
+    @SmallTest
+    public void testDuplexMode_TddChannelNgran() {
+        ServiceState ss = new ServiceState();
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
+                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                .build();
+        ss.addNetworkRegistrationInfo(nri);
+        ss.setChannelNumber(402000); // band n34
+
+        assertEquals(ServiceState.DUPLEX_MODE_TDD, ss.getDuplexMode());
+    }
+
+    @SmallTest
     public void testCreateLocationInfoSanitizedCopy() {
         ServiceState ss = new ServiceState();
         NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()

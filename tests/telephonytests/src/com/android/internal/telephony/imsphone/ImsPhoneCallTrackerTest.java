@@ -48,6 +48,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
+import static org.junit.Assume.assumeFalse;
+import static org.junit.Assume.assumeTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.any;
@@ -70,6 +72,7 @@ import static org.mockito.Mockito.when;
 import android.annotation.Nullable;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.NetworkStats;
@@ -95,6 +98,7 @@ import android.telephony.ims.ImsMmTelManager;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsStreamMediaProfile;
 import android.telephony.ims.ProvisioningManager;
+import android.telephony.ims.RegistrationManager;
 import android.telephony.ims.RtpHeaderExtensionType;
 import android.telephony.ims.SrvccCall;
 import android.telephony.ims.aidl.IImsTrafficSessionCallback;
@@ -124,6 +128,7 @@ import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.SrvccConnection;
+import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.d2d.RtpTransport;
 import com.android.internal.telephony.imsphone.ImsPhoneCallTracker.VtDataUsageProvider;
@@ -174,6 +179,8 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     private ImsPhoneCallTracker.ConnectorFactory mConnectorFactory;
     private CommandsInterface mMockCi;
     private CarrierConfigManager.CarrierConfigChangeListener mCarrierConfigChangeListener;
+    private RegistrationManager.RegistrationCallback mRegistrationCallback;
+    private RegistrationManager.RegistrationCallback mEmergencyRegistrationCallback;
 
     private final Executor mExecutor = Runnable::run;
 
@@ -229,6 +236,8 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         mImsConfig = mock(ImsConfig.class);
         mVtDataUsageProviderCb = mock(INetworkStatsProviderCallback.class);
         mConnectorFactory = mock(ImsPhoneCallTracker.ConnectorFactory.class);
+        mRegistrationCallback = mock(RegistrationManager.RegistrationCallback.class);
+        mEmergencyRegistrationCallback = mock(RegistrationManager.RegistrationCallback.class);
         mImsCallProfile.mCallExtras = mBundle;
         mImsCall = spy(new ImsCall(mContext, mImsCallProfile));
         mSecondImsCall = spy(new ImsCall(mContext, mImsCallProfile));
@@ -241,6 +250,9 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         doReturn(mImsCallProfile).when(mImsManager).createCallProfile(anyInt(), anyInt());
         mContextFixture.addSystemFeature(PackageManager.FEATURE_TELEPHONY_IMS);
 
+        doReturn(mRegistrationCallback).when(mImsPhone).getImsMmTelRegistrationCallback();
+        doReturn(mEmergencyRegistrationCallback).when(mImsPhone)
+                .getImsMmTelEmergencyRegistrationCallback();
         doReturn(new SubscriptionInfoInternal.Builder().setSimSlotIndex(0).setId(1).build())
                 .when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());
 
@@ -278,9 +290,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
             return mMockConnector;
         }).when(mConnectorFactory).create(any(), anyInt(), anyString(), any(), any());
 
-        doReturn(false)
-                .when(mFeatureFlags).updateImsServiceByGatheringProvisioningChanges();
-
         // Capture CarrierConfigChangeListener to emulate the carrier config change notification
         ArgumentCaptor<CarrierConfigManager.CarrierConfigChangeListener> listenerArgumentCaptor =
                 ArgumentCaptor.forClass(CarrierConfigManager.CarrierConfigChangeListener.class);
@@ -310,6 +319,10 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         verify(mMockConnector).connect();
         mConnectorListener.connectionReady(mImsManager, SUB_0);
 
+        verify(mImsManager).addRegistrationCallback(eq(mRegistrationCallback), any());
+        verify(mImsManager).addEmergencyRegistrationCallbackForSubscription(
+                any(), eq(SUB_0));
+
         final ArgumentCaptor<ProvisioningManager.Callback> configCallbackCaptor =
                 ArgumentCaptor.forClass(ProvisioningManager.Callback.class);
         verify(mImsConfig).addConfigCallback(configCallbackCaptor.capture());
@@ -330,6 +343,20 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         mBundle = null;
         mVtDataUsageProvider = null;
         super.tearDown();
+    }
+
+    @Test
+    @SmallTest
+    public void testStartListeningForCalls_IllegalStateException() throws Exception {
+        doThrow(new IllegalStateException("subId mismatch")).when(mImsManager)
+                .addEmergencyRegistrationCallbackForSubscription(any(), anyInt());
+
+        try {
+            // Should not throw exception
+            mCTUT.startListeningForCalls(SUB_0);
+        } catch (Exception e) {
+            fail("Exception not expected: " + e.getMessage());
+        }
     }
 
     @Test
@@ -506,6 +533,22 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testEcbmExitNotifiesConnections() throws Exception {
+        // Create a mock connection
+        ImsPhoneConnection mockConnection = mock(ImsPhoneConnection.class);
+        mCTUT.mForegroundCall.addConnection(mockConnection);
+
+        // Send ECBM exit intent
+        Intent intent = new Intent(TelephonyIntents.ACTION_EMERGENCY_CALLBACK_MODE_CHANGED);
+        intent.putExtra(TelephonyManager.EXTRA_PHONE_IN_ECM_STATE, false);
+        mBroadcastReceiver.onReceive(mContext, intent);
+
+        // Verify connection is notified
+        verify(mockConnection).onExitedEcmMode();
+    }
+
+    @Test
+    @SmallTest
     public void testCarrierConfigSentBeforeReadyAndCrash() throws Exception {
         // move to ImsService unavailable state.
         mConnectorListener.connectionUnavailable(FeatureConnector.UNAVAILABLE_REASON_DISCONNECTED);
@@ -528,7 +571,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testImsMTCall() {
-        ImsPhoneConnection connection = setupRingingConnection();
+        ImsPhoneConnection connection = setupRingingConnection(null /* imsCallSession */);
         assertEquals(android.telecom.Connection.VERIFICATION_STATUS_PASSED,
                 connection.getNumberVerificationStatus());
     }
@@ -536,7 +579,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testImsMTCallMissed() {
-        ImsPhoneConnection connection = setupRingingConnection();
+        ImsPhoneConnection connection = setupRingingConnection(null /* imsCallSession */);
         mImsCallListener.onCallTerminated(connection.getImsCall(),
                 new ImsReasonInfo(ImsReasonInfo.CODE_USER_TERMINATED_BY_REMOTE, 0));
         assertEquals(DisconnectCause.INCOMING_MISSED, connection.getDisconnectCause());
@@ -545,7 +588,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testImsMTCallRejected() {
-        ImsPhoneConnection connection = setupRingingConnection();
+        ImsPhoneConnection connection = setupRingingConnection(null /* imsCallSession */);
         connection.onHangupLocal();
         mImsCallListener.onCallTerminated(connection.getImsCall(),
                 new ImsReasonInfo(ImsReasonInfo.CODE_SIP_REQUEST_TIMEOUT, 0));
@@ -555,7 +598,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testRejectedElsewhereIsRejected() {
-        ImsPhoneConnection connection = setupRingingConnection();
+        ImsPhoneConnection connection = setupRingingConnection(null /* imsCallSession */);
         mImsCallListener.onCallTerminated(connection.getImsCall(),
                 new ImsReasonInfo(ImsReasonInfo.CODE_REJECTED_ELSEWHERE, 0));
         assertEquals(DisconnectCause.INCOMING_REJECTED, connection.getDisconnectCause());
@@ -564,20 +607,41 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testRemoteCallDeclineIsRejected() {
-        ImsPhoneConnection connection = setupRingingConnection();
+        ImsPhoneConnection connection = setupRingingConnection(null /* imsCallSession */);
         mImsCallListener.onCallTerminated(connection.getImsCall(),
                 new ImsReasonInfo(ImsReasonInfo.CODE_REMOTE_CALL_DECLINE, 0));
         assertEquals(DisconnectCause.INCOMING_REJECTED, connection.getDisconnectCause());
     }
 
-    private ImsPhoneConnection setupRingingConnection() {
+    @Test
+    @SmallTest
+    public void testVtLowCallBatteryCallDisconnect() throws Exception {
+        // Set up mocks for testing low battery video call decline
+        doReturn(true).when(mImsCall).isVideoCall();
+        IImsCallSession imsCallSession = mock(IImsCallSession.class);
+        mImsCallProfile.setCallExtraBoolean(ImsCallProfile.EXTRA_LOW_BATTERY, true);
+        when(imsCallSession.getCallProfile()).thenReturn(mImsCallProfile);
+        mCTUT.setShouldAllowVtCallsInLowBatteryForTesting(false);
+
+        ImsPhoneConnection connection = setupRingingConnection(imsCallSession);
+
+        // Verify that the call was rejected and the disconnect cause is INCOMING_AUTO_REJECTED,
+        verify(mImsCall).reject(ImsReasonInfo.CODE_USER_DECLINE);
+        assertEquals(DisconnectCause.INCOMING_AUTO_REJECTED, connection.getDisconnectCause());
+    }
+
+    private ImsPhoneConnection setupRingingConnection(IImsCallSession imsCallSession) {
+        if (imsCallSession == null) {
+            imsCallSession = mock(IImsCallSession.class);
+        }
         mImsCallProfile.setCallerNumberVerificationStatus(
                 ImsCallProfile.VERIFICATION_STATUS_PASSED);
         assertEquals(PhoneConstants.State.IDLE, mCTUT.getState());
         assertFalse(mCTUT.mRingingCall.isRinging());
         // mock a MT call
-        mMmTelListener.onIncomingCall(mock(IImsCallSession.class), null, Bundle.EMPTY);
-        verify(mImsPhone, times(1)).notifyNewRingingConnection((Connection) any());
+        mMmTelListener.onIncomingCall(imsCallSession, null, Bundle.EMPTY);
+        verify(mImsPhone, times(1))
+                .notifyNewRingingConnection((Connection) any());
         verify(mImsPhone, times(1)).notifyIncomingRing();
         assertEquals(PhoneConstants.State.RINGING, mCTUT.getState());
         assertTrue(mCTUT.mRingingCall.isRinging());
@@ -793,7 +857,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         assertEquals(PhoneConstants.State.IDLE, mCTUT.getState());
         try {
             // ensure new calls are not blocked by any lingering state after crash.
-            mCTUT.checkForDialIssues();
+            mCTUT.checkForDialIssues(false);
         } catch (CallStateException e) {
             fail("checkForDialIssues should not generate a CallStateException: " + e.getMessage());
         }
@@ -883,7 +947,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         assertEquals(PhoneConstants.State.IDLE, mCTUT.getState());
         try {
             // ensure new calls are not blocked by any lingering state after crash.
-            mCTUT.checkForDialIssues();
+            mCTUT.checkForDialIssues(false);
         } catch (CallStateException e) {
             fail("checkForDialIssues should not generate a CallStateException: " + e.getMessage());
         }
@@ -1480,8 +1544,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSipRequestCancelled() {
-        doReturn(true).when(mFeatureFlags).remapDisconnectCauseSipRequestCancelled();
-
         assertEquals(DisconnectCause.NORMAL,
                 mCTUT.getDisconnectCauseFromReasonInfo(
                         new ImsReasonInfo(ImsReasonInfo.CODE_SIP_REQUEST_CANCELLED, 0),
@@ -1560,6 +1622,19 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         mCTUT.hangup(connection);
         mImsCallListener.onCallTerminated(imsCall,
                 new ImsReasonInfo(ImsReasonInfo.CODE_USER_TERMINATED, 0));
+    }
+
+    @Test
+    @SmallTest
+    public void testTriggerNotifyAnbrNoActiveCall() throws Exception {
+        logd("ImsPhoneCallTracker testTriggerNotifyAnbrNoActiveCall");
+
+        // Ensure no calls are active
+        assertEquals(PhoneConstants.State.IDLE, mCTUT.getState());
+
+        mCTUT.triggerNotifyAnbr(1, 1, 24400);
+
+        verify(mImsCall, never()).callSessionNotifyAnbr(anyInt(), anyInt(), anyInt());
     }
 
     /**
@@ -2540,7 +2615,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     @Test
     public void testUpdateImsCallStatusIncoming() throws Exception {
         // Incoming call
-        ImsPhoneConnection connection = setupRingingConnection();
+        ImsPhoneConnection connection = setupRingingConnection(null /* imsCallSession */);
 
         verify(mImsPhone, times(1)).updateImsCallStatus(any(), any());
 
@@ -2622,7 +2697,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     @Test
     public void testUpdateImsCallStatusSrvccCompleted() throws Exception {
         // Incoming call
-        setupRingingConnection();
+        setupRingingConnection(null /* imsCallSession */);
 
         verify(mImsPhone, times(1)).updateImsCallStatus(any(), any());
 
@@ -2719,9 +2794,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     }
 
     @Test
-    public void testProvisioningItemAndUpdateImsServiceConfigWithFeatureEnabled() {
-        doReturn(true)
-                .when(mFeatureFlags).updateImsServiceByGatheringProvisioningChanges();
+    public void testProvisioningItemAndUpdateImsServiceConfig() {
 
         // Receive a subscription loaded and IMS connection ready indication.
         mContextFixture.getCarrierConfigBundle().putBoolean(
@@ -2747,42 +2820,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         // 2. ProvisioningManager.KEY_VOICE_OVER_WIFI_ENABLED_OVERRIDE(28), ProvisioningManager
         // .KEY_VOLTE_PROVISIONING_STATUS(10) and ProvisioningManager.KEY_VT_PROVISIONING_STATUS(11)
         verify(mImsManager, times(2)).updateImsServiceConfig();
-    }
-
-
-    @Test
-    public void testProvisioningItemAndUpdateImsServiceConfigWithFeatureDisabled() {
-        doReturn(false)
-                .when(mFeatureFlags).updateImsServiceByGatheringProvisioningChanges();
-
-        // Receive a subscription loaded and IMS connection ready indication.
-        mContextFixture.getCarrierConfigBundle().putBoolean(
-                CarrierConfigManager.KEY_CARRIER_CONFIG_APPLIED_BOOL, true);
-        sendCarrierConfigChanged();
-        processAllMessages();
-        verify(mImsManager, times(1)).updateImsServiceConfig();
-
-        logd("deliver provisioning items");
-        mConfigCallback.onProvisioningIntChanged(27, 2);
-        //ProvisioningManager.KEY_VOICE_OVER_WIFI_ENABLED_OVERRIDE(28) call updateImsServiceConfig.
-        mConfigCallback.onProvisioningIntChanged(28, 1);
-        //ProvisioningManager.KEY_VOLTE_PROVISIONING_STATUS(10) call updateImsServiceConfig.
-        mConfigCallback.onProvisioningIntChanged(10, 1);
-        //ProvisioningManager.KEY_VT_PROVISIONING_STATUS(11) call updateImsServiceConfig.
-        mConfigCallback.onProvisioningIntChanged(11, 1);
-        mConfigCallback.onProvisioningStringChanged(12, "msg.pc.t-mobile.com");
-        mConfigCallback.onProvisioningIntChanged(26, 0);
-        mConfigCallback.onProvisioningIntChanged(66, 0);
-
-        logd("proc provisioning items");
-        processAllFutureMessages();
-
-        // updateImsServiceConfig is called with below 4 events.
-        // 1. CarrierConfig
-        // 2. ProvisioningManager.KEY_VOICE_OVER_WIFI_ENABLED_OVERRIDE(28)
-        // 3. ProvisioningManager.KEY_VOLTE_PROVISIONING_STATUS(10)
-        // 4. ProvisioningManager.KEY_VT_PROVISIONING_STATUS(11)
-        verify(mImsManager, times(4)).updateImsServiceConfig();
     }
 
     private void sendCarrierConfigChanged() {
@@ -2842,7 +2879,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
     @Test
     public void testAllowedImsServicesForVowifi() {
-        doReturn(true).when(mFeatureFlags).allowedServices();
         ImsManager.ImsStatsCallback imsStatsCallback = mCTUT.getImsStatsCallback();
         when(mImsManager.isWfcRoamingEnabledByUser()).thenReturn(false);
         imsStatsCallback.onEnabledMmTelCapabilitiesChanged(
@@ -2873,7 +2909,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
     @Test
     public void testAllowedImsServicesForVolte() {
-        doReturn(true).when(mFeatureFlags).allowedServices();
         ImsManager.ImsStatsCallback imsStatsCallback = mCTUT.getImsStatsCallback();
         PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
         bundle.putBoolean(CarrierConfigManager.KEY_CARRIER_CONFIG_APPLIED_BOOL, true);
@@ -2908,8 +2943,64 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
                 eq(ImsRegistrationImplBase.REGISTRATION_TECH_LTE), eq(true), eq(true));
     }
 
+    @Test
+    @SmallTest
+    public void testDialPendingMo_exitEcbmWithDomainSelection() throws Exception {
+        // Start a call and make it active, so dial will go to pending MO
+        placeCallAndMakeActive(VideoProfile.STATE_AUDIO_ONLY);
+
+        doReturn(true).when(mDomainSelectionResolver).isDomainSelectionSupported();
+        doReturn(true).when(mImsPhone).isInEcm();
+
+        // Start a new call
+        ImsPhoneConnection newConnection = placeCall(VideoProfile.STATE_AUDIO_ONLY);
+
+        assertNotNull(newConnection);
+        assertEquals(newConnection, mCTUT.getPendingMO());
+
+        // Foreground call is held, so dialPendingMO() should be called
+        processAllMessages();
+
+        // Verify exitEmergencyCallbackMode is called on EmergencyStateTracker
+        ArgumentCaptor<Runnable> runnableCaptor = ArgumentCaptor.forClass(Runnable.class);
+        verify(mEmergencyStateTracker).exitEmergencyCallbackMode(runnableCaptor.capture(),
+                eq(TelephonyManager.STOP_REASON_OUTGOING_NORMAL_CALL_INITIATED));
+
+        // Running the runnable should trigger dialInternal
+        runnableCaptor.getValue().run();
+
+          // Verify ImsCall is created
+        assertNotNull(newConnection.getImsCall());
+    }
+
+    @Test
+    @SmallTest
+    public void testDialPendingMo_exitEcbmWithoutDomainSelection() throws Exception {
+        // Start a call and make it active, so dial will go to pending MO
+        placeCallAndMakeActive(VideoProfile.STATE_AUDIO_ONLY);
+
+        doReturn(false).when(mDomainSelectionResolver).isDomainSelectionSupported();
+        doReturn(true).when(mImsPhone).isInEcm();
+
+        // Start a new call
+        ImsPhoneConnection newConnection = placeCall(VideoProfile.STATE_AUDIO_ONLY);
+
+        assertNotNull(newConnection);
+        assertEquals(newConnection, mCTUT.getPendingMO());
+
+        // Foreground call is held, so dialPendingMO() should be called
+        processAllMessages();
+
+        // Verify exitEmergencyCallbackMode is called on ImsEcbm interface
+        verify(mImsEcbm).exitEmergencyCallbackMode();
+    }
+
     private ImsPhoneConnection placeCallAndMakeActive() {
-        ImsPhoneConnection connection = placeCall();
+        return placeCallAndMakeActive(ImsCallProfile.CALL_TYPE_VOICE);
+    }
+
+    private ImsPhoneConnection placeCallAndMakeActive(int videoState) {
+        ImsPhoneConnection connection = placeCall(videoState);
         ImsCall imsCall = connection.getImsCall();
         imsCall.getImsCallSessionListenerProxy().callSessionProgressing(imsCall.getSession(),
                 new ImsStreamMediaProfile());
@@ -2919,6 +3010,10 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     }
 
     private ImsPhoneConnection placeCall() {
+        return placeCall(ImsCallProfile.CALL_TYPE_VOICE);
+    }
+
+    private ImsPhoneConnection placeCall(int videoState) {
         try {
             doAnswer(new Answer<ImsCall>() {
                 @Override
@@ -2938,8 +3033,7 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
         ImsPhoneConnection connection = null;
         try {
-            connection = (ImsPhoneConnection) mCTUT.dial("+16505551212",
-                    ImsCallProfile.CALL_TYPE_VOICE, null);
+            connection = (ImsPhoneConnection) mCTUT.dial("+16505551212", videoState, null);
         } catch (Exception ex) {
             ex.printStackTrace();
             Assert.fail("unexpected exception thrown" + ex.getMessage());
@@ -2992,8 +3086,6 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
 
     @Test
     public void testHandleMergeFailure() throws Exception {
-        doReturn(true).when(mFeatureFlags).sendMergeFailureOnHandleConferenceFailed();
-
         // Change carrier config to allow call hold for 2nd call setup
         PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
         bundle.putBoolean(CarrierConfigManager.KEY_ALLOW_HOLD_VIDEO_CALL_BOOL, true);
@@ -3018,5 +3110,120 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         verify(mImsPhoneConnection).onConferenceMergeFailed();
         verify(mImsPhoneConnection).handleMergeComplete();
     }
-}
 
+    @Test
+    public void testCarrierRoamingNtnListener() {
+        doReturn(mServiceState).when(mTelephonyManager).getServiceState();
+        doReturn(true).when(mServiceState).getRoaming();
+
+        mCTUT.getCarrierRoamingNtnListener().onCarrierRoamingNtnModeChanged(true);
+        verify(mImsManager, times(1)).setWfcModeInternal(anyInt());
+    }
+
+    @Test
+    public void testCarrierRoamingNtnListener_NullServiceState() {
+        doReturn(null).when(mTelephonyManager).getServiceState();
+
+        mCTUT.getCarrierRoamingNtnListener().onCarrierRoamingNtnModeChanged(true);
+        verify(mImsManager, times(1)).setWfcModeInternal(anyInt());
+    }
+
+    @Test
+    public void testUnholdForeground_HeldCall() throws Exception {
+        // Mock the fg and bg calls
+        ImsPhoneCall mockForegroundCall = mock(ImsPhoneCall.class);
+        ImsPhoneCall mockBackgroundCall = mock(ImsPhoneCall.class);
+        ImsCall mockImsCall = mock(ImsCall.class);
+        mCTUT.mForegroundCall = mockForegroundCall;
+        mCTUT.mBackgroundCall = mockBackgroundCall;
+
+        when(mockBackgroundCall.getImsCall()).thenReturn(null);
+        when(mCTUT.mForegroundCall.getImsCall()).thenReturn(mockImsCall);
+        // Mock equalsTo to ensure that mockImsCall is same as mForegroundCall.getImsCall()
+        when(mockImsCall.equalsTo(any(ImsCall.class))).thenReturn(true);
+        when(mCTUT.mForegroundCall.getState()).thenReturn(ImsPhoneCall.State.HOLDING);
+
+        // Unhold call and verify that we resume on the fg call and never try switching the fg with
+        // the bg ImsCall.
+        mCTUT.unholdHeldCall();
+        verify(mockImsCall).resume();
+        verify(mCTUT.mForegroundCall, never()).switchWith(any());
+    }
+
+    @Test
+    public void testDialNormalCallDuringResume_ThrowsException_FlagEnabled() throws Exception {
+        doReturn(true).when(mFeatureFlags).preventDialingDuringResume();
+        assumeTrue(mFeatureFlags.preventDialingDuringResume());
+
+        // Setup: Establish an MT call and hold it
+        testImsMTCallAccept();
+        mCTUT.holdActiveCall();
+        mImsCallListener.onCallHeld(mImsCall);
+        processAllMessages();
+        assertEquals(ImsPhoneCall.State.HOLDING, mCTUT.mBackgroundCall.getState());
+
+        // Trigger resume - this puts mHoldSwitchingState into PENDING_SINGLE_CALL_UNHOLD
+        mCTUT.unholdHeldCall();
+
+        // Assert: Dialing a new normal call should fail
+        try {
+            mCTUT.dial("+17005550000", VideoProfile.STATE_AUDIO_ONLY, null);
+            fail("Expected CallStateException");
+        } catch (CallStateException e) {
+            assertEquals(CallStateException.ERROR_INVALID, e.getError());
+        }
+    }
+
+    @Test
+    public void testDialEmergencyCallDuringResume_Succeeds_FlagEnabled() throws Exception {
+        doReturn(true).when(mFeatureFlags).preventDialingDuringResume();
+        assumeTrue(mFeatureFlags.preventDialingDuringResume());
+
+        // Setup: Establish an MT call and hold it
+        testImsMTCallAccept();
+        mCTUT.holdActiveCall();
+        mImsCallListener.onCallHeld(mImsCall);
+        processAllMessages();
+        assertEquals(ImsPhoneCall.State.HOLDING, mCTUT.mBackgroundCall.getState());
+
+        // Trigger resume
+        mCTUT.unholdHeldCall();
+
+        // Setup emergency number mocking
+        doReturn(true).when(mTelephonyManager).isEmergencyNumber(anyString());
+
+        // Assert: Dialing an emergency call should succeed
+        try {
+            mCTUT.dial("911", new ImsPhone.ImsDialArgs.Builder().setIsEmergency(true).build());
+        } catch (CallStateException e) {
+            if (e.getError() == CallStateException.ERROR_INVALID) {
+                fail("Emergency dial should succeed even during resume");
+            }
+        }
+    }
+
+    @Test
+    public void testDialNormalCallDuringResume_Succeeds_FlagDisabled() throws Exception {
+        doReturn(false).when(mFeatureFlags).preventDialingDuringResume();
+        assumeFalse(mFeatureFlags.preventDialingDuringResume());
+
+        // Setup: Establish an MT call and hold it
+        testImsMTCallAccept();
+        mCTUT.holdActiveCall();
+        mImsCallListener.onCallHeld(mImsCall);
+        processAllMessages();
+        assertEquals(ImsPhoneCall.State.HOLDING, mCTUT.mBackgroundCall.getState());
+
+        // Trigger resume
+        mCTUT.unholdHeldCall();
+
+        // Assert: Dialing should succeed (old behavior)
+        try {
+            mCTUT.dial("+17005550000", VideoProfile.STATE_AUDIO_ONLY, null);
+        } catch (CallStateException e) {
+            if (e.getError() == CallStateException.ERROR_INVALID) {
+                fail("Dial should succeed when flag is disabled (old behavior)");
+            }
+        }
+    }
+}

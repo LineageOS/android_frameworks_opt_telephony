@@ -41,23 +41,13 @@ flag {
   }
 }
 
-# OWNER=nagendranb TARGET=25Q2
-flag {
-  name: "data_service_check"
-  namespace: "telephony"
-  description: "Support data service check based on nri available services."
-  bug:"381338283"
-  metadata {
-    purpose: PURPOSE_BUGFIX
-  }
-}
-
 # OWNER=kuenyuet TARGET=26Q2
 flag {
   name: "data_service_user_data_toggle_notify"
   namespace: "telephony"
   description: "Support notify data services when user data and user data roaming is toggled."
   bug:"389120182"
+  is_exported: true
 }
 
 # OWNER=rambowang TARGET=25Q4
@@ -69,42 +59,116 @@ flag {
     bug:"401006757"
 }
 
-# OWNER=rambowang TARGET=25Q4
-flag {
-  name: "monitor_carrier_config_change_for_auto_data_switch"
-  namespace: "telephony"
-  description: "This flag lets AutoDataSwitchController monitor carrier config changes and update the policy accordingly."
-  bug:"436856439"
-  metadata {
-    purpose: PURPOSE_BUGFIX
-  }
-}
-
-# OWNER=sewookseo TARGET=25Q4
-flag {
-  name: "qos_update_network_agent"
-  namespace: "telephony"
-  description: "Update network agent in QosCallbackTracker when DN recreates network agent"
-  bug:"412542821"
-  metadata {
-    purpose: PURPOSE_BUGFIX
-  }
-}
-
 # OWNER=gwenlin TARGET=26Q2
 flag {
   name: "data_service_notify_ims_data_network"
   namespace: "telephony"
   description: "Support notifying IMS data network"
   bug:"389103112"
+  is_exported: true
 }
 
-# OWNER=melhuishj TARGET=25Q4
+# OWNER=rambowang TARGET=26Q2
 flag {
-  name: "inactive_data_network_is_not_stalled"
+  name: "expose_oppt_auto_data_switch_policies"
+  is_exported: true
   namespace: "telephony"
-  description: "A DataNetwork that is not the active DataNetwork should not broadcast a data stall"
-  bug:"430976119"
+  description: "This flag exposes auto data switch policies APIs for opportunistic network switch."
+  bug:"448973795"
+}
+
+# OWNER=willycwhu TARGET=26Q2
+flag {
+  name: "enable_data_stall_recovery_randomization"
+  namespace: "telephony"
+  description: "Enables adding a random offset to data stall recovery timers to prevent network overload issues."
+  bug: "478980391"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=sangyun TARGET=26Q2
+flag {
+  name: "enable_traffic_descriptor_connection_capability"
+  namespace: "telephony"
+  description: "Enables support for including Connection Capabilities in the TrafficDescriptor for URSP (UE Route Selection Policy) matching, as defined in 3GPP TS 24.526."
+  bug:"417753705"
+  is_exported: true
+}
+
+# OWNER=navaldubey TARGET=26Q2
+flag {
+    name: "enable_carrier_config_apn_string_restriction"
+    is_exported: true
+    namespace: "telephony"
+    description: "If the APN contains a specific string that the carrier does not allow, show error message and prevents saving."
+    bug: "192926118"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=hongbozeng TARGET=26Q2
+flag {
+  name: "remove_tethering_condition_when_enabling_indications"
+  namespace: "telephony"
+  description: "Remove tethering condition when enabling indications"
+  bug:"455450987"
+}
+
+
+# OWNER=ysnam TARGET=26Q3
+flag {
+  name: "allow_non_standalone_opportunistic_ads_policy"
+  namespace: "telephony"
+  description: "Allow ADS policy for non-standalone opportunistic subscriptions."
+  bug:"488053557"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+
+# OWNER=nagendranb TARGET=26Q3
+flag {
+  name: "cancel_obsolete_data_retry_on_apn_change"
+  namespace: "telephony"
+  description: "Cancel obsolete data setup retry when preferred APN has changed."
+  bug: "498840449"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=jayachandranc TARGET=26Q3
+flag {
+  name: "make_metered_unmetered_configurable_for_slice_network"
+  namespace: "telephony"
+  description: "Introduction of new CarrierConfig keys to enable metered/unmetered configuration for specific network slices."
+  bug:"441544602"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=sangyun TARGET=26Q3
+flag {
+  name: "fix_ims_pdn_disconnect_upon_sim_removal"
+  namespace: "telephony"
+  description: "Delay IMS callback unregistration and network teardown upon SIM removal."
+  bug: "467840246"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=nagendranb TARGET=26Q4
+flag {
+  name: "ignore_network_suggested_retry_fallback"
+  namespace: "telephony"
+  description: "Support falling back to other matched APNs when network-suggested retry is ignored."
+  bug: "295114604"
   metadata {
     purpose: PURPOSE_BUGFIX
   }

@@ -18,7 +18,10 @@ package com.android.internal.telephony;
 
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -26,6 +29,7 @@ import static org.mockito.Mockito.when;
 
 import android.content.Intent;
 import android.os.UserManager;
+import android.telephony.TelephonyManager;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 
@@ -64,7 +68,7 @@ public class TelephonyAdminReceiverTest extends TelephonyTest {
 
         mContext.sendBroadcast(new Intent(UserManager.ACTION_USER_RESTRICTIONS_CHANGED));
 
-        verify(mPhone, never()).sendSubscriptionSettings(anyBoolean());
+        verify(mPhone, never()).updateUsageSetting();
         assertFalse(mTelephonyAdminReceiver.isCellular2gDisabled());
     }
 
@@ -75,7 +79,7 @@ public class TelephonyAdminReceiverTest extends TelephonyTest {
 
         mContext.sendBroadcast(new Intent(UserManager.ACTION_USER_RESTRICTIONS_CHANGED));
 
-        verify(mPhone, never()).sendSubscriptionSettings(anyBoolean());
+        verify(mPhone, never()).updateUsageSetting();
         assertFalse(mTelephonyAdminReceiver.isCellular2gDisabled());
     }
 
@@ -84,12 +88,19 @@ public class TelephonyAdminReceiverTest extends TelephonyTest {
         assertFalse(mTelephonyAdminReceiver.isCellular2gDisabled());
         when(mUserManager.hasUserRestriction(UserManager.DISALLOW_CELLULAR_2G)).thenReturn(
                 true).thenReturn(false);
+        when(mPhone.getAllowedNetworkTypes(anyInt())).thenReturn(1L);
 
         mContext.sendBroadcast(new Intent(UserManager.ACTION_USER_RESTRICTIONS_CHANGED));
+
         assertTrue(mTelephonyAdminReceiver.isCellular2gDisabled());
+        verify(mPhone).getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G);
+        verify(mPhone).setAllowedNetworkTypes(
+                eq(TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G), anyLong(), any());
 
         mContext.sendBroadcast(new Intent(UserManager.ACTION_USER_RESTRICTIONS_CHANGED));
+
         assertFalse(mTelephonyAdminReceiver.isCellular2gDisabled());
-        verify(mPhone, times(2)).sendSubscriptionSettings(false);
+        verify(mPhone, times(2)).updateUsageSetting();
     }
 }

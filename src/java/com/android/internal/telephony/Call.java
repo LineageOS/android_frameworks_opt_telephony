@@ -27,7 +27,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * {@hide}
+ * @hide
  */
 public abstract class Call {
     protected final String LOG_TAG = "Call";
@@ -140,7 +140,7 @@ public abstract class Call {
     @UnsupportedAppUsage
     public abstract void hangup() throws CallStateException;
 
-    public abstract void hangup(@android.telecom.Call.RejectReason int rejectReason)
+    public abstract void hangup(/*@android.telecom.Call.RejectReason*/ int rejectReason)
             throws CallStateException;
 
     /**

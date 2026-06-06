@@ -81,8 +81,9 @@ public class AppSmsManager {
      *
      * @return Token to include in an SMS to have it delivered directly to the app.
      */
-    public String createAppSpecificSmsToken(String callingPkg, PendingIntent intent) {
-        // Check calling uid matches callingpkg.
+    public String createAppSpecificSmsToken(String callingPkg, @NonNull PendingIntent intent) {
+        Objects.requireNonNull(intent, "intent cannot be null");
+        // Check calling uid matches callingPkg.
         AppOpsManager appOps = (AppOpsManager) mContext.getSystemService(Context.APP_OPS_SERVICE);
         appOps.checkPackage(Binder.getCallingUid(), callingPkg);
 
@@ -173,7 +174,13 @@ public class AppSmsManager {
                         .putExtra(SmsManager.EXTRA_SIM_SUBSCRIPTION_ID, info.subId)
                         .addFlags(Intent.FLAG_RECEIVER_VISIBLE_TO_INSTANT_APPS);
 
-                info.pendingIntent.send(mContext, 0, fillIn);
+                if (info.pendingIntent != null) {
+                    info.pendingIntent.send(mContext, 0, fillIn);
+                } else {
+                    Log.w(LOG_TAG, "AppRequestInfo pendingIntent is null, skipping send");
+                    removeRequestLocked(info);
+                    return false;
+                }
             } catch (PendingIntent.CanceledException e) {
                 // The pending intent is canceled, send this SMS as normal.
                 removeRequestLocked(info);

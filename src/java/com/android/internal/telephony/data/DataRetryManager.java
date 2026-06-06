@@ -34,10 +34,13 @@ import android.telephony.Annotation.DataFailureCause;
 import android.telephony.Annotation.NetCapability;
 import android.telephony.AnomalyReporter;
 import android.telephony.DataFailCause;
+import android.telephony.NetworkRegistrationInfo;
+import android.telephony.TelephonyManager;
 import android.telephony.data.DataCallResponse;
 import android.telephony.data.DataProfile;
 import android.telephony.data.ThrottleStatus;
 import android.telephony.data.ThrottleStatus.RetryType;
+import android.telephony.data.TrafficDescriptor;
 import android.text.TextUtils;
 import android.util.ArraySet;
 import android.util.IndentingPrintWriter;
@@ -46,7 +49,9 @@ import android.util.SparseArray;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CommandsInterface;
+import com.android.internal.telephony.HalVersion;
 import com.android.internal.telephony.Phone;
+import com.android.internal.telephony.RIL;
 import com.android.internal.telephony.data.DataConfigManager.DataConfigManagerCallback;
 import com.android.internal.telephony.data.DataNetworkController.DataNetworkControllerCallback;
 import com.android.internal.telephony.data.DataNetworkController.NetworkRequestList;
@@ -195,6 +200,14 @@ public class DataRetryManager extends Handler {
     private final List<DataRetryEntry> mDataRetryEntries = new ArrayList<>();
 
     /**
+     * @return The list of data retry entries.
+     */
+    @VisibleForTesting
+    public List<DataRetryEntry> getDataRetryEntries() {
+        return mDataRetryEntries;
+    }
+
+    /**
      * Data throttling entries. Note this only stores throttling requested by networks. We intended
      * not to store frameworks-initiated throttling because they are not explicit/strong throttling
      * requests.
@@ -234,6 +247,10 @@ public class DataRetryManager extends Handler {
         @RetryType
         public final int retryType;
 
+        /** The failure cause. */
+        @DataFailureCause
+        public final int cause;
+
         /**
          * The expiration time of data throttling. This is the time retrieved from
          * {@link SystemClock#elapsedRealtime()}.
@@ -252,17 +269,20 @@ public class DataRetryManager extends Handler {
          * {@link ThrottleStatus#RETRY_TYPE_NEW_CONNECTION}.
          * @param transport The transport that the data profile has been throttled on.
          * @param retryType The retry type when throttling expires.
+         * @param cause The failure cause.
          * @param expirationTimeMillis The expiration elapsed time of data throttling.
          */
         public DataThrottlingEntry(@NonNull DataProfile dataProfile,
                 @Nullable NetworkRequestList networkRequestList,
                 @Nullable DataNetwork dataNetwork, @TransportType int transport,
-                @RetryType int retryType, @ElapsedRealtimeLong long expirationTimeMillis) {
+                @RetryType int retryType, @DataFailureCause int cause,
+                @ElapsedRealtimeLong long expirationTimeMillis) {
             this.dataProfile = dataProfile;
             this.networkRequestList = networkRequestList;
             this.dataNetwork = dataNetwork;
             this.transport = transport;
             this.retryType = retryType;
+            this.cause = cause;
             this.expirationTimeMillis = expirationTimeMillis;
         }
 
@@ -1135,6 +1155,44 @@ public class DataRetryManager extends Handler {
     }
 
     /**
+     * Check if proactive APN fallback is applicable for the given network request list.
+     * Proactive APN fallback is only applicable for the default data profile (INTERNET)
+     * when there are multiple suitable data profiles available.
+     *
+     * @param requestList The network request list.
+     * @return {@code true} if proactive APN fallback is applicable.
+     */
+    private boolean isProactiveApnFallbackApplicable(@NonNull NetworkRequestList requestList,
+            @TransportType int transport) {
+        if (!mFlags.ignoreNetworkSuggestedRetryFallback()) return false;
+        if (requestList.isEmpty()) return false;
+
+        // Proactive APN fallback is only applicable for the default data profile (INTERNET).
+        TelephonyNetworkRequest internetRequest = requestList.stream()
+                .filter(r -> r.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+                .findFirst()
+                .orElse(null);
+        if (internetRequest == null) {
+            logv("isProactiveApnFallbackApplicable: Not default data. Skip.");
+            return false;
+        }
+
+        // Proactive fallback is only applicable when there are multiple suitable data profiles
+        // to fall back to.
+        NetworkRegistrationInfo nri = mPhone.getServiceState().getNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS, transport);
+        int networkType = nri != null
+                ? nri.getAccessNetworkTechnology() : TelephonyManager.NETWORK_TYPE_UNKNOWN;
+        boolean isNtn = mPhone.getServiceState().isUsingNonTerrestrialNetwork();
+
+        int count = mDataProfileManager.getSuitableDataProfileCount(internetRequest,
+                networkType, isNtn);
+        log("isProactiveApnFallbackApplicable: Found " + count + " suitable data profiles for "
+                + "default data. Fallback " + (count > 1 ? "is" : "is not") + " applicable.");
+        return count > 1;
+    }
+
+    /**
      * Called when carrier config is updated.
      */
     private void onCarrierConfigUpdated() {
@@ -1176,8 +1234,24 @@ public class DataRetryManager extends Handler {
     public void evaluateDataSetupRetry(@NonNull DataProfile dataProfile,
             @TransportType int transport, @NonNull NetworkRequestList requestList,
             @DataFailureCause int cause, long retryDelayMillis) {
-        post(() -> onEvaluateDataSetupRetry(dataProfile, transport, requestList, cause,
-                retryDelayMillis));
+
+        // There is a race condition between SETUP_DATA_CALL failure and UNSOL_UNTHROTTLE_APN.
+        // If SETUP_DATA_CALL fails with a throttle duration, RIL posts a message to
+        // DataNetworkController, which eventually calls this method. If UNSOL_UNTHROTTLE_APN
+        // arrives immediately after, it is also posted to this handler. If we always post retry
+        // evaluation logic here, it will be appended to the end of the queue, potentially AFTER
+        // the unthrottle message.
+        // This results in the unthrottle logic running first (finding nothing to unthrottle) and
+        // then the throttle logic running (applying the throttle), effectively ignoring the
+        // unthrottle request.
+        // To avoid this, if we are already on the handler thread, we should execute immediately
+        // to ensure the throttle entry is added before the unthrottle message is processed.
+        if (getLooper().isCurrentThread()) {
+            onEvaluateDataSetupRetry(dataProfile, transport, requestList, cause, retryDelayMillis);
+        } else {
+            post(() -> onEvaluateDataSetupRetry(dataProfile, transport, requestList, cause,
+                    retryDelayMillis));
+        }
     }
 
     private void onEvaluateDataSetupRetry(@NonNull DataProfile dataProfile,
@@ -1197,22 +1271,45 @@ public class DataRetryManager extends Handler {
             // a type there so we know what to retry. Using RETRY_TYPE_NONE
             // ThrottleStatus is just for API backwards compatibility reason.
             throttleDataProfile(dataProfile, requestList, null,
-                    ThrottleStatus.RETRY_TYPE_NEW_CONNECTION, transport, Long.MAX_VALUE);
+                    ThrottleStatus.RETRY_TYPE_NEW_CONNECTION, transport, cause, Long.MAX_VALUE);
             return;
         } else if (retryDelayMillis != DataCallResponse.RETRY_DURATION_UNDEFINED) {
-            // Network specifically asks retry the previous data profile again.
-            DataSetupRetryEntry dataSetupRetryEntry = new DataSetupRetryEntry.Builder<>()
-                    .setRetryDelay(retryDelayMillis)
-                    .setSetupRetryType(DataSetupRetryEntry.RETRY_TYPE_DATA_PROFILE)
-                    .setNetworkRequestList(requestList)
-                    .setDataProfile(dataProfile)
-                    .setTransport(transport)
-                    .build();
-            throttleDataProfile(dataProfile, requestList, null,
-                    ThrottleStatus.RETRY_TYPE_NEW_CONNECTION, transport,
-                    dataSetupRetryEntry.retryElapsedTime);
-            schedule(dataSetupRetryEntry);
-            return;
+            if (mDataConfigManager.shouldIgnoreNetworkSuggestedRetry(cause)
+                    && isProactiveApnFallbackApplicable(requestList, transport)) {
+                logl("Network suggested retry for " + dataProfile + " with delay "
+                        + retryDelayMillis + "ms, but cause " + DataFailCause.toString(cause)
+                        + " is in the ignore list and multiple APNs are available. "
+                        + "Performing proactive APN fallback: Throttling failed profile for "
+                        + retryDelayMillis
+                        + "ms and scheduling next attempt using framework rules.");
+
+                // Throttling the failed profile ensures the framework tries other APNs (fallback)
+                // instead of looping on this one.
+                throttleDataProfile(dataProfile, requestList, null,
+                        ThrottleStatus.RETRY_TYPE_NEW_CONNECTION, transport, cause,
+                        SystemClock.elapsedRealtime() + retryDelayMillis);
+
+                // Use the framework's configured retry rules for scheduling the next attempt.
+                // This allows the framework to pick another data profile immediately or
+                // based on its own backoff logic.
+                retryDelayMillis = DataCallResponse.RETRY_DURATION_UNDEFINED;
+            } else {
+                // Network specifically asks retry the previous data profile again.
+                // This path is taken if the cause is not ignored, if only one APN is available,
+                // or if the request is not for the default data profile.
+                DataSetupRetryEntry dataSetupRetryEntry = new DataSetupRetryEntry.Builder<>()
+                        .setRetryDelay(retryDelayMillis)
+                        .setSetupRetryType(DataSetupRetryEntry.RETRY_TYPE_DATA_PROFILE)
+                        .setNetworkRequestList(requestList)
+                        .setDataProfile(dataProfile)
+                        .setTransport(transport)
+                        .build();
+                throttleDataProfile(dataProfile, requestList, null,
+                        ThrottleStatus.RETRY_TYPE_NEW_CONNECTION, transport, cause,
+                        dataSetupRetryEntry.retryElapsedTime);
+                schedule(dataSetupRetryEntry);
+                return;
+            }
         }
 
         // Network did not suggest any retry. Use the configured rules to perform retry.
@@ -1295,8 +1392,16 @@ public class DataRetryManager extends Handler {
         }
 
         if (!retryScheduled) {
-            log("onEvaluateDataSetupRetry: Did not match any retry rule. Stop timer-based "
-                    + "retry.");
+            if (mDataConfigManager.shouldIgnoreNetworkSuggestedRetry(cause)) {
+                loge("onEvaluateDataSetupRetry: Network-suggested retry was ignored for cause "
+                        + DataFailCause.toString(cause) + ", but no matching framework retry rule "
+                        + "was found in mDataSetupRetryRuleList. Telephony will NOT retry "
+                        + "this request! Please ensure a matching DataSetupRetryRule is configured "
+                        + "for this cause.");
+            } else {
+                log("onEvaluateDataSetupRetry: Did not match any retry rule. Stop timer-based "
+                        + "retry.");
+            }
         }
     }
 
@@ -1329,7 +1434,7 @@ public class DataRetryManager extends Handler {
             // ThrottleStatus is just for API backwards compatibility reason.
             throttleDataProfile(dataNetwork.getDataProfile(),
                     dataNetwork.getAttachedNetworkRequestList(), dataNetwork,
-                    ThrottleStatus.RETRY_TYPE_HANDOVER, targetTransport, Long.MAX_VALUE);
+                    ThrottleStatus.RETRY_TYPE_HANDOVER, targetTransport, cause, Long.MAX_VALUE);
         } else if (retryDelayMillis != DataCallResponse.RETRY_DURATION_UNDEFINED) {
             // Network specifically asks retry the previous data profile again.
             DataHandoverRetryEntry dataHandoverRetryEntry = new DataHandoverRetryEntry.Builder<>()
@@ -1339,7 +1444,7 @@ public class DataRetryManager extends Handler {
 
             throttleDataProfile(dataNetwork.getDataProfile(),
                     dataNetwork.getAttachedNetworkRequestList(), dataNetwork,
-                    ThrottleStatus.RETRY_TYPE_HANDOVER, targetTransport,
+                    ThrottleStatus.RETRY_TYPE_HANDOVER, targetTransport, cause,
                     dataHandoverRetryEntry.retryElapsedTime);
             schedule(dataHandoverRetryEntry);
         } else {
@@ -1554,9 +1659,10 @@ public class DataRetryManager extends Handler {
     private void throttleDataProfile(@NonNull DataProfile dataProfile,
             @Nullable NetworkRequestList networkRequestList,
             @Nullable DataNetwork dataNetwork, @RetryType int retryType,
-            @TransportType int transport, @ElapsedRealtimeLong long expirationTime) {
+            @TransportType int transport, @DataFailureCause int cause,
+            @ElapsedRealtimeLong long expirationTime) {
         DataThrottlingEntry entry = new DataThrottlingEntry(dataProfile, networkRequestList,
-                dataNetwork, transport, retryType, expirationTime);
+                dataNetwork, transport, retryType, cause, expirationTime);
         // Remove previous entry that contains the same data profile. Therefore it should always
         // contain at maximu all the distinct data profiles of the current subscription times each
         // transport.
@@ -1618,8 +1724,10 @@ public class DataRetryManager extends Handler {
                         .filter(entry -> entry.dataProfile.getApnSetting().getApnName()
                                 .equals(dataProfile.getApnSetting().getApnName()));
             }
-            stream = stream.filter(entry -> Objects.equals(entry.dataProfile.getTrafficDescriptor(),
-                    dataProfile.getTrafficDescriptor()));
+            stream = stream.filter(entry -> DataUtils.areTrafficDescriptorsEqual(
+                    entry.dataProfile.getTrafficDescriptor(),   // storedTd
+                    dataProfile.getTrafficDescriptor(),         // requestTd
+                    mRil.getHalVersion(TelephonyManager.HAL_SERVICE_DATA)));
 
             dataUnthrottlingEntries = stream.collect(Collectors.toList());
         } else if (apn != null) {
@@ -1741,10 +1849,29 @@ public class DataRetryManager extends Handler {
                                 mPhone.getCarrierId());
                         continue;
                     }
-                    if (entry.networkRequestList.get(0)
+                    TelephonyNetworkRequest retryRequest = entry.networkRequestList.get(0);
+                    int retryCapability = retryRequest
+                            .getHighestPrioritySupportedNetworkCapability();
+                    if (retryCapability == networkRequest
                             .getHighestPrioritySupportedNetworkCapability()
-                            == networkRequest.getHighestPrioritySupportedNetworkCapability()
                             && entry.transport == transport) {
+                        // For enterprise retry (or internet retry with enterprise capability),
+                        // only same enterprise ids would be treated as same retry.
+                        if (retryCapability == NetworkCapabilities.NET_CAPABILITY_ENTERPRISE
+                                || (retryCapability == NetworkCapabilities.NET_CAPABILITY_INTERNET
+                                && retryRequest.hasCapability(
+                                    NetworkCapabilities.NET_CAPABILITY_ENTERPRISE)
+                                && networkRequest.hasCapability(
+                                    NetworkCapabilities.NET_CAPABILITY_ENTERPRISE))) {
+                            // getEnterpriseIds() is guaranteed to be in the same order. Just
+                            // directly comparing the array is fine.
+                            if (!Arrays.equals(
+                                    retryRequest.getNativeNetworkRequest().getEnterpriseIds(),
+                                    networkRequest.getNativeNetworkRequest().getEnterpriseIds())) {
+                                continue;
+                            }
+                        }
+                        log("Found similar request to be retried. " + retryRequest);
                         return true;
                     }
                 }
@@ -1766,6 +1893,23 @@ public class DataRetryManager extends Handler {
         return mDataThrottlingEntries.stream().anyMatch(
                 entry -> entry.dataProfile.equals(dataProfile) && entry.expirationTimeMillis > now
                         && entry.transport == transport);
+    }
+
+    /**
+     * Check if the data profile is throttled specifically due to the causes that framework should
+     * ignore for network-suggested retry.
+     *
+     * @param dataProfile The data profile to check.
+     * @param transport The transport.
+     * @return {@code true} if the data profile is throttled by ignored causes.
+     */
+    public boolean isDataProfileThrottledByIgnoredCauses(@NonNull DataProfile dataProfile,
+            @TransportType int transport) {
+        long now = SystemClock.elapsedRealtime();
+        return mDataThrottlingEntries.stream().anyMatch(
+                entry -> entry.dataProfile.equals(dataProfile) && entry.expirationTimeMillis > now
+                        && entry.transport == transport
+                        && mDataConfigManager.shouldIgnoreNetworkSuggestedRetry(entry.cause));
     }
 
     /**

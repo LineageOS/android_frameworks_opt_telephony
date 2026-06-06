@@ -104,6 +104,7 @@ public class ImsPhoneConnectionTest extends TelephonyTest {
         replaceInstance(ImsPhoneCallTracker.class, "mBackgroundCall", mImsCT, mBackGroundCall);
         replaceInstance(ImsPhoneCallTracker.class, "mRingingCall", mImsCT, mRingGroundCall);
         replaceInstance(ImsPhoneCallTracker.class, "mPhone", mImsCT, mImsPhone);
+        doReturn(mImsPhone).when(mImsCT).getPhone();
 
         mImsCallProfile.mCallExtras = mBundle;
         doReturn(ImsPhoneCall.State.IDLE).when(mForeGroundCall).getState();
@@ -200,6 +201,48 @@ public class ImsPhoneConnectionTest extends TelephonyTest {
         verify(mForeGroundCall, times(1)).update(eq(mConnectionUT), eq(mImsCall),
                 eq(Call.State.ACTIVE));
         assertEquals(Connection.PostDialState.NOT_STARTED, mConnectionUT.getPostDialState());
+    }
+
+    @Test
+    @SmallTest
+    public void testConsultativeTransfer() throws Exception {
+        mConnectionUT = new ImsPhoneConnection(mImsPhone, mImsCall, mImsCT, mForeGroundCall, false);
+        doReturn(Call.State.ACTIVE).when(mForeGroundCall).getState();
+
+        ImsCall bgImsCall = mock(ImsCall.class);
+        ImsPhoneConnection bgConnection = new ImsPhoneConnection(mImsPhone, bgImsCall, mImsCT,
+                                                mBackGroundCall, false);
+        doReturn(Call.State.HOLDING).when(mBackGroundCall).getState();
+
+        mConnectionUT.consultativeTransfer(bgConnection);
+
+        verify(bgImsCall).consultativeTransfer(eq(mImsCall));
+    }
+
+    @Test
+    @SmallTest
+    public void testConsultativeTransferExceptions() throws Exception {
+        mConnectionUT = new ImsPhoneConnection(mImsPhone, mImsCall, mImsCT, mForeGroundCall, false);
+        doReturn(Call.State.ACTIVE).when(mForeGroundCall).getState();
+
+        ImsCall bgImsCall = mock(ImsCall.class);
+        ImsPhoneConnection bgConnection = new ImsPhoneConnection(mImsPhone, bgImsCall, mImsCT,
+                                                    mBackGroundCall, false);
+        doReturn(Call.State.ACTIVE).when(mBackGroundCall).getState(); // Incorrect state for bg call
+
+        try {
+            mConnectionUT.consultativeTransfer(bgConnection);
+            Assert.fail("Expected CallStateException");
+        } catch (com.android.internal.telephony.CallStateException e) {
+            // expected
+        }
+
+        try {
+            mConnectionUT.consultativeTransfer(mock(Connection.class));
+            Assert.fail("Expected CallStateException");
+        } catch (com.android.internal.telephony.CallStateException e) {
+            // expected
+        }
     }
 
     @Test
@@ -581,7 +624,7 @@ public class ImsPhoneConnectionTest extends TelephonyTest {
     }
 
     private void setUserEnabledBusinessComposer(boolean isEnabled) {
-        when(mPhone.getContext()).thenReturn(mContext);
+        when(mImsPhone.getContext()).thenReturn(mContext);
         when(mContext.getSystemService(TelephonyManager.class)).thenReturn(mTelephonyManager);
         if (isEnabled) {
             when(mTelephonyManager.getCallComposerStatus()).thenReturn(
@@ -593,12 +636,12 @@ public class ImsPhoneConnectionTest extends TelephonyTest {
     }
 
     private void setCarrierConfigBusinessComposer(boolean isEnabled) {
-        when(mPhone.getContext()).thenReturn(mContext);
+        when(mImsPhone.getContext()).thenReturn(mContext);
         when(mContext.getSystemService(CarrierConfigManager.class)).thenReturn(
                 mCarrierConfigManager);
         PersistableBundle b = new PersistableBundle();
         b.putBoolean(CarrierConfigManager.KEY_SUPPORTS_BUSINESS_CALL_COMPOSER_BOOL, isEnabled);
-        when(mCarrierConfigManager.getConfigForSubId(mPhone.getSubId())).thenReturn(b);
+        when(mCarrierConfigManager.getConfigForSubId(mImsPhone.getSubId())).thenReturn(b);
     }
 
     private Bundle getBusinessExtras() {

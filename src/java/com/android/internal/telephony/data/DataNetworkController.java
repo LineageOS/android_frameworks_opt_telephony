@@ -73,6 +73,7 @@ import android.telephony.data.DataCallResponse.LinkStatus;
 import android.telephony.data.DataProfile;
 import android.telephony.data.DataServiceCallback;
 import android.telephony.data.QosBearerSession;
+import android.telephony.data.TrafficDescriptor;
 import android.telephony.ims.ImsException;
 import android.telephony.ims.ImsManager;
 import android.telephony.ims.ImsReasonInfo;
@@ -96,6 +97,7 @@ import com.android.internal.telephony.SlidingWindowEventCounter;
 import com.android.internal.telephony.TelephonyCapabilities;
 import com.android.internal.telephony.TelephonyComponentFactory;
 import com.android.internal.telephony.data.AccessNetworksManager.AccessNetworksManagerCallback;
+import com.android.internal.telephony.data.DataConfig.DataConfigDiff;
 import com.android.internal.telephony.data.DataConfigManager.DataConfigManagerCallback;
 import com.android.internal.telephony.data.DataEvaluation.DataAllowedReason;
 import com.android.internal.telephony.data.DataEvaluation.DataDisallowedReason;
@@ -141,6 +143,7 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -218,6 +221,12 @@ public class DataNetworkController extends Handler {
 
     /** Event for tracking area code changed. */
     private static final int EVENT_TAC_CHANGED = 25;
+
+    /** Event for delayed unregister IMS state callbacks. */
+    private static final int EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS = 26;
+
+    /** Event for clearing pending tear down IMS network. */
+    private static final int EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK = 27;
 
     /** The supported IMS features. This is for IMS graceful tear down support. */
     private static final Collection<Integer> SUPPORTED_IMS_FEATURES =
@@ -324,6 +333,22 @@ public class DataNetworkController extends Handler {
      */
     @NonNull
     private final NetworkRequestList mAllNetworkRequestList = new NetworkRequestList();
+
+    /**
+     * The subscription ID for which the unregistration of IMS state callbacks is currently delayed.
+     *
+     * When a SIM is removed or deactivated, delay calling unregisterImsStateCallbacks() if there
+     * are still active IMS featured data networks. This keeps the connection active for a short
+     * while so that can successfully perform deregistration, allowing for a graceful teardown.
+     */
+    private int mPendingUnregisterImsCallbacksSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+
+    /**
+     * Tracks specific DataNetworks that need a graceful teardown delay.
+     * Added when an IMS featured request is removed, and cleared by TTL or disconnection.
+     */
+    @NonNull
+    private final Set<DataNetwork> mPendingTearDownImsNetworks = new ArraySet<>();
 
     /**
      * The current data network list, including the ones that are connected, connecting, or
@@ -470,9 +495,7 @@ public class DataNetworkController extends Handler {
     };
 
     private boolean hasCalling() {
-        if (!TelephonyCapabilities.minimalTelephonyCdmCheck(mFeatureFlags)) return true;
-        return mPhone.getContext().getPackageManager().hasSystemFeature(
-            PackageManager.FEATURE_TELEPHONY_CALLING);
+        return TelephonyCapabilities.supportsTelephonyCalling(mFeatureFlags, mPhone.getContext());
     }
 
     /**
@@ -1103,6 +1126,10 @@ public class DataNetworkController extends Handler {
             public void onDeviceConfigChanged() {
                 DataNetworkController.this.onDeviceConfigUpdated();
             }
+            @Override
+            public void onDynamicConfigChanged(@NonNull DataConfigDiff diff) {
+                DataNetworkController.this.onDynamicConfigChanged(diff);
+            }
         });
         mPhone.getServiceStateTracker().registerForPsRestrictedEnabled(this,
                 EVENT_PS_RESTRICT_ENABLED, null);
@@ -1209,6 +1236,18 @@ public class DataNetworkController extends Handler {
                 sendMessageDelayed(obtainMessage(EVENT_REEVALUATE_UNSATISFIED_NETWORK_REQUESTS,
                         DataEvaluationReason.TAC_CHANGED),
                         REEVALUATE_UNSATISFIED_NETWORK_REQUESTS_TAC_CHANGED_DELAY_MILLIS);
+                break;
+            case EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS:
+                // Unregisters delayed IMS state callbacks that have expired.
+                log("Timeout: Executing delayed unregisterImsStateCallbacks.");
+                executePendingUnregisterImsStateCallbacks();
+                break;
+            case EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK:
+                // Removes a DataNetwork that requires a graceful teardown from
+                // PendingTearDownImsNetworks.
+                DataNetwork networkToClear = (DataNetwork) msg.obj;
+                log("Clearing pending teardown mark for " + networkToClear.name());
+                mPendingTearDownImsNetworks.remove(networkToClear);
                 break;
             case EVENT_DATA_SERVICE_BINDING_CHANGED:
                 ar = (AsyncResult) msg.obj;
@@ -1662,6 +1701,22 @@ public class DataNetworkController extends Handler {
     @VisibleForTesting
     public DataEvaluation evaluateNetworkRequest(
             @NonNull TelephonyNetworkRequest networkRequest, DataEvaluationReason reason) {
+        return evaluateNetworkRequest(networkRequest, reason, null);
+    }
+
+    /**
+     * Evaluate a network request.
+     *
+     * @param networkRequest The network request to evaluate.
+     * @param reason The reason for evaluation.
+     * @param dataProfile The data profile used in the retry entry. {@code null} if it's not a
+     * retry evaluation.
+     * @return The data evaluation result.
+     */
+    @NonNull
+    private DataEvaluation evaluateNetworkRequest(
+            @NonNull TelephonyNetworkRequest networkRequest, DataEvaluationReason reason,
+            @Nullable DataProfile dataProfile) {
         DataEvaluation evaluation = new DataEvaluation(reason);
         int transport = mAccessNetworksManager.getPreferredTransportByNetworkCapability(
                 networkRequest.getHighestPriorityApnTypeNetworkCapability());
@@ -1670,6 +1725,13 @@ public class DataNetworkController extends Handler {
         if (!canConnectivityTransportSatisfyNetworkRequest(networkRequest, transport)) {
             evaluation.addDataDisallowedReason(
                     DataDisallowedReason.DATA_NETWORK_TRANSPORT_NOT_ALLOWED);
+        }
+
+        // Check if there is any unsupported network capabilities.
+        if (Arrays.stream(networkRequest.getCapabilities())
+                .anyMatch(mDataConfigManager.getUnsupportedNetworkCapabilities()::contains)) {
+            evaluation.addDataDisallowedReason(
+                    DataDisallowedReason.UNSUPPORTED_NETWORK_CAPABILITIES);
         }
 
         // Bypass all checks for emergency network request.
@@ -1713,15 +1775,13 @@ public class DataNetworkController extends Handler {
             evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_CONFIG_NOT_READY);
         }
 
-        if (mFeatureFlags.dataServiceCheck()) {
-            if (!isPsAttachAllowedForLegacyNetwork(mServiceState)) {
-                NetworkRegistrationInfo nri = mServiceState.getNetworkRegistrationInfo(
-                        NetworkRegistrationInfo.DOMAIN_PS, transport);
-                if (nri != null && !nri.getAvailableServices().contains(
-                        NetworkRegistrationInfo.SERVICE_TYPE_DATA)) {
-                    evaluation.addDataDisallowedReason(
-                            DataDisallowedReason.SERVICE_OPTION_NOT_SUPPORTED);
-                }
+        if (!isPsAttachAllowedForLegacyNetwork(mServiceState)) {
+            NetworkRegistrationInfo nri = mServiceState.getNetworkRegistrationInfo(
+                    NetworkRegistrationInfo.DOMAIN_PS, transport);
+            if (nri != null && !nri.getAvailableServices().contains(
+                    NetworkRegistrationInfo.SERVICE_TYPE_DATA)) {
+                evaluation.addDataDisallowedReason(
+                        DataDisallowedReason.SERVICE_OPTION_NOT_SUPPORTED);
             }
         }
 
@@ -1755,12 +1815,18 @@ public class DataNetworkController extends Handler {
         }
 
         // Check if data roaming is disabled.
-        // But if the data roaming setting for satellite connection is ignored as the satellite
-        // data plan is included in the user mobile plan, then we should not disallow data due to
-        // roaming disabled.
-        if (mServiceState.getDataRoaming() && !mDataSettingsManager.isDataRoamingEnabled()
-                    && !shouldIgnoreDataRoamingSettingForSatellite()) {
-            evaluation.addDataDisallowedReason(DataDisallowedReason.ROAMING_DISABLED);
+        boolean roamingDisabled = !mDataSettingsManager.isDataRoamingEnabled();
+
+        if (mServiceState.getDataRoaming() && roamingDisabled) {
+            if (mServiceState.isUsingNonTerrestrialNetwork()) {
+                // Even if data roaming setting is disabled, we check if we should exempt the
+                // satellite network from this restriction before disallowing it.
+                if (!shouldAllowSatelliteDataWhenRoamingDisabled()) {
+                    evaluation.addDataDisallowedReason(DataDisallowedReason.ROAMING_DISABLED);
+                }
+            } else {
+                evaluation.addDataDisallowedReason(DataDisallowedReason.ROAMING_DISABLED);
+            }
         }
 
         // Check if data is restricted by the cellular network.
@@ -1862,22 +1928,36 @@ public class DataNetworkController extends Handler {
             // voice RAT to select data profile
             networkType = mServiceState.getVoiceNetworkType();
         }
-        DataProfile dataProfile = mDataProfileManager
-                .getDataProfileForNetworkRequest(networkRequest, networkType,
-                        mServiceState.isUsingNonTerrestrialNetwork(),
-                        isEsimBootStrapProvisioningActivated(),
-                        // If the evaluation is due to environmental changes, then we should ignore
-                        // the permanent failure reached earlier.
-                        reason.isConditionBased());
-        if (dataProfile == null) {
+        // Proactive APN fallback is only for default internet data.
+        // Keep only profiles that are NOT throttled by ignored causes.
+        Predicate<DataProfile> candidateFilter =
+                networkRequest.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        ? dp -> !mDataRetryManager.isDataProfileThrottledByIgnoredCauses(dp,
+                        transport) : null;
+
+        // If the evaluation is due to environmental changes, then we should ignore the permanent
+        // failure reached earlier.
+        DataProfile candidateDataProfile = mDataProfileManager.getDataProfileForNetworkRequest(
+                networkRequest, networkType,
+                mServiceState.isUsingNonTerrestrialNetwork(),
+                isEsimBootStrapProvisioningActivated(),
+                reason.isConditionBased(),
+                candidateFilter);
+        if (candidateDataProfile == null) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.NO_SUITABLE_DATA_PROFILE);
+        } else if (mFeatureFlags.cancelObsoleteDataRetryOnApnChange()
+                && reason == DataEvaluationReason.DATA_RETRY
+                && dataProfile != null
+                && !mDataProfileManager.areDataProfilesSharingApn(dataProfile, candidateDataProfile)
+                && mDataProfileManager.isDataProfilePreferred(candidateDataProfile)) {
+            evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_PROFILE_NOT_PREFERRED);
         } else if (// Check for new requests if we already self-scheduled(as opposed to modem
             // demanded) retry for similar requests.
                 reason == DataEvaluationReason.NEW_REQUEST
                         &&  mDataRetryManager.isSimilarNetworkRequestRetryScheduled(
                         networkRequest, transport)) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.RETRY_SCHEDULED);
-        } else if (mDataRetryManager.isDataProfileThrottled(dataProfile, transport)) {
+        } else if (mDataRetryManager.isDataProfileThrottled(candidateDataProfile, transport)) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_THROTTLED);
         }
 
@@ -1888,8 +1968,14 @@ public class DataNetworkController extends Handler {
                 log("BootStrap Sim Data Usage limit reached");
                 evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_LIMIT_REACHED);
             } else {
-                evaluation.setCandidateDataProfile(dataProfile);
+                evaluation.setCandidateDataProfile(candidateDataProfile);
             }
+        }
+
+        if (evaluation.containsHardDisallowedReasons()) {
+            // Might have both hard and soft disallowed reasons. To reduce confusion, we should
+            // remove the soft disallowed reasons if there are hard disallowed reasons.
+            evaluation.removeSoftDisallowedReasons();
         }
 
         networkRequest.setEvaluation(evaluation);
@@ -1906,15 +1992,14 @@ public class DataNetworkController extends Handler {
     }
 
     /**
-     * Returns whether the data roaming setting should be ignored for satellite connection,
-     * as the satellite data plan is included in the user mobile plan.
+     * Returns whether satellite data is allowed when data roaming setting is disabled, as the
+     * satellite data plan is included in the user mobile plan.
      *
-     * @return {@code true} if the data roaming setting should be ignored for satellite connection.
-     * {@code false} otherwise.
+     * @return {@code true} if data should be allowed on satellite network when data roaming setting
+     * is disabled. {@code false} otherwise.
      */
-    private boolean shouldIgnoreDataRoamingSettingForSatellite() {
-        return mServiceState.isUsingNonTerrestrialNetwork()
-                && mDataConfigManager.isIgnoringDataRoamingSettingForSatellite();
+    private boolean shouldAllowSatelliteDataWhenRoamingDisabled() {
+        return mDataConfigManager.isDataRoamingAllowedOnSatellite();
     }
 
     /**
@@ -2027,6 +2112,22 @@ public class DataNetworkController extends Handler {
     }
 
     /**
+     * Check if the APN supports the current infrastructure (terrestrial vs. satellite).
+     *
+     * Note: This check is intended for cellular (WWAN) transport. Wi-Fi (WLAN) transport
+     * should remain intact even when the device camps on a non-terrestrial network.
+     *
+     * @param apnSetting The APN setting associated with the network.
+     * @return {@code true} if the infrastructure is supported.
+     */
+    private boolean isInfrastructureSupported(@NonNull ApnSetting apnSetting) {
+        boolean isUsingNtn = mServiceState.isUsingNonTerrestrialNetwork();
+        return isUsingNtn
+                ? apnSetting.isForInfrastructure(ApnSetting.INFRASTRUCTURE_SATELLITE)
+                : apnSetting.isForInfrastructure(ApnSetting.INFRASTRUCTURE_CELLULAR);
+    }
+
+    /**
      * Evaluate an existing data network to see if it is still allowed to exist. For example, if
      * RAT changes from LTE to UMTS, an IMS data network is not allowed anymore. Or when SIM is
      * removal, all data networks (except emergency) should be torn down.
@@ -2048,6 +2149,13 @@ public class DataNetworkController extends Handler {
             return evaluation;
         }
 
+        // Check if there is any unsupported network capabilities.
+        if (Arrays.stream(dataNetwork.getNetworkCapabilities().getCapabilities())
+                .anyMatch(mDataConfigManager.getUnsupportedNetworkCapabilities()::contains)) {
+            evaluation.addDataDisallowedReason(
+                    DataDisallowedReason.UNSUPPORTED_NETWORK_CAPABILITIES);
+        }
+
         // Check SIM state
         if (mSimState != TelephonyManager.SIM_STATE_LOADED) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.SIM_NOT_READY);
@@ -2058,24 +2166,12 @@ public class DataNetworkController extends Handler {
             evaluation.addDataDisallowedReason(DataDisallowedReason.CDMA_EMERGENCY_CALLBACK_MODE);
         }
 
-        if (mFeatureFlags.dataServiceCheck()) {
-            NetworkRegistrationInfo nri = mServiceState.getNetworkRegistrationInfo(
-                    NetworkRegistrationInfo.DOMAIN_PS, dataNetwork.getTransport());
-            if (nri != null && nri.isInService() && !nri.getAvailableServices().contains(
-                    NetworkRegistrationInfo.SERVICE_TYPE_DATA)) {
-                evaluation.addDataDisallowedReason(
-                        DataDisallowedReason.SERVICE_OPTION_NOT_SUPPORTED);
-            }
-        }
-
-        // If the network is satellite, then the network must be restricted.
-        // The IWLAN data network should remain intact even when satellite is connected.
-        if (dataNetwork.getTransport() != AccessNetworkConstants.TRANSPORT_TYPE_WLAN
-                && mServiceState.isUsingNonTerrestrialNetwork() != dataNetwork.isSatellite()) {
-            // Since we don't support satellite/cellular network handover, we should always
-            // tear down the network when transport changes.
+        NetworkRegistrationInfo psNri = mServiceState.getNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS, dataNetwork.getTransport());
+        if (psNri != null && psNri.isInService() && !psNri.getAvailableServices().contains(
+                NetworkRegistrationInfo.SERVICE_TYPE_DATA)) {
             evaluation.addDataDisallowedReason(
-                    DataDisallowedReason.DATA_NETWORK_TRANSPORT_NOT_ALLOWED);
+                    DataDisallowedReason.SERVICE_OPTION_NOT_SUPPORTED);
         }
 
         // Check whether data limit reached for bootstrap sim, else re-evaluate based on the timer
@@ -2176,8 +2272,18 @@ public class DataNetworkController extends Handler {
         boolean dataDisabled = !mDataSettingsManager.isDataEnabled();
 
         // Check if data roaming is disabled
-        if (mServiceState.getDataRoaming() && !mDataSettingsManager.isDataRoamingEnabled()) {
-            evaluation.addDataDisallowedReason(DataDisallowedReason.ROAMING_DISABLED);
+        boolean roamingDisabled = !mDataSettingsManager.isDataRoamingEnabled();
+
+        if (mServiceState.getDataRoaming() && roamingDisabled) {
+            if (mServiceState.isUsingNonTerrestrialNetwork()) {
+                // Even if data roaming setting is disabled, we check if we should exempt the
+                // satellite network from this restriction before disallowing it.
+                if (!shouldAllowSatelliteDataWhenRoamingDisabled()) {
+                    evaluation.addDataDisallowedReason(DataDisallowedReason.ROAMING_DISABLED);
+                }
+            } else {
+                evaluation.addDataDisallowedReason(DataDisallowedReason.ROAMING_DISABLED);
+            }
         }
 
         // Check if current data network type is allowed by the data profile. Use the lingering
@@ -2191,20 +2297,65 @@ public class DataNetworkController extends Handler {
             dataDisabled = !mDataSettingsManager.isDataEnabled(
                     DataUtils.networkCapabilityToApnType(
                             dataNetwork.getApnTypeNetworkCapability()));
-
+            ApnSetting apnSetting = dataProfile.getApnSetting();
             // Sometimes network temporarily OOS and network type becomes UNKNOWN. We don't
             // tear down network in that case.
             if (networkType != TelephonyManager.NETWORK_TYPE_UNKNOWN
-                    && !dataProfile.getApnSetting().canSupportLingeringNetworkType(networkType)) {
+                    && !apnSetting.canSupportLingeringNetworkType(networkType)) {
                 log("networkType=" + TelephonyManager.getNetworkTypeName(networkType)
                         + ", networkTypeBitmask="
                         + TelephonyManager.convertNetworkTypeBitmaskToString(
-                                dataProfile.getApnSetting().getNetworkTypeBitmask())
-                        + ", lingeringNetworkTypeBitmask="
+                        apnSetting.getNetworkTypeBitmask()) + ", lingeringNetworkTypeBitmask="
                         + TelephonyManager.convertNetworkTypeBitmaskToString(
-                                dataProfile.getApnSetting().getLingeringNetworkTypeBitmask()));
+                        apnSetting.getLingeringNetworkTypeBitmask()));
                 evaluation.addDataDisallowedReason(
                         DataDisallowedReason.DATA_NETWORK_TYPE_NOT_ALLOWED);
+            }
+
+            // Check if the APN supports the current infrastructure (terrestrial vs. satellite).
+            // This check should only be applied to WWAN transport. If the network is on Wi-Fi,
+            // it should remain active regardless of the terrestrial/satellite camping state.
+            if (dataNetwork.getTransport() == AccessNetworkConstants.TRANSPORT_TYPE_WWAN
+                    && !isInfrastructureSupported(apnSetting)) {
+                evaluation.addDataDisallowedReason(
+                        DataDisallowedReason.DATA_NETWORK_TRANSPORT_NOT_ALLOWED);
+            }
+        }
+
+        // Re-evaluate Connection Capability Mappings when Dynamic Config changes
+        if (reason == DataEvaluationReason.DATA_DYNAMIC_CONFIG_CHANGED) {
+            // Get the Connection Capability (Slice) currently used by this network
+            int currentConnectionCapability = TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
+            if (dataNetwork.getDataProfile().getTrafficDescriptor() != null) {
+                currentConnectionCapability = dataNetwork.getDataProfile()
+                        .getTrafficDescriptor().getConnectionCapability();
+            }
+
+            // Check every attached request to see if it now requires a DIFFERENT capability
+            boolean mappingMismatch = false;
+            for (TelephonyNetworkRequest request : dataNetwork.getAttachedNetworkRequestList()) {
+                int highestPriorityCap = request.getHighestPrioritySupportedNetworkCapability();
+
+                // Get the NEW expected capability from the updated config
+                int expectedConnectionCapability = mDataConfigManager
+                        .networkCapabilityToConnectionCapability(highestPriorityCap);
+
+                // Compare: If the request maps to a specific slice
+                // and that slice is different from what we have, it's a mismatch.
+                if (currentConnectionCapability != expectedConnectionCapability) {
+                    log("evaluateDataNetwork: Mismatch for " + dataNetwork
+                            + ". Request " + request + " and highestPriorityCap "
+                            + highestPriorityCap + " expects ConnCap "
+                            + expectedConnectionCapability + " but has "
+                            + currentConnectionCapability);
+                    mappingMismatch = true;
+                    break;
+                }
+            }
+
+            // If mismatch found, mark profile as invalid to trigger teardown and re-establishment
+            if (mappingMismatch) {
+                evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_PROFILE_INVALID);
             }
         }
 
@@ -2257,6 +2408,10 @@ public class DataNetworkController extends Handler {
                     evaluation.addDataAllowedReason(DataAllowedReason.UNMETERED_USAGE);
                 }
             }
+        } else {
+            // Might have both hard and soft disallowed reasons. To reduce confusion, we should
+            // remove the soft disallowed reasons if there are hard disallowed reasons.
+            evaluation.removeSoftDisallowedReasons();
         }
 
         // Check if we allow additional lingering for active VoPS call network if
@@ -2299,13 +2454,9 @@ public class DataNetworkController extends Handler {
                 NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)) {
 
             int dataPolicy;
-            if (mFeatureFlags.dataServiceCheck()) {
-                final SatelliteController satelliteController = SatelliteController.getInstance();
-                dataPolicy = satelliteController.getSatelliteDataServicePolicyForPlmn(mSubId,
-                        mPhone.getServiceState().getOperatorNumeric());
-            } else {
-                dataPolicy = mDataConfigManager.getSatelliteDataSupportMode();
-            }
+            final SatelliteController satelliteController = SatelliteController.getInstance();
+            dataPolicy = satelliteController.getSatelliteDataServicePolicyForPlmn(mSubId,
+                    mPhone.getServiceState().getOperatorNumeric());
             switch (dataPolicy) {
                 case CarrierConfigManager.SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED -> {
                     return false;
@@ -2588,6 +2739,8 @@ public class DataNetworkController extends Handler {
                     return DataNetwork.TEAR_DOWN_REASON_DATA_LIMIT_REACHED;
                 case DATA_NETWORK_TRANSPORT_NOT_ALLOWED:
                     return DataNetwork.TEAR_DOWN_REASON_DATA_NETWORK_TRANSPORT_NOT_ALLOWED;
+                case UNSUPPORTED_NETWORK_CAPABILITIES:
+                    return DataNetwork.TEAR_DOWN_REASON_UNSUPPORTED_NETWORK_CAPABILITIES;
             }
         }
         return DataNetwork.TEAR_DOWN_REASON_NONE;
@@ -2652,6 +2805,42 @@ public class DataNetworkController extends Handler {
         sendMessage(obtainMessage(EVENT_REMOVE_NETWORK_REQUEST, networkRequest));
     }
 
+    /**
+     * Mark the IMS featured network that is pending for tear down.
+     *
+     * This is used when the IMS network request is removed, but the network should not be torn
+     * down immediately to allow de-registration.
+     *
+     * @param request The network request that was removed.
+     */
+    private void markPendingTearDownImsNetwork(@NonNull TelephonyNetworkRequest request) {
+        DataNetwork targetNetwork = request.getAttachedNetwork();
+
+        // If the network does not exist, or if the device/carrier configuration does not
+        // support IMS graceful teardown, skip the marking process and return immediately.
+        if (!mFeatureFlags.fixImsPdnDisconnectUponSimRemoval()
+                || targetNetwork == null
+                || !isImsGracefulTearDownSupported()) {
+            return;
+        }
+
+        // Verify if the DataNetwork is currently registered and actively used for an IMS feature
+        // (e.g., MMTEL, RCS).
+        if (isDataNetworkRegisteredWithImsFeature(targetNetwork)) {
+            log("Marking " + targetNetwork + " for pending teardown.");
+
+            // Add the DataNetwork to the pending teardown tracking set.
+            // Networks in this set are protected from immediate disconnection during teardown.
+            mPendingTearDownImsNetworks.add(targetNetwork);
+
+            // Clear the marking after deregDelay (TTL) to handle normal release scenarios.
+            removeMessages(EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK, targetNetwork);
+            long deregDelay = mDataConfigManager.getImsDeregistrationDelay();
+            sendMessageDelayed(obtainMessage(
+                    EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK, targetNetwork), deregDelay);
+        }
+    }
+
     private void onRemoveNetworkRequest(@NonNull TelephonyNetworkRequest request) {
         if (!mAllNetworkRequestList.remove(request)) {
             loge("onRemoveNetworkRequest: Network request does not exist. " + request);
@@ -2665,6 +2854,9 @@ public class DataNetworkController extends Handler {
         }
 
         if (request.getAttachedNetwork() != null) {
+            // Perform marking right before the request is detached.
+            markPendingTearDownImsNetwork(request);
+
             request.getAttachedNetwork().detachNetworkRequest(
                     request, false /* shouldRetry */);
         }
@@ -2705,15 +2897,27 @@ public class DataNetworkController extends Handler {
     }
 
     /**
+     * Get data network by connection id.
+     *
+     * @param cid The network connection id.
+     * @return The data network if found.
+     */
+    @Nullable
+    public DataNetwork getDataNetworkByCid(int cid) {
+        return mDataNetworkList.stream()
+                .filter(dataNetwork -> !(dataNetwork.isDisconnecting()
+                        || dataNetwork.isDisconnected()))
+                .filter(dataNetwork -> dataNetwork.getId() == cid)
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
      * Check if the device is in eSIM bootstrap provisioning state.
      *
      * @return {@code true} if the device is under eSIM bootstrap provisioning.
      */
     public boolean isEsimBootStrapProvisioningActivated() {
-        if (!mFeatureFlags.esimBootstrapProvisioningFlag()) {
-            return false;
-        }
-
         SubscriptionInfoInternal subInfo = SubscriptionManagerService.getInstance()
                 .getSubscriptionInfoInternal(mPhone.getSubId());
         return subInfo != null
@@ -2745,6 +2949,14 @@ public class DataNetworkController extends Handler {
                                 + " deregistered. Info=" + info);
                         mRegisteredImsFeaturesTransport.delete(imsFeature);
                         evaluatePendingImsDeregDataNetworks();
+
+                        // Execute listener unregistration if all IMS features are deregistered
+                        // and it's during delay.
+                        if (mPendingUnregisterImsCallbacksSubId
+                                != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                                && !isAnyImsFeatureRegistered()) {
+                            executePendingUnregisterImsStateCallbacks();
+                        }
                     }
                 };
 
@@ -2871,6 +3083,37 @@ public class DataNetworkController extends Handler {
         }
     }
 
+    /** Executes the delayed unregistration and clears the timeout timer and tracking sets. */
+    private void executePendingUnregisterImsStateCallbacks() {
+        if (!mFeatureFlags.fixImsPdnDisconnectUponSimRemoval()
+                || mPendingUnregisterImsCallbacksSubId
+                        == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            return;
+        }
+
+        log("Execute delayed unregisterImsStateCallbacks for subId "
+                + mPendingUnregisterImsCallbacksSubId);
+        unregisterImsStateCallbacks(mPendingUnregisterImsCallbacksSubId);
+        mPendingUnregisterImsCallbacksSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+
+        removeMessages(EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS);
+        mPendingTearDownImsNetworks.clear();
+    }
+
+    /**
+     * @return {@code true} if any supported IMS feature is currently registered.
+     */
+    private boolean isAnyImsFeatureRegistered() {
+        for (int imsFeature : SUPPORTED_IMS_FEATURES) {
+            if (mRegisteredImsFeaturesTransport.get(imsFeature,
+                    AccessNetworkConstants.TRANSPORT_TYPE_INVALID)
+                    != AccessNetworkConstants.TRANSPORT_TYPE_INVALID) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * called to check if FEATURE_TELEPHONY_IMS feature is available
      */
@@ -2882,16 +3125,31 @@ public class DataNetworkController extends Handler {
     /** Called when subscription info changed. */
     private void onSubscriptionChanged() {
         if (mSubId != mPhone.getSubId()) {
-            log("onDataConfigUpdated: mSubId changed from " + mSubId + " to "
-                    + mPhone.getSubId());
+            int newSubId = mPhone.getSubId();
+            log("onDataConfigUpdated: mSubId changed from " + mSubId + " to " + newSubId);
+
             if (isImsGracefulTearDownSupported()) {
-                if (SubscriptionManager.isValidSubscriptionId(mPhone.getSubId())) {
-                    registerImsStateCallback(mPhone.getSubId());
+                if (SubscriptionManager.isValidSubscriptionId(newSubId)) {
+                    // [New SIM] Immediately cancel and clear the previous delay timer.
+                    executePendingUnregisterImsStateCallbacks();
+                    registerImsStateCallback(newSubId);
                 } else {
-                    unregisterImsStateCallbacks(mSubId);
+                    // [SIM Removal] Delay the unregistration if any IMS featured network exists.
+                    if (mFeatureFlags.fixImsPdnDisconnectUponSimRemoval()
+                                && isAnyImsFeatureRegistered()) {
+                        log("Delaying unregisterImsStateCallbacks for subId " + mSubId);
+                        mPendingUnregisterImsCallbacksSubId = mSubId;
+
+                        removeMessages(EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS);
+                        long deregDelay = mDataConfigManager.getImsDeregistrationDelay();
+                        sendMessageDelayed(obtainMessage(
+                                EVENT_DELAYED_UNREGISTER_IMS_STATE_CALLBACKS), deregDelay);
+                    } else {
+                        unregisterImsStateCallbacks(mSubId);
+                    }
                 }
             }
-            mSubId = mPhone.getSubId();
+            mSubId = newSubId;
             updateSubscriptionPlans();
         }
     }
@@ -2905,7 +3163,10 @@ public class DataNetworkController extends Handler {
                 + "carrier specific. mSimState="
                 + TelephonyManager.simStateToString(mSimState));
         updateNetworkRequestsPriority();
-        onReevaluateUnsatisfiedNetworkRequests(DataEvaluationReason.DATA_CONFIG_CHANGED);
+        sendMessage(obtainMessage(EVENT_REEVALUATE_UNSATISFIED_NETWORK_REQUESTS,
+                DataEvaluationReason.DATA_CONFIG_CHANGED));
+        sendMessage(obtainMessage(EVENT_REEVALUATE_EXISTING_DATA_NETWORKS,
+                DataEvaluationReason.DATA_CONFIG_CHANGED));
     }
 
     /**
@@ -2915,6 +3176,38 @@ public class DataNetworkController extends Handler {
         log("onDeviceConfigUpdated: DeviceConfig updated.");
         updateAnomalySlidingWindowCounters();
     }
+
+    /**
+     * Called when DataConfig is updated dynamically.
+     *
+     * @param diff The difference between the old and new configuration.
+     */
+    private void onDynamicConfigChanged(@NonNull DataConfigDiff diff) {
+        log("onDynamicConfigChanged: Config changed. Re-evaluating affected data networks. diff="
+                + diff);
+
+        boolean isAnyNetworkAffected = false;
+        for (DataNetwork dataNetwork : mDataNetworkList) {
+            if (dataNetwork.isConnecting() || dataNetwork.isConnected()) {
+                Set<Integer> capabilities = Arrays.stream(
+                        dataNetwork.getNetworkCapabilities().getCapabilities())
+                        .boxed().collect(Collectors.toSet());
+                if (diff.isConnectionCapabilityAffected(mPhone.getCarrierId(), capabilities)) {
+                    isAnyNetworkAffected = true;
+                    break;
+                }
+            }
+        }
+
+        if (isAnyNetworkAffected) {
+            sendMessage(obtainMessage(EVENT_REEVALUATE_EXISTING_DATA_NETWORKS,
+                    DataEvaluationReason.DATA_DYNAMIC_CONFIG_CHANGED));
+        }
+
+        sendMessage(obtainMessage(EVENT_REEVALUATE_UNSATISFIED_NETWORK_REQUESTS,
+                DataEvaluationReason.DATA_DYNAMIC_CONFIG_CHANGED));
+    }
+
 
     /**
      * Update each network request's priority.
@@ -3019,9 +3312,14 @@ public class DataNetworkController extends Handler {
                 + AccessNetworkConstants.transportTypeToString(transport) + " with " + dataProfile
                 + ", and attaching " + networkRequestList.size() + " network requests to it.");
 
+        NetworkRegistrationInfo nri = mServiceState.getNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS, transport);
+        boolean isSatellite = (transport == AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                && nri != null && nri.isNonTerrestrialNetwork();
+
         mDataNetworkList.add(new DataNetwork(mPhone, mFeatureFlags, getLooper(),
-                mDataServiceManagers, dataProfile, networkRequestList, transport, allowedReason,
-                new DataNetworkCallback(this::post) {
+                mDataServiceManagers, dataProfile, networkRequestList, transport, isSatellite,
+                allowedReason, new DataNetworkCallback(this::post) {
                     @Override
                     public void onSetupDataFailed(@NonNull DataNetwork dataNetwork,
                             @NonNull NetworkRequestList requestList, @DataFailureCause int cause,
@@ -3116,6 +3414,12 @@ public class DataNetworkController extends Handler {
                         mDataNetworkControllerCallbacks.forEach(
                                 callback -> callback.invokeFromExecutor(() ->
                                         callback.onQosSessionsChanged(qosBearerSessions)));
+                    }
+
+                    @Override
+                    public void onTearDownRequested(@NonNull DataNetwork dataNetwork,
+                            @TearDownReason int reason) {
+                        DataNetworkController.this.tearDownGracefully(dataNetwork, reason);
                     }
                 }
         ));
@@ -3319,7 +3623,8 @@ public class DataNetworkController extends Handler {
         }
 
         DataEvaluation evaluation = evaluateNetworkRequest(
-                telephonyNetworkRequest, DataEvaluationReason.DATA_RETRY);
+                telephonyNetworkRequest, DataEvaluationReason.DATA_RETRY,
+                dataSetupRetryEntry.dataProfile);
         if (!evaluation.containsDisallowedReasons()) {
             DataProfile dataProfile = dataSetupRetryEntry.dataProfile;
             if (dataProfile == null || !mDataProfileManager.isDataProfileCompatible(dataProfile)) {
@@ -3333,7 +3638,14 @@ public class DataNetworkController extends Handler {
                 dataSetupRetryEntry.setState(DataRetryEntry.RETRY_STATE_FAILED);
             }
         } else {
-            dataSetupRetryEntry.setState(DataRetryEntry.RETRY_STATE_FAILED);
+            // Check for the specific cancellation reason
+            if (evaluation.contains(DataDisallowedReason.DATA_PROFILE_NOT_PREFERRED)) {
+                log("onDataNetworkSetupRetry: Preferred APN changed. Canceling obsolete"
+                        + " retry for " + dataSetupRetryEntry.dataProfile);
+                dataSetupRetryEntry.setState(DataRetryEntry.RETRY_STATE_CANCELLED);
+            } else {
+                dataSetupRetryEntry.setState(DataRetryEntry.RETRY_STATE_FAILED);
+            }
         }
     }
 
@@ -3416,7 +3728,7 @@ public class DataNetworkController extends Handler {
                 + (redirectUri != null ? ", " + redirectUri : ""));
         if (!TextUtils.isEmpty(redirectUri.toString())) {
             Intent intent = new Intent(TelephonyManager.ACTION_CARRIER_SIGNAL_REDIRECTED);
-            intent.putExtra(TelephonyManager.EXTRA_REDIRECTION_URL, redirectUri);
+            intent.putExtra(TelephonyManager.EXTRA_REDIRECTION_URL, redirectUri.toString());
             mPhone.getCarrierSignalAgent().notifyCarrierSignalReceivers(intent);
             log("Notify carrier signal receivers with redirectUri: " + redirectUri);
         }
@@ -3484,6 +3796,16 @@ public class DataNetworkController extends Handler {
                 + DataNetwork.tearDownReasonToString(tearDownReason));
         mDataNetworkList.remove(dataNetwork);
         mPendingImsDeregDataNetworks.remove(dataNetwork);
+        mPendingTearDownImsNetworks.remove(dataNetwork);
+        removeMessages(EVENT_CLEAR_PENDING_TEARDOWN_IMS_NETWORK, dataNetwork);
+
+        // Execute listener unregistration if all IMS features are deregistered
+        // and it's during delay.
+        if (mPendingUnregisterImsCallbacksSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                && !isAnyImsFeatureRegistered()) {
+            executePendingUnregisterImsStateCallbacks();
+        }
+
         mDataRetryManager.cancelPendingHandoverRetry(dataNetwork);
         if (dataNetwork.isInternetSupported()) updateOverallInternetDataState();
         onPcoDataChanged(dataNetwork);
@@ -3576,6 +3898,9 @@ public class DataNetworkController extends Handler {
             return;
         }
 
+        NetworkRequestList requestList = new NetworkRequestList(
+                dataNetwork.getAttachedNetworkRequestList());
+
         if (handoverFailureMode == DataCallResponse.HANDOVER_FAILURE_MODE_DO_FALLBACK
                 || (handoverFailureMode == DataCallResponse.HANDOVER_FAILURE_MODE_LEGACY
                 && cause == DataFailCause.HANDOFF_PREFERENCE_CHANGED)) {
@@ -3601,7 +3926,7 @@ public class DataNetworkController extends Handler {
 
             int targetTransport = DataUtils.getTargetTransport(dataNetwork.getTransport());
             mDataRetryManager.evaluateDataSetupRetry(dataNetwork.getDataProfile(), targetTransport,
-                    dataNetwork.getAttachedNetworkRequestList(), cause, retryDelayMillis);
+                    requestList, cause, retryDelayMillis);
             // Tear down the data network on source transport. Retry manager will schedule
             // setup a new data network on the target transport.
             tearDownGracefully(dataNetwork, DataNetwork.TEAR_DOWN_REASON_HANDOVER_FAILED);
@@ -4309,6 +4634,32 @@ public class DataNetworkController extends Handler {
                 log("Still not safe to tear down " + entry.getKey() + ".");
             }
         }
+
+        // Execute listener unregistration if all IMS features are deregistered
+        // and it's during delay.
+        if (mPendingUnregisterImsCallbacksSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                && !isAnyImsFeatureRegistered()) {
+            executePendingUnregisterImsStateCallbacks();
+        }
+    }
+
+    /**
+     * @return {@code true} if the data network is currently in use as registered in IMS feature.
+     */
+    private boolean isDataNetworkRegisteredWithImsFeature(@NonNull DataNetwork dataNetwork) {
+        for (int imsFeature : SUPPORTED_IMS_FEATURES) {
+            int registeredOnTransport = mRegisteredImsFeaturesTransport.get(imsFeature,
+                    AccessNetworkConstants.TRANSPORT_TYPE_INVALID);
+
+            if (dataNetwork.getTransport() == registeredOnTransport) {
+                String imsFeaturePackage = mImsFeaturePackageName.get(imsFeature);
+                if (imsFeaturePackage != null && dataNetwork.getAttachedNetworkRequestList()
+                        .hasNetworkRequestsFromPackage(imsFeaturePackage)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**
@@ -4325,19 +4676,21 @@ public class DataNetworkController extends Handler {
             // FWK currently doesn't track emergency registration state for graceful tear down.
             return true;
         }
-        for (int imsFeature : SUPPORTED_IMS_FEATURES) {
-            int registeredOnTransport = mRegisteredImsFeaturesTransport.get(imsFeature,
-                    AccessNetworkConstants.TRANSPORT_TYPE_INVALID);
-            if (dataNetwork.getTransport() == registeredOnTransport) {
-                String imsFeaturePackage = mImsFeaturePackageName.get(imsFeature);
-                if (imsFeaturePackage != null && dataNetwork.getAttachedNetworkRequestList()
-                        .hasNetworkRequestsFromPackage(imsFeaturePackage)) {
-                    return false;
-                }
+
+        // Case where there is an IMS feature request in the attaached requests for given
+        // data network
+        if (isDataNetworkRegisteredWithImsFeature(dataNetwork)) {
+            return false;
+        }
+
+        // Case where there is no request for a while such as SIM removal work
+        // (Check if it's a marked target network during unregister delay)
+        if (mPendingUnregisterImsCallbacksSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            if (mPendingTearDownImsNetworks.contains(dataNetwork)) {
+                return false;
             }
         }
-        // All IMS features are de-registered (or this data network has no requests from IMS feature
-        // packages.
+
         return true;
     }
 

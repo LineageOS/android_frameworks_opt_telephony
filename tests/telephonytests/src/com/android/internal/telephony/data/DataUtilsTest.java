@@ -20,7 +20,12 @@ import static com.google.common.truth.Truth.assertThat;
 
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.telephony.data.ApnSetting;
+import android.telephony.data.DataProfile;
+import android.telephony.data.TrafficDescriptor;
 
+import com.android.internal.telephony.HalVersion;
+import com.android.internal.telephony.RIL;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.data.DataNetworkController.NetworkRequestList;
 import com.android.internal.telephony.flags.FeatureFlags;
@@ -179,4 +184,70 @@ public class DataUtilsTest extends TelephonyTest {
         assertThat(DataUtils.getNetworkCapabilitiesFromString(malFormatted4).contains(-1)).isTrue();
     }
 
+    @Test
+    public void testAreTrafficDescriptorsEqual() {
+        TrafficDescriptor td1 = new TrafficDescriptor.Builder()
+                .setDataNetworkName("internet")
+                .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_INTERNET)
+                .build();
+        TrafficDescriptor td2 = new TrafficDescriptor.Builder()
+                .setDataNetworkName("internet")
+                .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN)
+                .build();
+        TrafficDescriptor td3 = new TrafficDescriptor.Builder()
+                .setDataNetworkName("internet")
+                .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_INTERNET)
+                .build();
+
+        // HAL 2.4: Mismatch allowed if the second one is UNKNOWN
+        assertThat(DataUtils.areTrafficDescriptorsEqual(td1, td2, RIL.RADIO_HAL_VERSION_2_4))
+                .isTrue();
+        // HAL 2.4: Mismatch NOT allowed if the second one is NOT UNKNOWN
+        assertThat(DataUtils.areTrafficDescriptorsEqual(td2, td1, RIL.RADIO_HAL_VERSION_2_4))
+                .isFalse();
+        assertThat(DataUtils.areTrafficDescriptorsEqual(td1, td3, RIL.RADIO_HAL_VERSION_2_4))
+                .isTrue();
+
+        // HAL < 2.4: Connection capability ignored
+        assertThat(DataUtils.areTrafficDescriptorsEqual(td1, td2, RIL.RADIO_HAL_VERSION_1_6))
+                .isTrue();
+
+        // HAL > 2.4: Exact match required (assuming 2.5 exists for testing)
+        HalVersion hal25 = new HalVersion(2, 5);
+        assertThat(DataUtils.areTrafficDescriptorsEqual(td1, td2, hal25)).isFalse();
+    }
+
+    @Test
+    public void testAreDataProfilesEqual() {
+        ApnSetting apn1 = new ApnSetting.Builder()
+                .setEntryName("internet")
+                .setApnName("internet")
+                .setApnTypeBitmask(ApnSetting.TYPE_DEFAULT)
+                .build();
+        TrafficDescriptor td1 = new TrafficDescriptor.Builder()
+                .setDataNetworkName("internet")
+                .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_INTERNET)
+                .build();
+        DataProfile dp1 = new DataProfile.Builder()
+                .setApnSetting(apn1)
+                .setTrafficDescriptor(td1)
+                .build();
+
+        TrafficDescriptor td2 = new TrafficDescriptor.Builder()
+                .setDataNetworkName("internet")
+                .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN)
+                .build();
+        DataProfile dp2 = new DataProfile.Builder()
+                .setApnSetting(apn1)
+                .setTrafficDescriptor(td2)
+                .build();
+
+        // HAL 2.4: Equal (directional: second one is UNKNOWN)
+        assertThat(DataUtils.areDataProfilesEqual(dp1, dp2, RIL.RADIO_HAL_VERSION_2_4)).isTrue();
+        // HAL 2.4: NOT Equal (directional: second one is NOT UNKNOWN)
+        assertThat(DataUtils.areDataProfilesEqual(dp2, dp1, RIL.RADIO_HAL_VERSION_2_4)).isFalse();
+
+        // HAL > 2.4: Not equal
+        assertThat(DataUtils.areDataProfilesEqual(dp1, dp2, new HalVersion(2, 5))).isFalse();
+    }
 }

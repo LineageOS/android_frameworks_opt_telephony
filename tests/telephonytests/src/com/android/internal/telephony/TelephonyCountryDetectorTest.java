@@ -62,7 +62,12 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /** Test for {@link TelephonyCountryDetector} */
 @RunWith(AndroidJUnit4.class)
@@ -419,6 +424,47 @@ public class TelephonyCountryDetectorTest extends TelephonyTest {
         mNetworkCallbackCaptor.getValue().onLost(mMockNetwork);
         mTestableLooper.processAllMessages();
         assertFalse(mCountryDetectorUT.isWifiNetworkConnected());
+    }
+
+    @Test
+    public void testSetCountryCodes() {
+        List<String> mockCurrentNetworkCountryCodes = List.of("US", "CA");
+        Map<String, Long> mockCachedNetworkCountryCodes = new HashMap<>();
+        mockCachedNetworkCountryCodes.put("US", 1234L);
+        String mockLocationCountryCode = "US";
+        long mockLocationCountryCodeTimestampNanos = 5678L;
+
+        // Set overridden country codes
+        boolean result = mCountryDetectorUT.setCountryCodes(
+                /* reset= */ false, mockCurrentNetworkCountryCodes,
+                mockCachedNetworkCountryCodes, mockLocationCountryCode,
+                mockLocationCountryCodeTimestampNanos);
+
+        // The method should return true as mock modem is allowed by default
+        assertTrue(result);
+
+        // Verify that the overridden values are returned
+        assertEquals(mockCurrentNetworkCountryCodes,
+                mCountryDetectorUT.getCurrentNetworkCountryIso());
+        assertEquals(mockCachedNetworkCountryCodes,
+                mCountryDetectorUT.getCachedNetworkCountryIsoInfo());
+        Pair<String, Long> cachedLocationCountryIsoInfo =
+                mCountryDetectorUT.getCachedLocationCountryIsoInfo();
+        assertEquals(mockLocationCountryCode, cachedLocationCountryIsoInfo.first);
+        assertEquals(mockLocationCountryCodeTimestampNanos,
+                (long) cachedLocationCountryIsoInfo.second);
+
+        // Reset overridden country codes
+        result = mCountryDetectorUT.setCountryCodes(
+                /* reset= */ true, Collections.emptyList(), Collections.emptyMap(), null, 0L);
+
+        // Verify reset is successful
+        assertTrue(result);
+
+        // Verify that the overridden values are cleared and return to default empty states
+        assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().isEmpty());
+        assertTrue(mCountryDetectorUT.getCachedNetworkCountryIsoInfo().isEmpty());
+        assertNull(mCountryDetectorUT.getCachedLocationCountryIsoInfo().first);
     }
 
     private static boolean isGeoCoderImplemented() {

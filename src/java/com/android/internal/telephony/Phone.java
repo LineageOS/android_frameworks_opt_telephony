@@ -16,6 +16,7 @@
 
 package com.android.internal.telephony;
 
+import static android.telephony.TelephonyManager.ACTION_2G_ENABLED_FOR_EMERGENCY_CALLING;
 import static android.telephony.TelephonyManager.HAL_SERVICE_RADIO;
 import static android.telephony.ims.ImsService.CAPABILITY_SUPPORTS_SIMULTANEOUS_CALLING;
 
@@ -23,16 +24,21 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.BroadcastOptions;
 import android.compat.annotation.UnsupportedAppUsage;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.hardware.radio.modem.ImeiInfo;
+import android.hardware.radio.network.PrioritizedNetworkScanRequest;
+import android.hardware.radio.network.SatelliteNetworkInfo;
 import android.net.Uri;
 import android.os.AsyncResult;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
+import android.os.HandlerExecutor;
 import android.os.Looper;
 import android.os.Message;
 import android.os.PersistableBundle;
@@ -49,6 +55,7 @@ import android.telecom.VideoProfile;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.Annotation.SrvccState;
 import android.telephony.CarrierConfigManager;
+import android.telephony.CarrierConfigManager.CarrierConfigChangeListener;
 import android.telephony.CarrierRestrictionRules;
 import android.telephony.CellBroadcastIdRange;
 import android.telephony.CellIdentity;
@@ -148,7 +155,7 @@ import java.util.stream.Collectors;
  * from a single application thread. This should be the same thread that
  * originally called PhoneFactory to obtain the interface.
  *
- *  {@hide}
+ * @hide
  *
  */
 
@@ -178,7 +185,9 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     private static final int EMERGENCY_SMS_NO_TIME_RECORDED = -1;
     // The max timer value that the platform can be in emergency SMS mode (5 minutes).
     private static final int EMERGENCY_SMS_TIMER_MAX_MS = 300000;
-
+    // Max duration (5 min) to override admin restrictions and enable 2G specifically for emergency
+    // call support.
+    private static final int EMERGENCY_CALL_TIMER_MAX_MS = 300000;
     /* Event Constants */
     protected static final int EVENT_RADIO_AVAILABLE             = 1;
     /** Supplementary Service Notification received. */
@@ -260,7 +269,11 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     protected static final int EVENT_SET_IDENTIFIER_DISCLOSURE_ENABLED_DONE = 73;
     protected static final int EVENT_SECURITY_ALGORITHM_UPDATE = 74;
     protected static final int EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE = 75;
-    protected static final int EVENT_LAST = EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE;
+    protected static final int EVENT_NETWORK_SECURITY_EVENTS = 76;
+    protected static final int EVENT_SET_ALLOWED_NETWORK_TYPES_FOR_2G_DISABLED_DONE = 77;
+    protected static final int EVENT_TIMEOUT_EMERGENCY_CALLS = 78;
+    protected static final int EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY = 79;
+    protected static final int EVENT_LAST = EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY;
 
     // For shared prefs.
     private static final String GSM_ROAMING_LIST_OVERRIDE_PREFIX = "gsm_roaming_list_";
@@ -293,6 +306,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
 
     public static final String PREF_NULL_CIPHER_NOTIFICATIONS_ENABLED =
             "pref_null_cipher_notifications_enabled";
+    protected boolean mUse2gForEmergencyCalls = false;
 
     protected final FeatureFlags mFeatureFlags;
 
@@ -349,7 +363,13 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     // We will need to restart it after the emergency call ends.
     protected boolean mEcmCanceledForEmergency = false;
     private volatile long mTimeLastEmergencySmsSentMs = EMERGENCY_SMS_NO_TIME_RECORDED;
+    private volatile int mEmergencySmsModeTimerMs = 0;
+    private boolean mEmergencySmsModeInitialized = false;
 
+    private final CarrierConfigChangeListener mCarrierConfigChangeListener =
+            (slotIndex, subId, carrierId, specificCarrierId) -> {
+                sendMessage(obtainMessage(EVENT_CARRIER_CONFIG_CHANGED));
+            };
     // Variable to cache the video capability. When RAT changes, we lose this info and are unable
     // to recover from the state. We cache it and notify listeners when they register.
     protected boolean mIsVideoCapable = false;
@@ -622,8 +642,13 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         * This will be false on "data only" devices which can't make voice
         * calls and don't support any in-call UI.
         */
-        mIsVoiceCapable = ((TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE))
-                .isVoiceCapable();
+        if (mFeatureFlags.offloadStartupBinderCalls()) {
+            mIsVoiceCapable = context.getResources().getBoolean(
+                    com.android.internal.R.bool.config_voice_capable);
+        } else {
+            mIsVoiceCapable = context.getSystemService(TelephonyManager.class)
+                    .isVoiceCapable();
+        }
 
         /**
          *  Some RIL's don't always send RIL_UNSOL_CALL_RING so it needs
@@ -674,6 +699,19 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         mTelephonyAnalytics = new TelephonyAnalytics(this);
     }
 
+    private void updateEmergencySmsModeTimer() {
+        CarrierConfigManager configManager = mContext.getSystemService(CarrierConfigManager.class);
+        if (configManager != null) {
+            PersistableBundle b = configManager.getConfigForSubId(getSubId(),
+                    CarrierConfigManager.KEY_EMERGENCY_SMS_MODE_TIMER_MS_INT);
+            if (b != null) {
+                mEmergencySmsModeTimerMs = b.getInt(
+                        CarrierConfigManager.KEY_EMERGENCY_SMS_MODE_TIMER_MS_INT, 0);
+                mEmergencySmsModeInitialized = true;
+            }
+        }
+    }
+
     /**
      * Start setup of ImsPhone, which will start trying to connect to the ImsResolver. Will not be
      * called if this device does not support FEATURE_IMS_TELEPHONY.
@@ -686,7 +724,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         synchronized(Phone.lockForRadioTechnologyChange) {
             if (mImsPhone == null) {
                 mImsPhone = PhoneFactory.makeImsPhone(mNotifier, this);
-                CallManager.getInstance().registerPhone(mImsPhone);
+                CallManager.getInstance(mContext).registerPhone(mImsPhone);
                 mImsPhone.registerForSilentRedial(
                         this, EVENT_INITIATE_SILENT_REDIAL, null);
             }
@@ -808,6 +846,10 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
                 onUpdateIccAvailability();
                 break;
 
+            case EVENT_CARRIER_CONFIG_CHANGED:
+                updateEmergencySmsModeTimer();
+                break;
+
             case EVENT_INITIATE_SILENT_REDIAL:
                 // This is an ImsPhone -> GsmCdmaPhone redial
                 // See ImsPhone#initiateSilentRedial
@@ -900,6 +942,18 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
                     }
                 } else {
                     mUsageSettingFromModem = msg.arg1;
+                }
+                break;
+            case EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY:
+                logd("EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY");
+                ar = (AsyncResult) msg.obj;
+                if (ar.userObj != null) {
+                    AsyncResult.forMessage((Message) ar.userObj, ar.result, ar.exception);
+                    ((Message) ar.userObj).sendToTarget();
+                }
+                if (ar.exception == null) {
+                    // Send a notification that 2G has been enabled for emergency calling.
+                    sendNotification2gEnabledForEmergencyCalling();
                 }
                 break;
             default:
@@ -1085,20 +1139,27 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
      * @return true if the device is in emergency SMS mode, false otherwise.
      */
     public boolean isInEmergencySmsMode() {
+        if (!mEmergencySmsModeInitialized) {
+            CarrierConfigManager ccm = mContext.getSystemService(CarrierConfigManager.class);
+            if (ccm != null) {
+                ccm.registerCarrierConfigChangeListener(new HandlerExecutor(this),
+                        mCarrierConfigChangeListener);
+            }
+            try {
+                updateEmergencySmsModeTimer();
+            } catch (IllegalStateException ex) {
+                Rlog.d(mLogTag, "Got exception when loading carrier config, ex=", ex);
+                // Default for KEY_EMERGENCY_SMS_MODE_TIMER_MS_INT is 0 and CarrierConfig isn't
+                // available yet, so return false.
+                return false;
+            }
+        }
         long lastSmsTimeMs = mTimeLastEmergencySmsSentMs;
         if (lastSmsTimeMs == EMERGENCY_SMS_NO_TIME_RECORDED) {
             // an emergency SMS hasn't been sent since the last check.
             return false;
         }
-        CarrierConfigManager configManager = (CarrierConfigManager)
-                getContext().getSystemService(Context.CARRIER_CONFIG_SERVICE);
-        PersistableBundle b = configManager.getConfigForSubId(getSubId());
-        if (b == null) {
-            // default for KEY_EMERGENCY_SMS_MODE_TIMER_MS_INT is 0 and CarrierConfig isn't
-            // available, so return false.
-            return false;
-        }
-        int eSmsTimerMs = b.getInt(CarrierConfigManager.KEY_EMERGENCY_SMS_MODE_TIMER_MS_INT, 0);
+        int eSmsTimerMs = mEmergencySmsModeTimerMs;
         if (eSmsTimerMs == 0) {
             // We do not support this feature for this carrier.
             return false;
@@ -1149,7 +1210,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
             // only those registrants to the registrant list which are not
             // coming from the CallManager.
             if (msg != null) {
-                if (msg.obj == CallManager.getInstance().getRegistrantIdentifier()) {
+                if (msg.obj == CallManager.getInstance(mContext).getRegistrantIdentifier()) {
                     continue;
                 } else {
                     to.add((Registrant) from.get(i));
@@ -2292,6 +2353,25 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     }
 
     /**
+     * Requests the Current signal strength as SignalStrength and returns either the
+     * SignalStrength object or detailed error info from the HAL.
+     */
+    public void requestSignalStrengthUpdate(Message resp, WorkSource workSource) {
+        SignalStrengthController ssc = getSignalStrengthController();
+        if (ssc == null) {
+            AsyncResult.forMessage(
+                    resp,
+                    null,
+                    new IllegalStateException(
+                        "Failed to send request to modem"));
+
+            resp.sendToTarget();
+        } else {
+            ssc.requestSignalStrengthUpdate(resp, workSource);
+        }
+    }
+
+    /**
      * @return true, if the device is in a state where both voice and data
      * are supported simultaneously. This can change based on location or network condition.
      */
@@ -2315,7 +2395,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         if (!mIsCarrierNrSupported) {
             allowedNetworkTypes &= ~TelephonyManager.NETWORK_TYPE_BITMASK_NR;
         }
-        if (m2gAdminUpdater.isCellular2gDisabled()) {
+        if (m2gAdminUpdater.isCellular2gDisabled() && !mUse2gForEmergencyCalls) {
             logd("SubId " + getSubId()
                     + " disabling 2g in getEffectiveAllowedNetworkTypes according to admin user "
                     + "restriction");
@@ -2331,7 +2411,8 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
      */
     public void notifyAllowedNetworkTypesChanged(
             @TelephonyManager.AllowedNetworkTypesReason int reason) {
-        logd("SubId" + getSubId() + ",notifyAllowedNetworkTypesChanged: reason: " + reason
+        logd("SubId" + getSubId() + ",notifyAllowedNetworkTypesChanged: reason: "
+                + convertAllowedNetworkTypeMapIndexToDbName(reason)
                 + " value:" + TelephonyManager.convertNetworkTypeBitmaskToString(
                 getAllowedNetworkTypes(reason)));
         mNotifier.notifyAllowedNetworkTypesChanged(this, reason, getAllowedNetworkTypes(reason));
@@ -2513,6 +2594,53 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     }
 
     /**
+     * Requests to set the allowed emergency network types for a specific reason
+     *
+     * @param reason reason to configure allowed network type
+     * @param networkTypes one of the network types
+     * @param response callback Message
+     */
+    public void setAllowedEmergencyNetworkTypes(
+            @TelephonyManager.AllowedNetworkTypesReason int reason,
+            @TelephonyManager.NetworkTypeBitMask long networkTypes, @Nullable Message response) {
+        if (!mFeatureFlags.key2gToggleEmergency()) {
+            return;
+        }
+        if (m2gAdminUpdater.isCellular2gDisabled()) {
+            mUse2gForEmergencyCalls = true;
+            sendMessageDelayed(obtainMessage(EVENT_TIMEOUT_EMERGENCY_CALLS),
+                    EMERGENCY_CALL_TIMER_MAX_MS);
+            setAllowedNetworkTypes(reason, networkTypes, response);
+        } else {
+            setAllowedNetworkTypes(reason, networkTypes,
+                    obtainMessage(EVENT_2G_ENABLED_EMERGENCY_CALL_NOTIFY, response));
+        }
+    }
+
+    private void sendNotification2gEnabledForEmergencyCalling() {
+        String componentString = getContext().getResources().getString(
+                com.android.internal.R.string.config_network_change_notification);
+        ComponentName componentName = ComponentName.unflattenFromString(componentString);
+        if (componentName != null) {
+            final Intent intent = new Intent();
+            intent.setAction(ACTION_2G_ENABLED_FOR_EMERGENCY_CALLING);
+            intent.setComponent(componentName);
+            SubscriptionManager.putSubscriptionIdExtra(intent, getSubId());
+            if (mContext.getPackageManager().queryBroadcastReceivers(intent, 0).size() > 0) {
+                mContext.sendBroadcastAsUser(intent, UserHandle.ALL);
+            }
+        } else {
+            loge("sendNotification2gEnabledForEmergencyCalling: componentName is null, cannot send "
+                    + "broadcast.");
+        }
+    }
+
+    @VisibleForTesting
+    public boolean isUse2gForEmergencyCalls() {
+        return mUse2gForEmergencyCalls;
+    }
+
+    /**
      * Requests to set the allowed network types for a specific reason
      *
      * @param reason reason to configure allowed network type
@@ -2553,7 +2681,10 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         SubscriptionManager.setSubscriptionProperty(subId,
                 SubscriptionManager.ALLOWED_NETWORK_TYPES,
                 mapAsString);
-        logd("setAllowedNetworkTypes: SubId" + subId + ",setAllowedNetworkTypes " + mapAsString);
+        logl("setAllowedNetworkTypes: subId=" + subId + ", reason="
+                + convertAllowedNetworkTypeMapIndexToDbName(reason) + ", allowed network types="
+                + TelephonyManager.convertNetworkTypeBitmaskToString(networkTypes)
+                + ", uid=" + Binder.getCallingUid());
 
         updateAllowedNetworkTypes(response);
         notifyAllowedNetworkTypesChanged(reason);
@@ -2703,13 +2834,19 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     }
 
     /**
-     * Perform the radio modem reboot. The radio will be taken offline. Used for device
-     * configuration by some CDMA operators.
+     * Perform the radio modem reboot. The radio will be taken offline.
      *
      * @param response Callback message.
      */
     public void rebootModem(Message response) {
-        mCi.nvResetConfig(1/* 1: reload NV reset, trigger a modem reboot */, response);
+        RadioConfig radioConfig = RadioConfig.getInstance();
+        RadioConfigProxy radioConfigProxy = radioConfig.getRadioConfigProxy(null);
+        if (radioConfigProxy != null
+                && radioConfigProxy.getVersion().greaterOrEqual(RIL.RADIO_HAL_VERSION_2_4)) {
+            radioConfig.rebootModem(response);
+        } else {
+            mCi.nvResetConfig(1/* 1: reload NV reset, trigger a modem reboot */, response);
+        }
     }
 
     /**
@@ -3060,12 +3197,10 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
      */
     public void sendDialerSpecialCode(String code) {
         if (!TextUtils.isEmpty(code)) {
-            final BroadcastOptions options = BroadcastOptions.makeBasic();
-            options.setBackgroundActivityStartsAllowed(true);
             Intent intent = new Intent(TelephonyIntents.SECRET_CODE_ACTION,
                     Uri.parse("android_secret_code://" + code));
             intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            mContext.sendBroadcastAsUser(intent, UserHandle.ALL, null, options.toBundle());
+            mContext.sendBroadcastAsUser(intent, UserHandle.ALL);
 
             // {@link TelephonyManager.ACTION_SECRET_CODE} will replace {@link
             // TelephonyIntents#SECRET_CODE_ACTION} in the next Android version. Before
@@ -3073,8 +3208,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
             Intent secrectCodeIntent = new Intent(TelephonyManager.ACTION_SECRET_CODE,
                     Uri.parse("android_secret_code://" + code));
             secrectCodeIntent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            mContext.sendBroadcastAsUser(secrectCodeIntent, UserHandle.ALL, null,
-                    options.toBundle());
+            mContext.sendBroadcastAsUser(secrectCodeIntent, UserHandle.ALL);
         }
     }
 
@@ -3598,7 +3732,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     /**
      * Retrieves the EF_PNN from the UICC For GSM/UMTS phones.
      */
-    public String getPlmn() {
+    public String getPnnHomeNetworkName() {
         return null;
     }
 
@@ -4335,7 +4469,6 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     }
 
     public boolean isImsServiceSimultaneousCallingSupportCapable(Context context) {
-        if (!mFeatureFlags.simultaneousCallingIndications()) return false;
         boolean capable = false;
         ImsManager imsManager = ImsManager.getInstance(context, mPhoneId);
         if (imsManager != null) {
@@ -4917,6 +5050,13 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     }
 
     /**
+     * @return the supported network alert categories.
+     */
+    public int[] getSupportedNetworkAlertCategories() {
+        return new int[0];
+    }
+
+    /**
      * @return whether this Phone interacts with a modem that supports the null cipher
      * notification feature.
      */
@@ -5080,6 +5220,21 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     }
 
     /**
+     * Notify external listeners that satellite purchase mode changed.
+     *
+     * @param isEnabled {@code true} If satellite purchase mode is in progress,
+     *                         {@code false} otherwise.
+     * @param purchaseModeState State of the purchase mode. Network setup, teardown and Purchase
+     *                          Mode active or inactive. Inactive by default.
+     */
+    public void notifySatellitePurchaseModeChanged(boolean isEnabled,
+            @TelephonyManager.SatellitePurchaseModeState int purchaseModeState) {
+        logd("notifySatellitePurchaseModeChanged inEnabled:" + isEnabled
+                + " purchaseModeState:" + purchaseModeState);
+        mNotifier.notifySatellitePurchaseModeChanged(this, isEnabled, purchaseModeState);
+    }
+
+    /**
      * Set the non-terrestrial PLMN with lower priority than terrestrial networks.
      *
      * @param simSlot Indicates the SIM slot to which this API will be applied. The modem will use
@@ -5098,6 +5253,54 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
                 + " carrierPlmnList=" + carrierPlmnList.toString()
                 + " allSatellitePlmnList=" + allSatellitePlmnList.toString());
         mCi.setSatellitePlmn(simSlot, carrierPlmnList, allSatellitePlmnList, result);
+    }
+
+    /**
+     * Set the non-terrestrial PLMN with lower priority than terrestrial networks.
+     *
+     * @param simSlot Indicates the SIM slot to which this API will be applied. The modem will use
+     *                this information to determine the relevant carrier.
+     * @param satelliteNetworkInfo The list of roaming PLMN used for connecting to satellite
+     *                             networks supported by user subscription.
+     * @param result Callback message to receive the result.
+     */
+    public void setSatelliteNetworkInfo(int simSlot,
+            @NonNull SatelliteNetworkInfo satelliteNetworkInfo, Message result) {
+        logd("setSatelliteNetworkInfo: simSlot=" + simSlot
+                + " satelliteNetworkInfo=" + satelliteNetworkInfo);
+        mCi.setSatelliteNetworkInfo(simSlot, satelliteNetworkInfo, result);
+    }
+
+    /**
+     * Enable a prioritized, aggressive scanning mode for specific networks.
+     *
+     * @param simSlot Indicates the SIM slot to which this method will be applied.
+     *                The modem will use this information to determine the relevant carrier.
+     * @param scanRequest The list of roaming PLMN used for connecting to satellite networks
+     *                    supported by user subscription.
+     * @param result Callback message to receive the result.
+     */
+    public void enablePrioritizedNetworkScan(int simSlot,
+            @NonNull PrioritizedNetworkScanRequest scanRequest, Message result) {
+        logd("enablePrioritizedNetworkScan: simSlot=" + simSlot
+                + " prioritizedNetworkScanRequest=" + scanRequest.toString());
+        mCi.enablePrioritizedNetworkScan(simSlot, scanRequest, result);
+    }
+
+    /**
+     * Disable a prioritized, aggressive scanning mode for specific networks.
+     *
+     * <p>If the device is already attached to a prioritized network provided
+     * by enablePrioritizedNetworkScan, it should detach from it.
+     *
+     * @param simSlot Indicates the SIM slot to which this method will be applied.
+     *                The modem will use this information to determine the relevant carrier.
+     *
+     * Response function is IRadioNetworkResponse.disablePrioritizedNetworkScanResponse()
+     */
+    public void disablePrioritizedNetworkScan(int simSlot, Message result) {
+        logd("disablePrioritizedNetworkScan: simSlot=" + simSlot);
+        mCi.disablePrioritizedNetworkScan(simSlot, result);
     }
 
     /**
@@ -5134,7 +5337,6 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     public void setAllowedImsServicesForHomeOnly(
             @ImsRegistrationImplBase.ImsRegistrationTech int regTech,
             boolean enabled) {
-        if (!mFeatureFlags.allowedServices()) return;
         Set<Integer> oldAllowedImsServicesAny = new HashSet<>(mAllowedImsServicesAny);
         Set<Integer> oldAllowedImsServicesHomeOnly = new HashSet<>(mAllowedImsServicesHomeOnly);
         if (enabled) {
@@ -5158,7 +5360,6 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     public void setAllowedImsServicesForAny(
             @ImsRegistrationImplBase.ImsRegistrationTech int regTech,
             boolean enabled) {
-        if (!mFeatureFlags.allowedServices()) return;
         Set<Integer> oldAllowedImsServicesAny = new HashSet<>(mAllowedImsServicesAny);
         Set<Integer> oldAllowedImsServicesHomeOnly = new HashSet<>(mAllowedImsServicesHomeOnly);
         if (enabled) {
@@ -5180,6 +5381,30 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         Rlog.d(mLogTag, "clearAllowedImsServices");
         mAllowedImsServicesAny.clear();
         mAllowedImsServicesHomeOnly.clear();
+    }
+
+    /**
+     * Notify emergency mode has been entered when AP domain selection is enabled.
+     *
+     * @param type for the emergency mode entry
+     *             See {@link TelephonyManager.DomainSelectionEmergencyType}.
+     */
+    public void notifyDomainSelectionEmergencyModeEntered(
+            @TelephonyManager.DomainSelectionEmergencyType int type) {
+        logd("notifyDomainSelectionEmergencyModeEntered: type=" + type);
+        mNotifier.notifyDomainSelectionEmergencyModeEntered(this, type);
+    }
+
+    /**
+     * Notify emergency mode has been exited when AP domain selection is enabled.
+     *
+     * @param type for the emergency mode exit
+     *             See {@link TelephonyManager.DomainSelectionEmergencyType}.
+     */
+    public void notifyDomainSelectionEmergencyModeExited(
+            @TelephonyManager.DomainSelectionEmergencyType int type) {
+        logd("notifyDomainSelectionEmergencyModeExited: type=" + type);
+        mNotifier.notifyDomainSelectionEmergencyModeExited(this, type);
     }
 
     public void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
@@ -5389,11 +5614,46 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         Rlog.d(mLogTag, "[" + mPhoneId + "] " + s);
     }
 
+    private void logl(String s) {
+        mLocalLog.log(s);
+        Log.d(mLogTag, s);
+    }
+
     private void logi(String s) {
         Rlog.i(mLogTag, "[" + mPhoneId + "] " + s);
     }
 
     private void loge(String s) {
         Rlog.e(mLogTag, "[" + mPhoneId + "] " + s);
+    }
+
+    @Override
+    public void holdActiveCall() throws CallStateException {
+        throw new UnsupportedOperationException("holdActiveCall");
+    }
+
+    @Override
+    public void unholdHeldCall() throws CallStateException {
+        throw new UnsupportedOperationException("unholdHeldCall");
+    }
+
+    /**
+     * Hold the specified connection.
+     * @param c the connection to hold.
+     * @throws CallStateException if the connection cannot be held.
+     */
+    @Override
+    public void hold(Connection c) throws CallStateException {
+        throw new UnsupportedOperationException("hold");
+    }
+
+    /**
+     * Unhold the specified connection.
+     * @param c the connection to unhold.
+     * @throws CallStateException if the connection cannot be unheld.
+     */
+    @Override
+    public void unhold(Connection c) throws CallStateException {
+        throw new UnsupportedOperationException("unhold");
     }
 }

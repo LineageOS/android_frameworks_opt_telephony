@@ -44,7 +44,7 @@ import java.util.function.Consumer;
  * Internal interface used to control the phone; SDK developers cannot
  * obtain this interface.
  *
- * {@hide}
+ * @hide
  *
  */
 public interface PhoneInternalInterface {
@@ -389,6 +389,30 @@ public interface PhoneInternalInterface {
      * dialing/alerting. In these cases, this operation may not be performed.
      */
     void switchHoldingAndActive() throws CallStateException;
+
+    /**
+     * Hold the currently active call, possibly unholding a currently held call.
+     */
+    void holdActiveCall() throws CallStateException;
+
+    /**
+     * Unhold the currently held call, possibly holding a currently active call.
+     */
+    void unholdHeldCall() throws CallStateException;
+
+    /**
+     * Hold the specified connection.
+     * @param c the connection to hold.
+     * @throws CallStateException if the connection cannot be held.
+     */
+    void hold(Connection c) throws CallStateException;
+
+    /**
+     * Unhold the specified connection.
+     * @param c the connection to unhold.
+     * @throws CallStateException if the connection cannot be unheld.
+     */
+    void unhold(Connection c) throws CallStateException;
 
     /**
      * Whether or not the phone can conference in the current phone

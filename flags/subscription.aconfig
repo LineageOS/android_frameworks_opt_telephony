@@ -46,15 +46,6 @@ flag {
   bug: "325045841"
 }
 
-# OWNER=jmattis TARGET=25Q2
-flag {
-  name: "subscription_plan_allow_status_and_end_date"
-  namespace: "telephony"
-  description: "Provide APIs to retrieve the status and recurrence rule info on a subscription plan"
-  bug: "357272015"
-  is_exported: true
-}
-
 # OWNER=melhuishj TARGET=25Q3
 flag {
   name: "ons_thread_consolidation"
@@ -66,14 +57,82 @@ flag {
 
 # OWNER=jackyu TARGET=26Q2
 flag {
-  name: "update_resource_configuration"
-  namespace: "telephony"
-  description: "Update resource configuration when default sub id is changed"
-  bug: "397605393"
-  is_exported: false
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
+    name: "subscription_plan_enhancement"
+    namespace: "telephony"
+    description: "Subscription plan enhancement"
+    bug: "451832521"
+    is_exported: true
 }
 
+# OWNER=justingross TARGET=26Q2
+flag {
+    name: "enable_is_private_network_api"
+    namespace: "telephony"
+    description: "Adds SubscriptionInfo#isPrivateNetwork and the corresponding carrier config."
+    bug: "458746638"
+    is_exported: true
+}
 
+# OWNER=melhuishj TARGET=26Q2
+flag {
+  name: "ons_handler_thread"
+  namespace: "telephony"
+  description: "Switch to using HandlerThread"
+  bug: "240081918"
+  is_exported: false
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=gargakash TARGET=26Q2
+flag {
+    name: "enable_new_display_name_apis"
+    namespace: "telephony"
+    description: "Enables the new setDisplayName and clearDisplayName SystemAPIs in SubscriptionManager"
+    bug: "455463446"
+    is_exported: true
+}
+
+# OWNER=abhisultaniya TARGET=26Q2
+flag {
+  name: "enable_ons_cleanup"
+  namespace: "telephony"
+  description: "Enables the cleanup for redundant legacy ONS eSIM provisioning and downloader"
+  bug: "471393005"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=melhuishj TARGET=26Q3
+flag {
+  name: "get_preferred_data_sub_is_opportunistic_set_data_sub"
+  namespace: "telephony"
+  description: "Switches to using the ONS-set preferred opportunistic data sub for resolving getPreferredDataSubscriptionId"
+  bug: "510863698"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=ysnam TARGET=26Q3
+flag {
+  name: "hide_non_active_opportunistic_subscriptions"
+  namespace: "telephony"
+  description: "Hide signal bar and related UI for opportunistic subscriptions when they are not selected as the active data subscription."
+  bug: "511205836"
+  is_exported: false
+}
+
+# OWNER=yadavabhinav TARGET=26Q4
+flag {
+  name: "secure_remove_subscriptions_from_group"
+  namespace: "telephony"
+  description: "Verify that the callingPackage belongs to the calling UID in removeSubscriptionsFromGroup"
+  bug: "509578723"
+  is_exported: false
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}

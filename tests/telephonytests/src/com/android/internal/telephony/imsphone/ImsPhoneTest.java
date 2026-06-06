@@ -72,6 +72,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.os.PersistableBundle;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.sysprop.TelephonyProperties;
 import android.telecom.VideoProfile;
 import android.telephony.CarrierConfigManager;
@@ -79,6 +81,7 @@ import android.telephony.ParsedPhoneNumber;
 import android.telephony.PhoneNumberManager;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsRegistrationAttributes;
@@ -104,6 +107,7 @@ import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.domainselection.DomainSelectionResolver;
 import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.gsm.SuppServiceNotification;
 import com.android.internal.telephony.imsphone.ImsPhone.SS;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
@@ -111,6 +115,7 @@ import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -124,6 +129,8 @@ import java.util.function.Consumer;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class ImsPhoneTest extends TelephonyTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     // Mocked classes
     private ImsPhoneCall mForegroundCall;
     private ImsPhoneCall mBackgroundCall;
@@ -390,11 +397,11 @@ public class ImsPhoneTest extends TelephonyTest {
         assertEquals(true, mImsPhoneUT.canConference());
         verify(mImsCT, times(2)).canConference();
 
-        doNothing().when(mImsCT).checkForDialIssues();
+        doNothing().when(mImsCT).checkForDialIssues(anyBoolean());
         assertEquals(true, mImsPhoneUT.canDial());
-        doThrow(CallStateException.class).when(mImsCT).checkForDialIssues();
+        doThrow(CallStateException.class).when(mImsCT).checkForDialIssues(anyBoolean());
         assertEquals(false, mImsPhoneUT.canDial());
-        verify(mImsCT, times(2)).checkForDialIssues();
+        verify(mImsCT, times(2)).checkForDialIssues(anyBoolean());
 
         mImsPhoneUT.conference();
         verify(mImsCT).conference();
@@ -1190,37 +1197,6 @@ public class ImsPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    public void testClearPhoneNumberForSourceIms() {
-        doReturn(true).when(mFeatureFlags)
-                .clearCachedImsPhoneNumberWhenDeviceLostImsRegistration();
-
-        // In reality the method under test runs in phone process so has MODIFY_PHONE_STATE
-        mContextFixture.addCallingOrSelfPermission(MODIFY_PHONE_STATE);
-        int subId = 1;
-        doReturn(subId).when(mPhone).getSubId();
-        doReturn(new SubscriptionInfoInternal.Builder().setId(subId).setSimSlotIndex(0)
-                .setCountryIso("gb").build()).when(mSubscriptionManagerService)
-                .getSubscriptionInfoInternal(subId);
-
-        // 1. Two valid phone number; 1st is set.
-        Uri[] associatedUris = new Uri[] {
-                Uri.parse("sip:+447539447777@ims.x.com"),
-                Uri.parse("tel:+447539446666")
-        };
-        mImsPhoneUT.setPhoneNumberForSourceIms(associatedUris);
-
-        verify(mSubscriptionManagerService).setNumberFromIms(subId, "+447539447777");
-
-        mImsPhoneUT.clearPhoneNumberForSourceIms();
-
-        verify(mSubscriptionManagerService).setNumberFromIms(subId, "");
-
-        // Clean up
-        mContextFixture.addCallingOrSelfPermission("");
-    }
-
-    @Test
-    @SmallTest
     public void testParsePhoneNumberUsingApi() {
         doReturn(true).when(mFeatureFlags).enablePhoneNumberParsingApi();
         mImsPhoneUT.setPhoneNumberManager(mPhoneNumberManager);
@@ -1244,8 +1220,8 @@ public class ImsPhoneTest extends TelephonyTest {
         mImsPhoneUT.setPhoneNumberForSourceIms(associatedUris);
 
         verify(mPhoneNumberManager).parsePhoneNumber(any(), eq("gb"));
-        // PhoneNumberManager returns error, but existing implementation should be performed.
-        verify(mSubscriptionManagerService).setNumberFromIms(subId, "+447539447777");
+        // PhoneNumberManager returns error, do not save the number
+        verify(mSubscriptionManagerService, never()).setNumberFromIms(subId, "+447539447777");
         clearInvocations(mPhoneNumberManager);
         clearInvocations(mSubscriptionManagerService);
 
@@ -1724,6 +1700,75 @@ public class ImsPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    @EnableFlags(Flags.FLAG_RESET_IMS_REGISTRATION_ON_INVALID_SUBID)
+    public void testResetImsRegistrationStateInvalidSubId() {
+        // Initial setup: Registered
+        RegistrationManager.RegistrationCallback registrationCallback =
+                mImsPhoneUT.getImsMmTelRegistrationCallback();
+        ImsRegistrationAttributes attr = new ImsRegistrationAttributes.Builder(
+                REGISTRATION_TECH_LTE).build();
+        registrationCallback.onRegistered(attr);
+        mImsPhoneUT.updateImsRegistrationInfo(IMS_MMTEL_CAPABILITY_VOICE);
+
+        int[] regInfo = mSimulatedCommands.getImsRegistrationInfo();
+        assertEquals(RegistrationManager.REGISTRATION_STATE_REGISTERED, regInfo[0]);
+
+        // Simulate invalid subId
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+
+        mImsPhoneUT.resetImsRegistrationState();
+
+        // Verify RIL is notified of deregistration
+        regInfo = mSimulatedCommands.getImsRegistrationInfo();
+        assertEquals(RegistrationManager.REGISTRATION_STATE_NOT_REGISTERED, regInfo[0]);
+
+        // Verify ServiceStateTracker is notified to clear IMS registration
+        verify(mPhone).setImsRegistrationState(false);
+    }
+
+    @Test
+    @SmallTest
+    public void testImsNrSaModeHandlerNormalRegInteraction() {
+        // Get normal registration callback
+        RegistrationManager.RegistrationCallback callback =
+                mImsPhoneUT.getImsMmTelRegistrationCallback();
+
+        ImsRegistrationAttributes attributes = new ImsRegistrationAttributes.Builder(
+                ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN).build();
+        callback.onRegistered(attributes);
+        verify(mImsNrSaModeHandler).onImsRegistered(
+                eq(ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN));
+
+        ImsReasonInfo info = new ImsReasonInfo(
+                ImsReasonInfo.CODE_LOCAL_ENDED_BY_CONFERENCE_MERGE, 0);
+        callback.onUnregistered(info, RegistrationManager.SUGGESTED_ACTION_NONE,
+                ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        verify(mImsNrSaModeHandler).onImsUnregistered(
+                eq(ImsRegistrationImplBase.REGISTRATION_TECH_LTE));
+    }
+
+    @Test
+    @SmallTest
+    public void testImsNrSaModeHandlerEmergencyRegInteraction() {
+        // Get emergency registration callback
+        RegistrationManager.RegistrationCallback emergencyCallback =
+                mImsPhoneUT.getImsMmTelEmergencyRegistrationCallback();
+
+        ImsRegistrationAttributes attributes = new ImsRegistrationAttributes.Builder(
+                ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN).build();
+        emergencyCallback.onRegistered(attributes);
+        verify(mImsNrSaModeHandler).onImsEmergencyRegistered(
+                eq(ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN));
+
+        ImsReasonInfo info = new ImsReasonInfo(ImsReasonInfo.CODE_UNSPECIFIED, 0);
+        emergencyCallback.onUnregistered(info, RegistrationManager.SUGGESTED_ACTION_NONE,
+                ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        verify(mImsNrSaModeHandler).onImsEmergencyUnregistered(
+                eq(ImsRegistrationImplBase.REGISTRATION_TECH_LTE));
+    }
+
+    @Test
+    @SmallTest
     public void testImsDialArgsBuilderFromForAlternateService() {
         ImsPhone.ImsDialArgs dialArgs = new ImsPhone.ImsDialArgs.Builder()
                 .setIsEmergency(true)
@@ -1747,6 +1792,23 @@ public class ImsPhoneTest extends TelephonyTest {
 
         assertTrue(mImsPhoneUT.canMakeWifiCall());
     }
+
+    @Test
+    public void updateRoamingState_idle_shouldOverrideNtn_updatesStateOnly() throws Exception {
+        doReturn(true).when(mImsManager).shouldOverrideWfcRoamingModeWhileUsingNTN();
+        doReturn(PhoneConstants.State.IDLE).when(mImsCT).getState();
+        doReturn(true).when(mPhone).isRadioOn();
+
+        //roaming - voice and data registration on LTE
+        Message m = getServiceStateChangedMessage(getServiceStateDataAndVoice(
+                ServiceState.RIL_RADIO_TECHNOLOGY_LTE, ServiceState.STATE_IN_SERVICE, true));
+        // Inject the message synchronously instead of waiting for the thread to do it.
+        mImsPhoneUT.handleMessage(m);
+
+        assertTrue(mImsPhoneUT.getLastKnownRoamingState());
+        verify(mImsManager, never()).setWfcMode(anyInt(), anyBoolean());
+    }
+
 
     private ServiceState getServiceStateDataAndVoice(int rat, int regState, boolean isRoaming) {
         ServiceState ss = new ServiceState();

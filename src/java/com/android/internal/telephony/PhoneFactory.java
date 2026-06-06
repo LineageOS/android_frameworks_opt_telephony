@@ -30,6 +30,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.LocalServerSocket;
+import android.os.AsyncTask;
 import android.os.Build;
 import android.os.Looper;
 import android.preference.PreferenceManager;
@@ -64,7 +65,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * {@hide}
+ * @hide
  */
 public class PhoneFactory {
     static final String LOG_TAG = "PhoneFactory";
@@ -101,7 +102,7 @@ public class PhoneFactory {
     static private NotificationChannelController sNotificationChannelController;
     static private CellularNetworkValidator sCellularNetworkValidator;
 
-    static private final HashMap<String, LocalLog>sLocalLogs = new HashMap<String, LocalLog>();
+    static private HashMap<String, LocalLog>sLocalLogs = new HashMap<String, LocalLog>();
     private static MetricsCollector sMetricsCollector;
     private static RadioInterfaceCapabilityController sRadioHalCapabilities;
     private static @NonNull FeatureFlags sFeatureFlags = new FeatureFlagsImpl();
@@ -194,8 +195,8 @@ public class PhoneFactory {
                 sUiccController = UiccController.make(context, featureFlags);
 
                 Rlog.i(LOG_TAG, "Creating SubscriptionManagerService");
-                sSubscriptionManagerService = new SubscriptionManagerService(context,
-                        Looper.myLooper(), featureFlags);
+                sSubscriptionManagerService =
+                        SubscriptionManagerService.init(context, Looper.myLooper(), featureFlags);
 
                 TelephonyComponentFactory.getInstance().inject(MultiSimSettingController.class.
                         getName()).initMultiSimSettingController(context, featureFlags);
@@ -217,22 +218,25 @@ public class PhoneFactory {
 
                 // Ensure that we have a default SMS app. Requesting the app with
                 // updateIfNeeded set to true is enough to configure a default SMS app.
-                ComponentName componentName =
-                        SmsApplication.getDefaultSmsApplication(context, true /* updateIfNeeded */);
-                String packageName = "NONE";
-                if (componentName != null) {
-                    packageName = componentName.getPackageName();
-                }
-                Rlog.i(LOG_TAG, "defaultSmsApplication: " + packageName);
+                // Move the permission verification logic and monitor initialization to a background
+                // thread to prevent blocking the main thread during boot.
+                AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
+                    ComponentName componentName =
+                            SmsApplication.getDefaultSmsApplication(context,
+                                    true /* updateIfNeeded */);
+                    String packageName = "NONE";
+                    if (componentName != null) {
+                        packageName = componentName.getPackageName();
+                    }
+                    Rlog.i(LOG_TAG, "defaultSmsApplication: " + packageName);
 
-                if (sFeatureFlags.smsMmsDeliverBroadcastsRedirectToMainUser()) {
                     // Explicitly call this, even if the user has no default Sms application, to
                     // ensure that the System apps have the appropriate permissions.
                     SmsApplication.grantPermissionsToSystemApps(context);
-                }
 
-                // Set up monitor to watch for changes to SMS packages
-                SmsApplication.initSmsPackageMonitor(context);
+                    // Set up monitor to watch for changes to SMS packages
+                    SmsApplication.initSmsPackageMonitor(context);
+                });
 
                 sMadeDefaults = true;
 
@@ -250,10 +254,8 @@ public class PhoneFactory {
                 }
 
                 sPhoneConfigurationManager = PhoneConfigurationManager.init(sContext, featureFlags);
-                if (featureFlags.simultaneousCallingIndications()) {
-                    sSimultaneousCallingTracker =
-                            SimultaneousCallingTracker.init(sContext, featureFlags);
-                }
+                sSimultaneousCallingTracker =
+                    SimultaneousCallingTracker.init(sContext);
 
                 sCellularNetworkValidator = CellularNetworkValidator.make(sContext, sFeatureFlags);
 

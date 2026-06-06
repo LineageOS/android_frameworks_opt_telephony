@@ -85,6 +85,7 @@ import android.telephony.PhoneNumberUtils;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyLocalConnection;
 import android.telephony.TelephonyManager;
 import android.telephony.TelephonyManager.DataEnabledChangedReason;
@@ -143,6 +144,7 @@ import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.SrvccConnection;
+import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.d2d.RtpTransport;
 import com.android.internal.telephony.data.DataSettingsManager;
 import com.android.internal.telephony.domainselection.DomainSelectionResolver;
@@ -182,7 +184,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
- * {@hide}
+ * @hide
  */
 public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     static final String LOG_TAG = "ImsPhoneCallTracker";
@@ -248,8 +250,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private Optional<Integer> mCurrentlyConnectedSubId = Optional.empty();
 
     private final MmTelFeatureListener mMmTelFeatureListener = new MmTelFeatureListener();
-    private com.android.server.telecom.flags.FeatureFlags mTelecomFlags =
-            new com.android.server.telecom.flags.FeatureFlagsImpl();
+
     private class MmTelFeatureListener extends MmTelFeature.Listener {
 
         private IImsCallSessionListener processIncomingCall(@NonNull IImsCallSession c,
@@ -331,6 +332,19 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                             Rlog.e(LOG_TAG, "Exception in parsing Integer Data: " + e);
                         }
                     }
+                }
+
+                boolean isLowBattery = (c != null) && (c.getCallProfile() != null) &&
+                        c.getCallProfile().getCallExtraBoolean(
+                        ImsCallProfile.EXTRA_LOW_BATTERY, false);
+                if (imsCall.isVideoCall() && isLowBattery
+                        && !mShouldAllowVtCallsInLowBattery) {
+                    if (DBG) {
+                        log("onIncomingCall : incoming video call auto rejected "
+                                + "due to low battery");
+                    }
+                    imsCall.reject(ImsReasonInfo.CODE_USER_DECLINE);
+                    conn.setDisconnectCause(DisconnectCause.INCOMING_AUTO_REJECTED);
                 }
 
                 mOperationLocalLog.log("onIncomingCall: isUnknown=" + isUnknown + ", connId="
@@ -585,6 +599,29 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
             if (TelecomManager.ACTION_DEFAULT_DIALER_CHANGED.equals(intent.getAction())) {
                 mDefaultDialerUid.set(getPackageUid(context, intent.getStringExtra(
                         TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME)));
+            } else if (TelephonyIntents.ACTION_EMERGENCY_CALLBACK_MODE_CHANGED.equals(
+                    intent.getAction())) {
+                boolean isInEcm = intent.getBooleanExtra(
+                        TelephonyManager.EXTRA_PHONE_IN_ECM_STATE, false);
+                log("Received ACTION_EMERGENCY_CALLBACK_MODE_CHANGED isInEcm = " + isInEcm);
+
+                // If we exit ECM mode, notify all connections.
+                if (!isInEcm) {
+                    List<Connection> toNotify = new ArrayList<>();
+                    toNotify.addAll(mRingingCall.getConnections());
+                    toNotify.addAll(mForegroundCall.getConnections());
+                    toNotify.addAll(mBackgroundCall.getConnections());
+                    toNotify.addAll(mHandoverCall.getConnections());
+                    if (mPendingMO != null) {
+                        toNotify.add(mPendingMO);
+                    }
+
+                    for (Connection connection : toNotify) {
+                        if (connection != null) {
+                            connection.onExitedEcmMode();
+                        }
+                    }
+                }
             }
         }
     };
@@ -757,6 +794,8 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private ImsUtInterface mUtInterface;
 
     private Call.SrvccState mSrvccState = Call.SrvccState.NONE;
+    private TelephonyManager mTelephonyManager;
+    private CarrierRoamingNtnListener mCarrierRoamingNtnListener;
 
     private boolean mIsInEmergencyCall = false;
     private boolean mIsDataEnabled = false;
@@ -1117,6 +1156,14 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private int mUssdMethod = USSD_OVER_CS_PREFERRED;
 
     /**
+      * Carrier configuration option which specifies whether the carrier should allow incoming
+      * video call when the battery status in low.
+      * See {@link CarrierConfigManager#KEY_ALLOW_VIDEO_CALL_IN_LOW_BATTERY_BOOL}
+      * for more information.
+      */
+    private boolean mShouldAllowVtCallsInLowBattery = true;
+
+    /**
      * TODO: Remove this code; it is a workaround.
      * When {@code true}, forces {@link ImsManager#updateImsServiceConfig} to
      * be called when an ongoing video call is disconnected.  In some cases, where video pause is
@@ -1256,6 +1303,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
 
         IntentFilter intentfilter = new IntentFilter();
         intentfilter.addAction(TelecomManager.ACTION_DEFAULT_DIALER_CHANGED);
+        intentfilter.addAction(TelephonyIntents.ACTION_EMERGENCY_CALLBACK_MODE_CHANGED);
         mPhone.getContext().registerReceiver(mReceiver, intentfilter);
 
         CarrierConfigManager ccm = mPhone.getContext().getSystemService(CarrierConfigManager.class);
@@ -1297,6 +1345,11 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                     public void connectionReady(ImsManager manager, int subId) throws ImsException {
                         mImsManager = manager;
                         log("connectionReady for subId = " + subId);
+                        TelephonyManager telephonyManager = mPhone.getContext().getSystemService(
+                                TelephonyManager.class);
+                        if (telephonyManager != null) {
+                            mTelephonyManager = telephonyManager.createForSubscriptionId(subId);
+                        }
                         startListeningForCalls(subId);
                     }
 
@@ -1348,6 +1401,12 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     public void startListeningForCalls(int subId) throws ImsException {
         log("startListeningForCalls");
         mOperationLocalLog.log("startListeningForCalls - Connecting to ImsService");
+
+        if (mTelephonyManager != null && SubscriptionManager.isValidSubscriptionId(subId)) {
+            mCarrierRoamingNtnListener = new CarrierRoamingNtnListener();
+            mTelephonyManager.registerTelephonyCallback(this::post, mCarrierRoamingNtnListener);
+        }
+
         ImsExternalCallTracker externalCallTracker = mPhone.getExternalCallTracker();
         ImsExternalCallTracker.ExternalCallStateListener externalCallStateListener =
                 externalCallTracker != null
@@ -1356,6 +1415,15 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         mImsManager.open(mMmTelFeatureListener, mPhone.getImsEcbmStateListener(),
                 externalCallStateListener);
         mImsManager.addRegistrationCallback(mPhone.getImsMmTelRegistrationCallback(), this::post);
+        try {
+            mImsManager.addEmergencyRegistrationCallbackForSubscription(
+                    mPhone.getImsMmTelEmergencyRegistrationCallback().getBinder(), subId);
+        } catch (RemoteException e) {
+            throw new ImsException("addEmergencyRegistrationCallbackForSubscription failed",
+                    ImsReasonInfo.CODE_LOCAL_IMS_SERVICE_DOWN);
+        } catch (IllegalStateException e) {
+            logw("Failed to add emergency callback (subId=" + subId + "): " + e.getMessage());
+        }
         mImsManager.addCapabilitiesCallback(mImsCapabilityCallback, this::post);
 
         ImsManager.setImsStatsCallback(mPhone.getPhoneId(), mImsStatsCallback);
@@ -1436,9 +1504,15 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private void stopListeningForCalls() {
         log("stopListeningForCalls");
         mOperationLocalLog.log("stopListeningForCalls - Disconnecting from ImsService");
+        if (mTelephonyManager != null && mCarrierRoamingNtnListener != null) {
+            mTelephonyManager.unregisterTelephonyCallback(mCarrierRoamingNtnListener);
+        }
         // Only close on valid session.
         if (mImsManager != null) {
             mImsManager.removeRegistrationListener(mPhone.getImsMmTelRegistrationCallback());
+            mImsManager.removeEmergencyRegistrationCallbackForSubscription(
+                    mPhone.getImsMmTelEmergencyRegistrationCallback().getBinder(),
+                    mPhone.getSubId());
             mImsManager.removeCapabilitiesCallback(mImsCapabilityCallback);
             try {
                 ImsManager.setImsStatsCallback(mPhone.getPhoneId(), null);
@@ -1596,7 +1670,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         }
         // See if there are any issues which preclude placing a call; throw a CallStateException
         // if there is.
-        checkForDialIssues();
+        checkForDialIssues(dialArgs.isEmergency);
         int videoState = dialArgs.videoState;
         if (!canAddVideoCallDuringImsAudioCall(videoState)) {
             throw new CallStateException("cannot dial in current state");
@@ -1953,6 +2027,8 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                         .KEY_VOICE_RTP_INACTIVITY_TIME_THRESHOLD_MILLIS_LONG);
         mThresholdRtpJitter = carrierConfig.getInt(
                 CarrierConfigManager.ImsVoice.KEY_VOICE_RTP_JITTER_THRESHOLD_MILLIS_INT);
+        mShouldAllowVtCallsInLowBattery = carrierConfig.getBoolean(
+                CarrierConfigManager.KEY_ALLOW_VIDEO_CALL_IN_LOW_BATTERY_BOOL);
 
         if (mPhone.getContext().getResources().getBoolean(
                 com.android.internal.R.bool.config_allow_ussd_over_ims)) {
@@ -2042,7 +2118,6 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      * @param regTech Which technology is associated with this capability.
      */
     private void updateAllowedServices(@ImsRegistrationImplBase.ImsRegistrationTech int regTech) {
-        if (!mFeatureFlags.allowedServices()) return;
         if (mImsCapability.indexOfKey(regTech) < 0) {
             // Update allowed services until this capability is initialized.
             return;
@@ -2355,6 +2430,108 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     }
 
     /**
+     * Hold the specified connection.
+     * @param connection the connection to hold.
+     * @throws CallStateException if the connection cannot be held.
+     */
+    public void hold(Connection connection) throws CallStateException {
+        if (!(connection instanceof ImsPhoneConnection imsConn)) {
+            return;
+        }
+
+        if (imsConn.getState() != ImsPhoneCall.State.ACTIVE) {
+            Log.i(LOG_TAG, "Requested to hold an IMS connection that is not ACTIVE; "
+                    + "ImsPhoneConnection = " + imsConn);
+            return;
+        }
+        ImsCall imsCall = imsConn.getImsCall();
+        if (imsCall == null) {
+            return;
+        }
+
+        if (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_HOLD
+                || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD) {
+            logi("Ignoring hold request while already holding or swapping");
+            return;
+        }
+
+        HoldSwapState oldHoldState = mHoldSwitchingState;
+        if (mBackgroundCall.getState().isAlive()) {
+            mCallExpectedToResume = mBackgroundCall.getImsCall();
+            mHoldSwitchingState = HoldSwapState.SWAPPING_ACTIVE_AND_HELD;
+        } else {
+            mHoldSwitchingState = HoldSwapState.PENDING_SINGLE_CALL_HOLD;
+        }
+
+        logHoldSwapState("hold(targeted)");
+        boolean switched = false;
+        if (mForegroundCall.hasConnection(imsConn)) {
+            mForegroundCall.switchWith(mBackgroundCall);
+            switched = true;
+        }
+
+        try {
+            imsCall.hold();
+        } catch (ImsException | NullPointerException e) {
+            if (switched) {
+                mForegroundCall.switchWith(mBackgroundCall);
+            }
+            mHoldSwitchingState = oldHoldState;
+            logHoldSwapState("hold(targeted) - fail");
+            throw new CallStateException(e.getMessage());
+        }
+    }
+
+    /**
+     * Unhold the specified connection.
+     * @param connection the connection to unhold.
+     * @throws CallStateException if the connection cannot be unheld.
+     */
+    public void unhold(Connection connection) throws CallStateException {
+        if (!(connection instanceof ImsPhoneConnection imsConn)) {
+            return;
+        }
+
+        if (imsConn.getState() != ImsPhoneCall.State.HOLDING) {
+            Log.i(LOG_TAG, "Requested to unhold an IMS connection that is not HOLDING; "
+                    + "ImsPhoneConnection = " + imsConn);
+            return;
+        }
+        ImsCall imsCall = imsConn.getImsCall();
+        if (imsCall == null) {
+            return;
+        }
+
+        if (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_UNHOLD
+                || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD) {
+            logi("Ignoring unhold request while already unholding or swapping");
+            return;
+        }
+
+        mCallExpectedToResume = imsCall;
+        HoldSwapState oldHoldState = mHoldSwitchingState;
+        mHoldSwitchingState = HoldSwapState.PENDING_SINGLE_CALL_UNHOLD;
+
+        logHoldSwapState("unhold(targeted)");
+        boolean switched = false;
+        if (mBackgroundCall.hasConnection(imsConn)) {
+            mForegroundCall.switchWith(mBackgroundCall);
+            switched = true;
+        }
+
+        try {
+            imsCall.resume();
+        } catch (ImsException | NullPointerException e) {
+            if (switched) {
+                mForegroundCall.switchWith(mBackgroundCall);
+            }
+            mHoldSwitchingState = oldHoldState;
+            logHoldSwapState("unhold(targeted) - fail");
+            throw new CallStateException(e.getMessage());
+        }
+    }
+
+    /**
      * Hold the currently active call in order to answer the waiting call.
      */
     public void holdActiveCallForWaitingCall() throws CallStateException {
@@ -2385,6 +2562,14 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      */
     public void unholdHeldCall() throws CallStateException {
         ImsCall imsCall = mBackgroundCall.getImsCall();
+        ImsCall fgImsCall = mForegroundCall.getImsCall();
+        // Check for a potentially bad state where a call is held due to a new call but the latter
+        // is disconnected immediately by the remote party, potentially leaving the fg call with a
+        // held state. In this case, we will need to unhold this fg call accordingly to recover.
+        if (imsCall == null && mForegroundCall.getState() == ImsPhoneCall.State.HOLDING) {
+            logi("Held call is in foreground. Unholding to recover from bad state.");
+            imsCall = fgImsCall;
+        }
         if (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_UNHOLD
                 || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD) {
             logi("Ignoring unhold request while already unholding or swapping");
@@ -2394,7 +2579,10 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
             mCallExpectedToResume = imsCall;
             HoldSwapState oldHoldState = mHoldSwitchingState;
             mHoldSwitchingState = HoldSwapState.PENDING_SINGLE_CALL_UNHOLD;
-            mForegroundCall.switchWith(mBackgroundCall);
+            // Normal case where bg call is being unheld so it needs to swap with the fg.
+            if (!imsCall.equalsTo(fgImsCall)) {
+                mForegroundCall.switchWith(mBackgroundCall);
+            }
             logHoldSwapState("unholdCurrentCall");
             try {
                 imsCall.resume();
@@ -2641,7 +2829,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      * {@link CallStateException} if there is an issue.
      * @throws CallStateException
      */
-    public void checkForDialIssues() throws CallStateException {
+    public void checkForDialIssues(boolean isEmergencyCall) throws CallStateException {
         boolean disableCall = TelephonyProperties.disable_call().orElse(false);
         if (disableCall) {
             throw new CallStateException(CallStateException.ERROR_CALLING_DISABLED,
@@ -2658,6 +2846,16 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         if (mForegroundCall.getState().isAlive() & mBackgroundCall.getState().isAlive()) {
             throw new CallStateException(CallStateException.ERROR_TOO_MANY_CALLS,
                     "Already an active foreground and background call.");
+        }
+
+        if (mFeatureFlags.preventDialingDuringResume()) {
+            if (!isEmergencyCall && (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_UNHOLD
+                    || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD
+                    || mHoldSwitchingState == HoldSwapState.PENDING_RESUME_FOREGROUND_AFTER_FAILURE
+                    || mHoldSwitchingState == HoldSwapState.PENDING_RESUME_FOREGROUND_AFTER_HOLD)) {
+                throw new CallStateException(CallStateException.ERROR_INVALID,
+                        "Cannot dial a SIM call while a call resume is in progress.");
+            }
         }
     }
 
@@ -2826,7 +3024,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         hangup(call, android.telecom.Call.REJECT_REASON_DECLINED);
     }
 
-    public void hangup (ImsPhoneCall call, @android.telecom.Call.RejectReason int rejectReason)
+    public void hangup (ImsPhoneCall call, /*@android.telecom.Call.RejectReason*/ int rejectReason)
             throws CallStateException {
         if (DBG) log("hangup call - reason=" + rejectReason);
 
@@ -2841,7 +3039,8 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         if (imsCall != null && imsCall.isCallSessionMergePending()) {
             if (DBG) log("hangup call failed during call merge");
             // Notify Telecom that the disconnect failed due to an ongoing call merge.
-            if (conn != null && mTelecomFlags.revertDisconnectingDuringMerge()) {
+            if (conn != null
+                    && com.android.server.telecom.flags.Flags.revertDisconnectingDuringMerge()) {
                 conn.onConnectionEvent(android.telecom.Connection.EVENT_DISCONNECT_FAILED,
                         null);
             }
@@ -3227,8 +3426,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
 
         int code = maybeRemapReasonCode(reasonInfo);
 
-        if (mFeatureFlags.remapDisconnectCauseSipRequestCancelled() &&
-                code == ImsReasonInfo.CODE_SIP_REQUEST_CANCELLED) {
+        if (code == ImsReasonInfo.CODE_SIP_REQUEST_CANCELLED) {
             return DisconnectCause.NORMAL;
         }
 
@@ -3906,9 +4104,13 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                         sendEmptyMessage(EVENT_ANSWER_WAITING_CALL);
                     }
                     mHoldSwitchingState = HoldSwapState.INACTIVE;
-                } else if (mPendingMO != null && mPendingMO.isEmergency()) {
+                } else if ((mPendingMO != null && mPendingMO.isEmergency()) || (mPendingMO == null
+                        && mForegroundCall.getFirstConnection() != null
+                        && mForegroundCall.getFirstConnection().isEmergency())) {
                     // If mPendingMO is an emergency call, disconnect the call that we tried to
-                    // hold.
+                    // hold. If mPendingMO is null, then we need to check if the foreground call is
+                    // an emergency call also; it's possible that onCallInitiating is already called
+                    // to process the pending MO call.
                     mBackgroundCall.getImsCall().terminate(ImsReasonInfo.CODE_UNSPECIFIED);
                     if (imsCall != mCallExpectedToResume) {
                         mCallExpectedToResume = null;
@@ -4557,8 +4759,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                                     ? ProvisioningManager.PROVISIONING_VALUE_ENABLED
                                     : ProvisioningManager.PROVISIONING_VALUE_DISABLED;
                     mPhone.getImsStats().onSetFeatureResponse(capability, regTech, enabledVal);
-                    if (mFeatureFlags.allowedServices()
-                            && capability == MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE) {
+                    if (capability == MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE) {
                         switch (regTech) {
                             case (ImsRegistrationImplBase.REGISTRATION_TECH_LTE):
                             case (ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN):
@@ -4577,36 +4778,14 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
             new ProvisioningManager.Callback() {
                 @Override
                 public void onProvisioningIntChanged(int item, int value) {
-                    // if updateImsServiceByGatheringProvisioningChanges feature is enabled,
                     // Provisioning items are processed all at once by queuing and sending message.
-                    if (mFeatureFlags.updateImsServiceByGatheringProvisioningChanges()) {
-                        queueAndSendProvisioningChanged(new ProvisioningItem(item, value));
-                        return;
-                    }
-                    // run belows when updateImsServiceByGatheringProvisioningChanges feature is
-                    // disabled only
-
-                    sendConfigChangedIntent(item, Integer.toString(value));
-                    if ((mImsManager != null)
-                            && (item == ImsConfig.ConfigConstants.VOICE_OVER_WIFI_SETTING_ENABLED
-                            || item == ImsConfig.ConfigConstants.VLT_SETTING_ENABLED
-                            || item == ImsConfig.ConfigConstants.LVC_SETTING_ENABLED)) {
-                        // Update Ims Service state to make sure updated provisioning values take
-                        // effect immediately.
-                        updateImsServiceConfig();
-                    }
+                    queueAndSendProvisioningChanged(new ProvisioningItem(item, value));
                 }
 
                 @Override
                 public void onProvisioningStringChanged(int item, String value) {
-                    if (mFeatureFlags.updateImsServiceByGatheringProvisioningChanges()) {
-                        queueAndSendProvisioningChanged(new ProvisioningItem(item, value));
-                        return;
-                    }
-                    // run belows when updateImsServiceByGatheringProvisioningChanges feature is
-                    // disabled only
-
-                    sendConfigChangedIntent(item, value);
+                    // Provisioning items are processed all at once by queuing and sending message.
+                    queueAndSendProvisioningChanged(new ProvisioningItem(item, value));
                 }
 
                 // send IMS_CONFIG_CHANGED intent for older services that do not implement the new
@@ -4624,11 +4803,8 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                 }
 
                 private void queueAndSendProvisioningChanged(ProvisioningItem provisioningItem) {
-                    if (!mFeatureFlags.updateImsServiceByGatheringProvisioningChanges()) {
-                        return;
-                    }
-
                     boolean bQueueOffer = mProvisioningItemQueue.offer(provisioningItem);
+
                     // Checks the Handler Message Queue and schedules a new message with small delay
                     // to avoid stacking multiple redundant event only if it doesn't exist.
                     if (bQueueOffer && !hasMessages(EVENT_PROVISIONING_CHANGED)) {
@@ -4823,16 +4999,31 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
 
             case EVENT_EXIT_ECBM_BEFORE_PENDINGMO:
                 if (mPendingMO != null) {
-                    //Send ECBM exit request
-                    try {
-                        getEcbmInterface().exitEmergencyCallbackMode();
-                        mPhone.setOnEcbModeExitResponse(this, EVENT_EXIT_ECM_RESPONSE_CDMA, null);
-                        pendingCallClirMode = mClirMode;
-                        pendingCallInEcm = true;
-                    } catch (ImsException e) {
-                        e.printStackTrace();
-                        mPendingMO.setDisconnectCause(DisconnectCause.ERROR_UNSPECIFIED);
-                        sendEmptyMessageDelayed(EVENT_HANGUP_PENDINGMO, TIMEOUT_HANGUP_PENDINGMO);
+                    if (DomainSelectionResolver.getInstance().isDomainSelectionSupported()) {
+                        Runnable onComplete = new Runnable() {
+                            @Override
+                            public void run() {
+                                dialInternal(mPendingMO, mClirMode, mPendingCallVideoState,
+                                        mPendingIntentExtras);
+                                mPendingIntentExtras = null;
+                            }
+                        };
+                        EmergencyStateTracker.getInstance().exitEmergencyCallbackMode(onComplete,
+                                TelephonyManager.STOP_REASON_OUTGOING_NORMAL_CALL_INITIATED);
+                    } else {
+                        //Send ECBM exit request
+                        try {
+                            getEcbmInterface().exitEmergencyCallbackMode();
+                            mPhone.setOnEcbModeExitResponse(this,
+                                    EVENT_EXIT_ECM_RESPONSE_CDMA, null);
+                            pendingCallClirMode = mClirMode;
+                            pendingCallInEcm = true;
+                        } catch (ImsException e) {
+                            e.printStackTrace();
+                            mPendingMO.setDisconnectCause(DisconnectCause.ERROR_UNSPECIFIED);
+                            sendEmptyMessageDelayed(EVENT_HANGUP_PENDINGMO,
+                                    TIMEOUT_HANGUP_PENDINGMO);
+                        }
                     }
                 }
                 break;
@@ -5936,15 +6127,11 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private void handleConferenceFailed(ImsPhoneConnection fgConnection,
             ImsPhoneConnection bgConnection) {
         if (fgConnection != null) {
-            if(mFeatureFlags.sendMergeFailureOnHandleConferenceFailed()){
-                fgConnection.onConferenceMergeFailed();
-            }
+            fgConnection.onConferenceMergeFailed();
             fgConnection.handleMergeComplete();
         }
         if (bgConnection != null) {
-            if(mFeatureFlags.sendMergeFailureOnHandleConferenceFailed()){
-                bgConnection.onConferenceMergeFailed();
-            }
+            bgConnection.onConferenceMergeFailed();
             bgConnection.handleMergeComplete();
         }
         mPhone.notifySuppServiceFailed(Phone.SuppService.CONFERENCE);
@@ -6046,11 +6233,14 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      *        a specific direction by NW.
      */
     public void triggerNotifyAnbr(int mediaType, int direction, int bitsPerSecond) {
-        ImsCall activeCall = mForegroundCall.getFirstConnection().getImsCall();
+        // Execute the received bitrate change for the current foreground call.
+        if (mForegroundCall.hasConnections()) {
+            ImsCall activeCall = mForegroundCall.getFirstConnection().getImsCall();
 
-        if (activeCall != null) {
-            if (DBG) log("triggerNotifyAnbr - mediaType=" + mediaType);
-            activeCall.callSessionNotifyAnbr(mediaType, direction, bitsPerSecond);
+            if (activeCall != null) {
+                if (DBG) log("triggerNotifyAnbr - mediaType=" + mediaType);
+                activeCall.callSessionNotifyAnbr(mediaType, direction, bitsPerSecond);
+            }
         }
     }
 
@@ -6259,5 +6449,35 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
             mPhone.getContext().sendBroadcastAsUser(configChangedIntent, UserHandle.ALL,
                     Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
         }
+    }
+
+    @VisibleForTesting
+    @Nullable
+    public CarrierRoamingNtnListener getCarrierRoamingNtnListener() {
+        return mCarrierRoamingNtnListener;
+    }
+
+    @VisibleForTesting
+    public class CarrierRoamingNtnListener extends TelephonyCallback
+            implements TelephonyCallback.CarrierRoamingNtnListener {
+
+        @Override
+        public void onCarrierRoamingNtnModeChanged(boolean active) {
+            log("onCarrierRoamingNtnModeChanged: active=" + active);
+            // This will trigger provisioning info change in QNS.
+            // QNS will then call getWfcMode() to get the latest value.
+            if (mTelephonyManager != null) {
+                TelephonyManager tm = mTelephonyManager.createForSubscriptionId(mPhone.getSubId());
+                ServiceState serviceState = tm.getServiceState();
+                boolean isNetworkRoaming = serviceState != null && serviceState.getRoaming();
+                mImsManager.setWfcRoamingSettingInternal(mImsManager.isWfcRoamingEnabledByUser());
+                mImsManager.setWfcModeInternal(mImsManager.getWfcMode(isNetworkRoaming));
+            }
+        }
+    }
+
+    @VisibleForTesting
+    public void setShouldAllowVtCallsInLowBatteryForTesting(boolean result) {
+        mShouldAllowVtCallsInLowBattery = result;
     }
 }
