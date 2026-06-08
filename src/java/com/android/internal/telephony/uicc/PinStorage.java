@@ -151,6 +151,8 @@ public class PinStorage extends Handler {
      * Alias of the cross-reboot key used before and after an unattended reboot for managed PINs.
      */
     private static final String KEYSTORE_ALIAS_CROSS_REBOOT = "PinStorage_crossReboot_key";
+    private static final String KEYSTORE_ALIAS_PLATFORM_MANAGED =
+            "PinStorage_platformManagedPins_key";
 
     // Constants related to the storage of the encrypted SIM PIN to non-volatile memory.
     // Data is stored in two separate files:
@@ -187,6 +189,14 @@ public class PinStorage extends Handler {
     @Nullable
     private SecretKey mLongTermSecretKey;
     private SecretKey mShortTermSecretKey;
+    /**
+     * Used to encrypt/decrypt platform-managed PINs.
+     * This is separate from the {@code mLongTermSecretKey} because the long-term secret key may
+     * be auth-bound and this key isn't. Access to the PINs encrypted by this key are always
+     * guarded by authentication check so the key does not need to be auth-bound.
+     */
+    @Nullable
+    private SecretKey mPlatformPinsSecretKey;
     /**
      * Used to encrypt/decrypt Stored PINs that are supposed to persist across a device reboot,
      * as the long-term secret key may be auth-bound and the short-term key does not persist.
@@ -286,6 +296,8 @@ public class PinStorage extends Handler {
             if (Flags.autoSimPinManagement()) {
                 mRebootPersistentSecretKey = initializeSecretKey(
                         KEYSTORE_ALIAS_CROSS_REBOOT, /*createIfAbsent=*/ true);
+                mPlatformPinsSecretKey = initializeSecretKey(
+                        KEYSTORE_ALIAS_PLATFORM_MANAGED, /*createIfAbsent=*/ true);
             }
             // If the device is not secured or is unlocked, we can start logic. Otherwise we
             // need to wait for the device to be unlocked and store any temporary PIN in RAM.
@@ -1342,7 +1354,7 @@ public class PinStorage extends Handler {
         StoredPinProto.PlatformManagedPins outputPins = new StoredPinProto.PlatformManagedPins();
         outputPins.pins = currentPins.toArray(new PlatformManagedPin[] {});
         byte[] unencryptedPins = StoredPinProto.PlatformManagedPins.toByteArray(outputPins);
-        byte[] encryptedPins = encryptPlatformManagedPins(mLongTermSecretKey, unencryptedPins);
+        byte[] encryptedPins = encryptPlatformManagedPins(mPlatformPinsSecretKey, unencryptedPins);
 
         if (unencryptedPins.length > 0 && encryptedPins == null) {
             loge("Failed encrypting platform-managed pins, not changing stored ones.");
@@ -1398,7 +1410,7 @@ public class PinStorage extends Handler {
                 new StoredPinProto.PlatformManagedPins();
         try {
             byte[] decryptedPlatformManagedPins =
-                    decryptPlatformManagedPins(mLongTermSecretKey, encryptedPins);
+                    decryptPlatformManagedPins(mPlatformPinsSecretKey, encryptedPins);
             if (decryptedPlatformManagedPins != null) {
                 platformManagedPins = StoredPinProto.PlatformManagedPins.parseFrom(
                         decryptedPlatformManagedPins);
@@ -1976,6 +1988,8 @@ public class PinStorage extends Handler {
             }
         }
         pw.println("mPlatformManagedIccids=" + Rlog.pii(VDBG, mPlatformManagedIccids));
+        pw.println("isRebootPersistentSecretKey=" + (boolean) (mRebootPersistentSecretKey != null));
+        pw.println("isPlatformPinsSecretKey=" + (boolean) (mPlatformPinsSecretKey != null));
         pw.decreaseIndent();
     }
 
