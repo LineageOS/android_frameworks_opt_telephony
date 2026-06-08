@@ -19,10 +19,10 @@ package com.android.internal.telephony.satellite;
 import static org.mockito.Mockito.verify;
 
 import android.platform.test.annotations.RequiresFlagsEnabled;
+import android.telephony.satellite.EnableRequestAttributes;
+
 import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.satellite.SatelliteEnablementStrategy;
-import android.telephony.satellite.EnableRequestAttributes;
-import android.telephony.satellite.SatelliteManager;
 
 import org.junit.Before;
 import org.junit.Test;
@@ -50,8 +50,9 @@ public class SatelliteEnablementStrategyTest {
     @Test
     public void testEnableSatellite() {
         EnableRequestAttributes attributes = new EnableRequestAttributes.Builder(true).build();
-        mSatelliteEnablementStrategy.enableSatellite(attributes, mExecutor, mResultListener);
-        verify(mSatelliteEnablementStrategy).enableSatellite(attributes, mExecutor,
+        int subId = 1;
+        mSatelliteEnablementStrategy.enableSatellite(subId, attributes, mExecutor, mResultListener);
+        verify(mSatelliteEnablementStrategy).enableSatellite(subId, attributes, mExecutor,
                 mResultListener);
     }
 }

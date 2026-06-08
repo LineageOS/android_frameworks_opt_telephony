@@ -88,14 +88,14 @@ public class AutoEnablementController extends Handler implements SatelliteEnable
 
 
     @Override
-    public void enableSatellite(@NonNull EnableRequestAttributes attributes,
+    public void enableSatellite(int subId, @NonNull EnableRequestAttributes attributes,
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener) {
         // Implementation for automatic satellite enablement will go here.
         resultListener.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
 
     @Override
-    public void disableSatellite(@NonNull EnableRequestAttributes attributes,
+    public void disableSatellite(int subId, @NonNull EnableRequestAttributes attributes,
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener) {
         // Implementation for automatic satellite disablement will go here.
         resultListener.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);

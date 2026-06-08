@@ -42,6 +42,7 @@ import java.util.function.Consumer;
 @RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL_26Q4)
 public class ManualEnablementControllerTest extends TelephonyTest {
 
+    private static final int SUB_ID = 1;
     private ManualEnablementController mManualEnablementController;
     @Mock
     private Consumer<Integer> mResultListener;
@@ -61,7 +62,8 @@ public class ManualEnablementControllerTest extends TelephonyTest {
         EnableRequestAttributes attributes = new EnableRequestAttributes.Builder(true)
                 .setConnectType(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL)
                 .build();
-        mManualEnablementController.enableSatellite(attributes, mExecutor, mResultListener);
+        mManualEnablementController.enableSatellite(
+                SUB_ID, attributes, mExecutor, mResultListener);
         verify(mResultListener).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
 
@@ -70,7 +72,8 @@ public class ManualEnablementControllerTest extends TelephonyTest {
         EnableRequestAttributes attributes = new EnableRequestAttributes.Builder(false)
                 .setConnectType(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL)
                 .build();
-        mManualEnablementController.disableSatellite(attributes, mExecutor, mResultListener);
+        mManualEnablementController.disableSatellite(
+                SUB_ID, attributes, mExecutor, mResultListener);
         verify(mResultListener).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
 }

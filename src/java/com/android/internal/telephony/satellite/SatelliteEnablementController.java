@@ -122,9 +122,9 @@ public class SatelliteEnablementController extends Handler {
         // TODO(b/509718939): Handle enablement controller selection for Hybrid connections
         if (enablementController != null) {
             if (isEnabled) {
-                enablementController.enableSatellite(attributes, executor, resultListener);
+                enablementController.enableSatellite(subId, attributes, executor, resultListener);
             } else {
-                enablementController.disableSatellite(attributes, executor, resultListener);
+                enablementController.disableSatellite(subId, attributes, executor, resultListener);
             }
         } else {
             executor.execute(() -> resultListener.accept(

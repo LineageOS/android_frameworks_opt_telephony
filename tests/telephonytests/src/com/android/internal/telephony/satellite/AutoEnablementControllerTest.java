@@ -41,6 +41,7 @@ import java.util.function.Consumer;
 @TestableLooper.RunWithLooper
 @RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL_26Q4)
 public class AutoEnablementControllerTest extends TelephonyTest {
+    private static final int SUB_ID = 1;
 
     private AutoEnablementController mAutoEnablementController;
     @Mock
@@ -61,7 +62,7 @@ public class AutoEnablementControllerTest extends TelephonyTest {
         EnableRequestAttributes attributes = new EnableRequestAttributes.Builder(true)
                 .setConnectType(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC)
                 .build();
-        mAutoEnablementController.enableSatellite(attributes, mExecutor, mResultListener);
+        mAutoEnablementController.enableSatellite(SUB_ID, attributes, mExecutor, mResultListener);
         verify(mResultListener).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
 
@@ -70,7 +71,7 @@ public class AutoEnablementControllerTest extends TelephonyTest {
         EnableRequestAttributes attributes = new EnableRequestAttributes.Builder(false)
                 .setConnectType(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC)
                 .build();
-        mAutoEnablementController.disableSatellite(attributes, mExecutor, mResultListener);
+        mAutoEnablementController.disableSatellite(SUB_ID, attributes, mExecutor, mResultListener);
         verify(mResultListener).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
 }

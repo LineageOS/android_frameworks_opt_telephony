@@ -33,20 +33,22 @@ public interface SatelliteEnablementStrategy {
     /**
      * Request to enable satellite.
      *
+     * @param subId The subscription ID.
      * @param attributes The attributes of the enable request.
      * @param executor The executor on which the callback will be called.
      * @param resultListener Listener for the result of the operation.
      */
-    void enableSatellite(@NonNull EnableRequestAttributes attributes,
+    void enableSatellite(int subId, @NonNull EnableRequestAttributes attributes,
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener);
 
     /**
      * Request to disable satellite.
      *
+     * @param subId The subscription ID.
      * @param attributes The attributes of the disable request.
      * @param executor The executor on which the callback will be called.
      * @param resultListener Listener for the result of the operation.
      */
-    void disableSatellite(@NonNull EnableRequestAttributes attributes,
+    void disableSatellite(int subId, @NonNull EnableRequestAttributes attributes,
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener);
 }
