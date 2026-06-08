@@ -102,8 +102,10 @@ public class AdnRecordCacheTest extends TelephonyTest {
             mTestLooper.dispatchAll();
             mTestLooper = null;
         }
-        mTestHandler.removeCallbacksAndMessages(null);
-        mTestHandler = null;
+        if (mTestHandler != null) {
+            mTestHandler.removeCallbacksAndMessages(null);
+            mTestHandler = null;
+        }
         mAdnRecordCache = null;
         super.tearDown();
     }
@@ -130,7 +132,7 @@ public class AdnRecordCacheTest extends TelephonyTest {
         AsyncResult ar1 = (AsyncResult) message1.obj;
         AsyncResult ar2 = (AsyncResult) message2.obj;
         Assert.assertTrue(ar1.exception.toString().contains("AdnCache reset"));
-        Assert.assertTrue(ar2.exception.toString().contains("AdnCace reset"));
+        Assert.assertTrue(ar2.exception.toString().contains("AdnCache reset"));
     }
 
     @Test
@@ -313,6 +315,49 @@ public class AdnRecordCacheTest extends TelephonyTest {
 
         AsyncResult ar = (AsyncResult) message.obj;
         Assert.assertTrue(ar.exception.toString().contains("EF is not known ADN-like EF:0x"));
+    }
+
+    @Test
+    public void requestLoadAllAdnLike_ConsecutiveInvalidThenValid() {
+        int efId = EF_MBDN;
+        // First request: Invalid extensionEf (e.g. -1) -> should return early
+        Message message1 = Message.obtain(mTestHandler);
+        mAdnRecordCache.requestLoadAllAdnLike(efId, -1, message1);
+        mTestLooper.dispatchAll();
+
+        // Verify message1 got error
+        AsyncResult ar1 = (AsyncResult) message1.obj;
+        Assert.assertNotNull(ar1);
+        Assert.assertNotNull(ar1.exception);
+        Assert.assertTrue(ar1.exception.toString().contains("EF is not known ADN-like EF:0x"));
+
+        // Mock file handler for the second (valid) request
+        // Return a realistic empty list of records (bytes) to avoid NPE in AdnRecordLoader
+        doAnswer(
+                invocation -> {
+                    Message response = invocation.getArgument(2);
+                    AsyncResult.forMessage(response, new ArrayList<byte[]>(), null);
+                    // Directly execute the handler to bypass looper threading issues
+                    response.getTarget().handleMessage(response);
+                    return response;
+                })
+                .when(mFhMock)
+                .loadEFLinearFixedAll(anyInt(), any(), any());
+
+        // Second request: Valid extensionEf (e.g. 0x6FC8)
+        Message message2 = Message.obtain(mTestHandler);
+        mAdnRecordCache.requestLoadAllAdnLike(efId, 0x6FC8, message2);
+
+        // Process messages on mTestLooper (runs AdnRecordCache and notifies message2)
+        mTestLooper.dispatchAll();
+
+        // Verify loadEFLinearFixedAll was indeed called (proving it didn't just append to waiters)
+        verify(mFhMock, times(1)).loadEFLinearFixedAll(anyInt(), any(), any());
+
+        // Verify message2 got response (it should not hang)
+        AsyncResult ar2 = (AsyncResult) message2.obj;
+        Assert.assertNotNull(ar2);
+        Assert.assertNull(ar2.exception);
     }
 
     @Test
