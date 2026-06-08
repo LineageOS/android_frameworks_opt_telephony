@@ -54,14 +54,6 @@ flag {
     bug:"461166509"
 }
 
-# OWNER=kimjiny TARGET=26Q2
-flag {
-    name: "enable_emergency_sms_roaming_pdn_selection"
-    namespace: "telephony"
-    description: "This flag controls the PDN selection for sending emergency SMS while roaming."
-    bug:"461740128"
-}
-
 #OWNER=hwangoo TARGET=26Q3
 flag {
     name: "disconnect_other_domain_calls_on_emergency_redial"
