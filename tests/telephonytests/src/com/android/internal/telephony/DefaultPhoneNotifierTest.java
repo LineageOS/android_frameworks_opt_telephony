@@ -505,7 +505,6 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testDomainSelectionEmergencyModeEntered() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         int type = TelephonyManager.DOMAIN_SELECTION_EMERGENCY_TYPE_CALL;
         int phoneId = mPhone.getPhoneId();
         int subId = mPhone.getSubId();
@@ -519,7 +518,6 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testDomainSelectionEmergencyModeExited() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         int type = TelephonyManager.DOMAIN_SELECTION_EMERGENCY_TYPE_CALL;
         int phoneId = mPhone.getPhoneId();
         int subId = mPhone.getSubId();

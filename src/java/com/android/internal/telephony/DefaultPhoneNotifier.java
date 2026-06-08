@@ -378,8 +378,6 @@ public class DefaultPhoneNotifier implements PhoneNotifier {
     @Override
     public void notifyDomainSelectionEmergencyModeEntered(Phone sender,
             @DomainSelectionEmergencyType int type) {
-        if (!mFeatureFlags.domainSelectionEmergencyModeNotification()) return;
-
         mTelephonyRegistryMgr.notifyDomainSelectionEmergencyModeEntered(
                 sender.getPhoneId(), sender.getSubId(), type);
     }
@@ -387,8 +385,6 @@ public class DefaultPhoneNotifier implements PhoneNotifier {
     @Override
     public void notifyDomainSelectionEmergencyModeExited(Phone sender,
             @DomainSelectionEmergencyType int type) {
-        if (!mFeatureFlags.domainSelectionEmergencyModeNotification()) return;
-
         mTelephonyRegistryMgr.notifyDomainSelectionEmergencyModeExited(
                 sender.getPhoneId(), sender.getSubId(), type);
     }

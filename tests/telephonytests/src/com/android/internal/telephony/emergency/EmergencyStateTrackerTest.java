@@ -3869,7 +3869,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testCallEmergencyModeChanged() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -3895,7 +3894,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSmsEmergencyModeChanged() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -3921,7 +3919,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testCallAndSmsEmergencyModeChangedOnSamePhone() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -3969,7 +3966,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSmsAndCallEmergencyModeChangedOnSamePhone() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -4031,7 +4027,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSmsAndCallEmergencyModeChangedOnDifferentPhone() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -4069,7 +4064,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testCallEmergencyModeChangedWithEcbm() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -4105,7 +4099,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSmsEmergencyModeChangedWithScbm() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
