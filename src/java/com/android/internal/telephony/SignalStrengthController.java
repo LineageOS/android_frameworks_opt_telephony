@@ -110,7 +110,10 @@ public class SignalStrengthController extends Handler {
     private static final int EVENT_POLL_SIGNAL_STRENGTH                     = 7;
     private static final int EVENT_SIGNAL_STRENGTH_UPDATE                   = 8;
     public static final int EVENT_POLL_SIGNAL_STRENGTH_DONE                = 9;
-    private static final int EVENT_RSRP_BOOST_CHANGED                       = 10;
+    private static final int EVENT_NR_RSRP_BOOST_CHANGED                    = 10;
+    private static final int EVENT_LTE_RSRP_BOOST_CHANGED                   = 11;
+
+    private static final int EXPECTED_NUM_SIGNAL_THRESHOLD_SIZE = 4;
 
     @NonNull
     private final Phone mPhone;
@@ -162,6 +165,12 @@ public class SignalStrengthController extends Handler {
     private final AtomicBoolean mIsCarrierRoamingNtnModeActive = new AtomicBoolean(false);
     // Track the active NR RSRP boost for dynamic thresholding
     private volatile int mActiveNrRsrpBoost = 0;
+    // Track the pending NR RSRP boost that has been queued for execution
+    private int mPendingNrRsrpBoost = 0;
+    // Track the active LTE RSRP boost for dynamic thresholding
+    private volatile int mActiveLteRsrpBoost = 0;
+    // Track the pending LTE RSRP boost that has been queued for execution
+    private int mPendingLteRsrpBoost = 0;
     // Cache of the last consolidated thresholds sent to the modem
     @Nullable
     private List<SignalThresholdInfo> mLastConsolidatedThresholdInfos = null;
@@ -311,10 +320,22 @@ public class SignalStrengthController extends Handler {
                 break;
             }
 
-            case EVENT_RSRP_BOOST_CHANGED: {
+            case EVENT_NR_RSRP_BOOST_CHANGED: {
                 mActiveNrRsrpBoost = msg.arg1;
                 mBoostedCarrierConfig = null; // Invalidate cache safely on handler thread
-                localLog("EVENT_RSRP_BOOST_CHANGED: NR boost changed to " + mActiveNrRsrpBoost
+                localLog("EVENT_NR_RSRP_BOOST_CHANGED: NR boost changed to " + mActiveNrRsrpBoost
+                        + " dB, re-evaluating thresholds");
+                updateReportingCriteria();
+                if (mSignalStrength != null) {
+                    updateSignalStrength(new SignalStrength(mSignalStrength));
+                }
+                break;
+            }
+
+            case EVENT_LTE_RSRP_BOOST_CHANGED: {
+                mActiveLteRsrpBoost = msg.arg1;
+                mBoostedCarrierConfig = null; // Invalidate cache safely on handler thread
+                localLog("EVENT_LTE_RSRP_BOOST_CHANGED: LTE boost changed to " + mActiveLteRsrpBoost
                         + " dB, re-evaluating thresholds");
                 updateReportingCriteria();
                 if (mSignalStrength != null) {
@@ -400,24 +421,27 @@ public class SignalStrengthController extends Handler {
      */
     @NonNull
     private PersistableBundle getCarrierConfigForSignalStrengthLevel() {
-        if (!isInNtnCarrierRoamingMode() && mActiveNrRsrpBoost > 0) {
+        if (!isInNtnCarrierRoamingMode() && (mActiveNrRsrpBoost > 0 || mActiveLteRsrpBoost > 0)) {
             if (mBoostedCarrierConfig == null) {
-                mBoostedCarrierConfig = mCarrierConfig;
-                int[] boostedThresholds = mCarrierConfig.getIntArray(
-                        CarrierConfigManager.KEY_5G_NR_SSRSRP_BOOSTED_THRESHOLDS_INT_ARRAY);
-                if (boostedThresholds != null) {
-                    if (boostedThresholds.length == 4) {
-                        mBoostedCarrierConfig = new PersistableBundle(mCarrierConfig);
-                        mBoostedCarrierConfig.putIntArray(
-                                CarrierConfigManager.KEY_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY,
-                                boostedThresholds);
-                        localLog("Active NR Boost=" + mActiveNrRsrpBoost
-                                + " dB. Overriding AP thresholds in config with boosted: "
-                                + Arrays.toString(boostedThresholds));
-                    } else {
-                        loge("KEY_5G_NR_SSRSRP_BOOSTED_THRESHOLDS_INT_ARRAY has invalid length: "
-                                + boostedThresholds.length + ", expected 4.");
-                    }
+                mBoostedCarrierConfig = new PersistableBundle(mCarrierConfig);
+                boolean modified = false;
+
+                if (mActiveNrRsrpBoost > 0) {
+                    modified |= overrideBoostedThresholds(mBoostedCarrierConfig,
+                            CarrierConfigManager.KEY_5G_NR_SSRSRP_BOOSTED_THRESHOLDS_INT_ARRAY,
+                            CarrierConfigManager.KEY_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY,
+                            "NR");
+                }
+
+                if (mActiveLteRsrpBoost > 0) {
+                    modified |= overrideBoostedThresholds(mBoostedCarrierConfig,
+                            CarrierConfigManager.KEY_LTE_RSRP_BOOSTED_THRESHOLDS_INT_ARRAY,
+                            CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY,
+                            "LTE");
+                }
+
+                if (!modified) {
+                    mBoostedCarrierConfig = mCarrierConfig;
                 }
             }
             return mBoostedCarrierConfig;
@@ -546,6 +570,17 @@ public class SignalStrengthController extends Handler {
         int[] lteRsrpThresholds = mCarrierConfig.getIntArray(isInNtnCarrierRoamingMode()
                 ? CarrierConfigManager.KEY_NTN_LTE_RSRP_THRESHOLDS_INT_ARRAY
                 : CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY);
+        if (!isInNtnCarrierRoamingMode() && mActiveLteRsrpBoost > 0) {
+            int[] rawThresholds = getRawRegisteredThresholds(
+                    CarrierConfigManager.KEY_LTE_RSRP_BOOSTED_THRESHOLDS_INT_ARRAY,
+                    mActiveLteRsrpBoost,
+                    SignalThresholdInfo.SIGNAL_RSRP_MIN_VALUE,
+                    SignalThresholdInfo.SIGNAL_RSRP_MAX_VALUE,
+                    "LTE");
+            if (rawThresholds != null) {
+                lteRsrpThresholds = rawThresholds;
+            }
+        }
         if (lteRsrpThresholds != null) {
             signalThresholdInfos.add(
                     validateAndCreateSignalThresholdInfo(
@@ -592,27 +627,14 @@ public class SignalStrengthController extends Handler {
                     ? CarrierConfigManager.KEY_NTN_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY :
                     CarrierConfigManager.KEY_5G_NR_SSRSRP_THRESHOLDS_INT_ARRAY);
             if (!isInNtnCarrierRoamingMode() && mActiveNrRsrpBoost > 0) {
-                int[] boostedThresholds = mCarrierConfig.getIntArray(
-                        CarrierConfigManager.KEY_5G_NR_SSRSRP_BOOSTED_THRESHOLDS_INT_ARRAY);
-                if (boostedThresholds != null) {
-                    if (boostedThresholds.length == 4) {
-                        int[] rawRegisteredThresholds = new int[4];
-                        for (int i = 0; i < 4; i++) {
-                            rawRegisteredThresholds[i] = Math.max(
-                                    SignalThresholdInfo.SIGNAL_SSRSRP_MIN_VALUE,
-                                    Math.min(SignalThresholdInfo.SIGNAL_SSRSRP_MAX_VALUE,
-                                            boostedThresholds[i] - mActiveNrRsrpBoost));
-                        }
-                        localLog("Active NR Boost=" + mActiveNrRsrpBoost
-                                + " dB. Overriding registered modem NR thresholds from boosted: "
-                                + Arrays.toString(boostedThresholds) + " -> raw: "
-                                + Arrays.toString(rawRegisteredThresholds));
-                        nrSsrsrpThresholds = rawRegisteredThresholds;
-                    } else {
-                        loge("KEY_5G_NR_SSRSRP_BOOSTED_THRESHOLDS_INT_ARRAY "
-                                + "has invalid length: " + boostedThresholds.length
-                                + ", expected 4.");
-                    }
+                int[] rawThresholds = getRawRegisteredThresholds(
+                        CarrierConfigManager.KEY_5G_NR_SSRSRP_BOOSTED_THRESHOLDS_INT_ARRAY,
+                        mActiveNrRsrpBoost,
+                        SignalThresholdInfo.SIGNAL_SSRSRP_MIN_VALUE,
+                        SignalThresholdInfo.SIGNAL_SSRSRP_MAX_VALUE,
+                        "NR");
+                if (rawThresholds != null) {
+                    nrSsrsrpThresholds = rawThresholds;
                 }
             }
             if (nrSsrsrpThresholds != null) {
@@ -971,7 +993,7 @@ public class SignalStrengthController extends Handler {
                 mLastSignalStrength = mSignalStrength;
                 mLastSubId = subId;
             } catch (NullPointerException ex) {
-                loge("updateSignalStrength() Phone already destroyed: " + ex
+                loge("notifySignalStrength() Phone already destroyed: " + ex
                         + "SignalStrength not notified");
             }
         }
@@ -1266,6 +1288,7 @@ public class SignalStrengthController extends Handler {
 
         int rsrpBoost = 0;
         int nrRsrpBoost = 0;
+        int lteRsrpBoost = 0;
         int arfcn;
 
         synchronized (mRsrpBoostLock) {
@@ -1277,6 +1300,7 @@ public class SignalStrengthController extends Handler {
                                 arfcn);
                         if (index != -1) {
                             rsrpBoost = mLteRsrpBoost;
+                            lteRsrpBoost = rsrpBoost;
                         }
                         localLog("updateServiceStateArfcnRsrpBoost: LTE EARFCN=" + arfcn
                                 + ", index=" + index + ", boost=" + rsrpBoost + " dB");
@@ -1302,12 +1326,20 @@ public class SignalStrengthController extends Handler {
 
         serviceState.setArfcnRsrpBoost(rsrpBoost);
 
-        if (mActiveNrRsrpBoost != nrRsrpBoost) {
-            localLog("Active NR RSRP Boost changed from " + mActiveNrRsrpBoost
+        if (mPendingNrRsrpBoost != nrRsrpBoost) {
+            localLog("Pending NR RSRP Boost changed from " + mPendingNrRsrpBoost
                     + " to " + nrRsrpBoost);
-            // Safe thread confinement: mutate boost and invalidate cache inside handleMessage
-            removeMessages(EVENT_RSRP_BOOST_CHANGED);
-            sendMessage(obtainMessage(EVENT_RSRP_BOOST_CHANGED, nrRsrpBoost, 0));
+            mPendingNrRsrpBoost = nrRsrpBoost;
+            removeMessages(EVENT_NR_RSRP_BOOST_CHANGED);
+            sendMessage(obtainMessage(EVENT_NR_RSRP_BOOST_CHANGED, nrRsrpBoost, 0));
+        }
+
+        if (mPendingLteRsrpBoost != lteRsrpBoost) {
+            localLog("Pending LTE RSRP Boost changed from " + mPendingLteRsrpBoost
+                    + " to " + lteRsrpBoost);
+            mPendingLteRsrpBoost = lteRsrpBoost;
+            removeMessages(EVENT_LTE_RSRP_BOOST_CHANGED);
+            sendMessage(obtainMessage(EVENT_LTE_RSRP_BOOST_CHANGED, lteRsrpBoost, 0));
         }
     }
 
@@ -1583,6 +1615,57 @@ public class SignalStrengthController extends Handler {
     private void localLog(String msg) {
         Rlog.d(mLogTag, msg);
         mLocalLog.log(mLogTag + ": " + msg);
+    }
+
+    /**
+     * Overrides standard thresholds in the bundle with boosted ones if configured.
+     * @return true if the thresholds were successfully overridden.
+     */
+    private boolean overrideBoostedThresholds(@NonNull PersistableBundle bundle,
+            @NonNull String boostedKey, @NonNull String standardKey, @NonNull String label) {
+        int[] boostedThresholds = mCarrierConfig.getIntArray(boostedKey);
+        if (boostedThresholds != null) {
+            if (boostedThresholds.length == EXPECTED_NUM_SIGNAL_THRESHOLD_SIZE) {
+                bundle.putIntArray(standardKey, boostedThresholds);
+                localLog("Active " + label
+                        + " Boost. Overriding AP thresholds in config with boosted: "
+                        + Arrays.toString(boostedThresholds));
+                return true;
+            } else {
+                loge(boostedKey + " has invalid length: " + boostedThresholds.length
+                        + ", expected " + EXPECTED_NUM_SIGNAL_THRESHOLD_SIZE + ".");
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Calculates raw thresholds by subtracting active boost from boosted thresholds,
+     * clamping to valid RSRP bounds.
+     */
+    @Nullable
+    private int[] getRawRegisteredThresholds(@NonNull String boostedKey, int activeBoost,
+            int minValue, int maxValue, @NonNull String label) {
+        int[] boostedThresholds = mCarrierConfig.getIntArray(boostedKey);
+        if (boostedThresholds != null) {
+            if (boostedThresholds.length == EXPECTED_NUM_SIGNAL_THRESHOLD_SIZE) {
+                int[] rawRegisteredThresholds = new int[boostedThresholds.length];
+                for (int i = 0; i < boostedThresholds.length; i++) {
+                    rawRegisteredThresholds[i] = Math.max(minValue, Math.min(maxValue,
+                            boostedThresholds[i] - activeBoost));
+                }
+                localLog("Active " + label + " Boost=" + activeBoost
+                        + " dB. Overriding registered modem " + label
+                        + " thresholds from boosted: "
+                        + Arrays.toString(boostedThresholds) + " -> raw: "
+                        + Arrays.toString(rawRegisteredThresholds));
+                return rawRegisteredThresholds;
+            } else {
+                loge(boostedKey + " has invalid length: " + boostedThresholds.length
+                        + ", expected " + EXPECTED_NUM_SIGNAL_THRESHOLD_SIZE + ".");
+            }
+        }
+        return null;
     }
 
     private class CarrierRoamingNtnListener extends TelephonyCallback
