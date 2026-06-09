@@ -136,3 +136,14 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=abhisultaniya TARGET=26Q4
+flag {
+  name: "enable_ons_telemetry"
+  namespace: "telephony"
+  description: "Gates the ONS preferred subscription switching and scanning telemetry log hooks."
+  bug: "495454130"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}

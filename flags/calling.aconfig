@@ -183,3 +183,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=grantmenke TARGET=26Q3
+flag {
+    name: "use_subscription_manager_for_pstn_phone_number"
+    namespace: "telephony"
+    description: "Use SubscriptionManager instead of TelephonyManager to retrieve the phone number for PSTN phone accounts."
+    bug: "507798550"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
