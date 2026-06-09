@@ -6470,7 +6470,8 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                 TelephonyManager tm = mTelephonyManager.createForSubscriptionId(mPhone.getSubId());
                 ServiceState serviceState = tm.getServiceState();
                 boolean isNetworkRoaming = serviceState != null && serviceState.getRoaming();
-                mImsManager.setWfcRoamingSettingInternal(mImsManager.isWfcRoamingEnabledByUser());
+                mImsManager.setWfcRoamingSettingInternal(
+                        mImsManager.isWfcEnabledByUser() && mImsManager.isWfcRoamingEnabledByUser());
                 mImsManager.setWfcModeInternal(mImsManager.getWfcMode(isNetworkRoaming));
             }
         }
