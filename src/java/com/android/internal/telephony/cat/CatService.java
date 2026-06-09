@@ -154,6 +154,7 @@ public class CatService extends Handler implements AppInterface {
 
     static final int MSG_ID_RIL_MSG_DECODED          = 10;
     static final int MSG_ID_NOTIFY_COMMAND_RESULT    = 11;
+    static final int MSG_ID_NOTIFY_SEND_USSD_RESULT  = 12;
 
     // Events to signal SIM presence or absent in the device.
     private static final int MSG_ID_ICC_RECORDS_LOADED       = 20;
@@ -177,6 +178,7 @@ public class CatService extends Handler implements AppInterface {
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private int mSlotId;
     private SetUpCallCommandHandler mSetUpCallHandler = null;
+    private SendUssdCommandHandler mSendUssdHandler = null;
 
     /* For multisim catservice should not be singleton */
     private CatService(CommandsInterface ci, UiccCardApplication ca, IccRecords ir,
@@ -1213,6 +1215,17 @@ public class CatService extends Handler implements AppInterface {
                 }
                 mCurrntCmd = null;
                 break;
+            case MSG_ID_NOTIFY_SEND_USSD_RESULT: {
+                if (msg.obj instanceof SendUssdCommandHandler.UssdResult) {
+                    SendUssdCommandHandler.UssdResult result =
+                            (SendUssdCommandHandler.UssdResult) msg.obj;
+                    sendTerminalResponse(
+                            result.cmdDet, result.resultCode, false, 0x00, result.resp);
+                }
+                mSendUssdHandler = null;
+                mCurrntCmd = null;
+                break;
+            }
             default:
                 throw new AssertionError("Unrecognized CAT command: " + msg.what);
         }
@@ -1577,25 +1590,6 @@ public class CatService extends Handler implements AppInterface {
      */
     @VisibleForTesting
     public void sendUssd(CommandDetails cmdDet, String request, byte codingScheme) {
-        TelephonyManager.UssdResponseCallback ussdCallback =
-                new TelephonyManager.UssdResponseCallback() {
-                    @Override
-                    public void onReceiveUssdResponse(final TelephonyManager telephonyManager,
-                            String request, CharSequence response) {
-                        ResponseData resp = new SendUssdResponseData(
-                                response == null ? "" : response.toString(), codingScheme);
-                        sendTerminalResponse(cmdDet,
-                                ResultCode.OK, false, 0x00, resp);
-                    }
-
-                    @Override
-                    public void onReceiveUssdResponseFailed(final TelephonyManager telephonyManager,
-                            String request, int failureCode) {
-                        sendTerminalResponse(cmdDet,
-                                ResultCode.USSD_RETURN_ERROR, false, 0x00, null);
-                    }
-                };
-
         SubscriptionInfo subInfo = getSubscriptionInfo(mSlotId);
         if (subInfo == null
                 || subInfo.getSubscriptionId() == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
@@ -1604,8 +1598,16 @@ public class CatService extends Handler implements AppInterface {
                     false, 0x00, null);
             return;
         }
-        mContext.getSystemService(TelephonyManager.class)
-                .createForSubscriptionId(subInfo.getSubscriptionId())
-                .sendUssdRequest(request, ussdCallback, null);
+
+        if (mSendUssdHandler != null) {
+            CatLog.e(this, "Already handling another command");
+            sendTerminalResponse(cmdDet, ResultCode.TERMINAL_CRNTLY_UNABLE_TO_PROCESS,
+                    false, 0x00, null);
+            return;
+        }
+
+        mSendUssdHandler = new SendUssdCommandHandler(
+                getLooper(), this, mContext, subInfo.getSubscriptionId(), mSlotId);
+        mSendUssdHandler.start(cmdDet, request, codingScheme);
     }
 }
