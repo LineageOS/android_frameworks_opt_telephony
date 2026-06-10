@@ -18,6 +18,8 @@ package com.android.internal.telephony.subscription;
 
 import static android.content.pm.PackageManager.FEATURE_TELEPHONY_SUBSCRIPTION;
 
+import static com.android.internal.messages.nano.SystemMessageProto.SystemMessage.NOTE_ID_SIM_PROTECTION;
+
 import android.Manifest;
 import android.annotation.CallbackExecutor;
 import android.annotation.ColorInt;
@@ -28,6 +30,9 @@ import android.annotation.RequiresPermission;
 import android.annotation.UserIdInt;
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.compat.CompatChanges;
 import android.app.privatecompute.flags.Flags;
@@ -113,6 +118,7 @@ import com.android.internal.telephony.euicc.EuiccController;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.satellite.SatelliteController;
 import com.android.internal.telephony.subscription.SubscriptionDatabaseManager.SubscriptionDatabaseManagerCallback;
+import com.android.internal.telephony.uicc.IccCardStatus.CardState;
 import com.android.internal.telephony.uicc.IccRecords;
 import com.android.internal.telephony.uicc.IccUtils;
 import com.android.internal.telephony.uicc.UiccCard;
@@ -174,6 +180,10 @@ public class SubscriptionManagerService extends ISub.Stub {
     private static final String ALLOW_MOCK_MODEM_PROPERTY = "persist.radio.allow_mock_modem";
     private static final String BOOT_ALLOW_MOCK_MODEM_PROPERTY = "ro.boot.radio.allow_mock_modem";
     private static final String PRIVATE_NETWORK_MCC = "999";
+
+    private static final String NOTIFICATION_CHANNEL_ID = "sim_notifications";
+    private static final String NOTIFICATION_TAG = "com.android.telephony";
+    private static final String EXTRA_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args";
 
     private static final int CHECK_BOOTSTRAP_TIMER_IN_MS = 20 * 60 * 1000; // 20 minutes
     private static CountDownTimer bootstrapProvisioningTimer;
@@ -831,6 +841,7 @@ public class SubscriptionManagerService extends ISub.Stub {
      */
     public SubscriptionManagerService(@NonNull Context context, @NonNull Looper looper,
             @NonNull FeatureFlags featureFlags) {
+        super(new android.os.PermissionEnforcer(context));
         logl("Created SubscriptionManagerService");
         sInstance = this;
         mContext = context;
@@ -1785,8 +1796,9 @@ public class SubscriptionManagerService extends ISub.Stub {
      * Update the subscription on the logical SIM slot index (i.e. phone id).
      *
      * @param phoneId The phone id (i.e. Logical SIM slot index)
+     * @param storedIccid the ICCID for the PIN managed by the platform, null if not present
      */
-    private void updateSubscription(int phoneId) {
+    private void updateSubscription(int phoneId, @Nullable String storedIccid) {
         int simState = mSimState[phoneId];
         log("updateSubscription: phoneId=" + phoneId + ", simState="
                 + TelephonyManager.simStateToString(simState));
@@ -1797,6 +1809,12 @@ public class SubscriptionManagerService extends ISub.Stub {
         }
 
         if (simState == TelephonyManager.SIM_STATE_ABSENT) {
+            if (android.security.Flags.autoSimPinManagement()) {
+                UiccSlot uiccSlot = mUiccController.getUiccSlotForPhone(phoneId);
+                if (uiccSlot != null && uiccSlot.getCardState() == CardState.CARDSTATE_ABSENT) {
+                    onSimAbsent(phoneId, storedIccid);
+                }
+            }
             SatelliteController satelliteController = SatelliteController.getInstance();
             boolean isSatelliteEnabledOrBeingEnabled = false;
             if (satelliteController != null) {
@@ -1826,6 +1844,9 @@ public class SubscriptionManagerService extends ISub.Stub {
                 markSubscriptionsInactive(phoneId);
             }
         } else if (simState == TelephonyManager.SIM_STATE_NOT_READY) {
+            if (android.security.Flags.autoSimPinManagement()) {
+                onSimPresent(phoneId);
+            }
             // Check if this is the final state. Only update the subscription if NOT_READY is a
             // final state.
             IccCard iccCard = PhoneFactory.getPhone(phoneId).getIccCard();
@@ -1839,6 +1860,9 @@ public class SubscriptionManagerService extends ISub.Stub {
                 markSubscriptionsInactive(phoneId);
             }
         } else {
+            if (android.security.Flags.autoSimPinManagement()) {
+                onSimPresent(phoneId);
+            }
             String iccId = getIccId(phoneId);
             log("updateSubscription: Found iccId=" + SubscriptionInfo.getPrintableId(iccId)
                     + " on phone " + phoneId);
@@ -1986,6 +2010,156 @@ public class SubscriptionManagerService extends ISub.Stub {
         } else {
             cancelEsimBootstrapTimer();
         }
+    }
+
+    private void createNotificationChannel() {
+        NotificationManager notificationManager = getNotificationManager();
+        if (notificationManager == null) {
+            return;
+        }
+
+        if (notificationManager.getNotificationChannel(NOTIFICATION_CHANNEL_ID) != null) {
+            return;
+        }
+
+        CharSequence name = mContext.getString(R.string.notification_channel_sim);
+        String description = mContext.getString(R.string.notification_channel_sim_desc);
+        int importance = NotificationManager.IMPORTANCE_HIGH;
+
+        NotificationChannel channel = new NotificationChannel(NOTIFICATION_CHANNEL_ID, name,
+                importance);
+        channel.setDescription(description);
+
+        notificationManager.createNotificationChannel(channel);
+    }
+
+    private void onSimAbsent(int slotId, @Nullable String storedIccid) {
+        if (storedIccid == null) {
+            log("onSimAbsent: storedIccid is null for slotId " + slotId);
+            return;
+        }
+
+        Integer previousSubId = mSlotIndexToSubId.get(slotId);
+        if (previousSubId != null) {
+            SubscriptionInfoInternal previousSubInfo = mSubscriptionDatabaseManager
+                    .getSubscriptionInfoInternal(previousSubId);
+            if (previousSubInfo != null) {
+                String previousIccid = previousSubInfo.getCardString();
+                if (previousIccid != null && !getStrippedIccid(previousIccid).equalsIgnoreCase(
+                        getStrippedIccid(storedIccid))) {
+                    log("onSimAbsent: removed SIM was not the protected SIM for slotId " + slotId);
+                    return;
+                }
+            }
+        }
+
+        NotificationManager notificationManager =
+                getNotificationManager();
+        if (notificationManager == null) {
+            return;
+        }
+
+        createNotificationChannel();
+
+        Notification.Builder builder = new Notification.Builder(
+                mContext,
+                NOTIFICATION_CHANNEL_ID);
+        builder.setAutoCancel(false);
+        Bundle extras = new Bundle();
+        extras.putString(Notification.EXTRA_SUBSTITUTE_APP_NAME,
+                mContext.getString(R.string.sim_notifications_substitute_app_name));
+        builder.setExtras(extras);
+
+        SubscriptionInfoInternal subInfoInternal = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternalByIccId(getStrippedIccid(storedIccid));
+        if (subInfoInternal == null) {
+            loge("onSimAbsent: subInfoInternal is null for storedIccid");
+            return;
+        }
+
+        String contentTitle;
+        CharSequence name = subInfoInternal.getDisplayName();
+        if (!TextUtils.isEmpty(name)) {
+            contentTitle =
+                    mContext.getString(R.string.sim_protection_title, name);
+        } else {
+            contentTitle =
+                    mContext.getString(R.string.sim_protection_title_no_carrier);
+        }
+        String contentText =
+                mContext.getString(
+                        R.string.sim_protection_notification_text);
+
+        // Interaction with the notification starts the Settings activity to
+        // authenticate the user and view the SIM PIN.
+        Intent intent = new Intent(TelephonyManager.ACTION_SHOW_AUTO_SIM_PIN_MANAGEMENT);
+        Bundle args = new Bundle();
+        args.putBoolean(TelephonyManager.EXTRA_SHOW_PIN_DIALOG, true);
+        args.putInt(Settings.EXTRA_SUB_ID, subInfoInternal.getSubscriptionId());
+        intent.putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args);
+        intent.setPackage(mContext.getString(R.string.config_settingsPackageName));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+        PendingIntent pendingIntent =
+                PendingIntent.getActivity(
+                        mContext,
+                        0,
+                        intent,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        builder.setContentIntent(pendingIntent);
+        builder.addAction(
+                new Notification.Action.Builder(
+                        null,
+                        mContext.getString(
+                                R.string.sim_protection_view_pin),
+                        pendingIntent)
+                        .build());
+
+        builder.setContentTitle(contentTitle);
+        builder.setSmallIcon(com.android.internal.R.drawable.ic_notification_sim_badge);
+        builder.setContentText(contentText);
+        notificationManager.notifyAsUser(NOTIFICATION_TAG, NOTE_ID_SIM_PROTECTION + slotId,
+                builder.build(), UserHandle.ALL);
+        log("onSimAbsent: SIM protection notification posted for slotId " + slotId);
+    }
+
+    private void onSimPresent(int slotId) {
+        String currentIccid = getIccId(slotId);
+        if (TextUtils.isEmpty(currentIccid)) {
+            return;
+        }
+
+        SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternalByIccId(currentIccid);
+        String cardString = subInfo != null ? subInfo.getCardString() : currentIccid;
+
+        if (mUiccController.getPinStorage().isPinPlatformManaged(cardString)) {
+            cancelSimProtectionNotification(slotId);
+        }
+    }
+
+    /**
+     * Cancels the SIM protection notification for the specified slot.
+     *
+     * @param slotId The slot ID to cancel the notification for.
+     */
+    public void cancelSimProtectionNotification(int slotId) {
+        NotificationManager notificationManager = getNotificationManager();
+        if (notificationManager != null) {
+            if (slotId == SubscriptionManager.INVALID_SIM_SLOT_INDEX) {
+                for (int i = 0; i < mTelephonyManager.getSupportedModemCount(); i++) {
+                    notificationManager.cancelAsUser(NOTIFICATION_TAG, NOTE_ID_SIM_PROTECTION + i,
+                            UserHandle.ALL);
+                }
+            } else {
+                notificationManager.cancelAsUser(NOTIFICATION_TAG, NOTE_ID_SIM_PROTECTION + slotId,
+                        UserHandle.ALL);
+            }
+        }
+    }
+
+    private NotificationManager getNotificationManager() {
+        return mContext.getSystemService(NotificationManager.class);
     }
 
     private void cancelEsimBootstrapTimer() {
@@ -5057,7 +5231,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 // active again. (Pre-U behavior)
                 mSubscriptionDatabaseManager.setUiccApplicationsEnabled(
                         subIdObj, true);
-                updateSubscription(slotIndex);
+                updateSubscription(slotIndex, iccId);
             }
             if (!TextUtils.isEmpty(iccId)) {
                 // When port is inactive, sometimes valid iccid is present in the slot status,
@@ -5100,6 +5274,28 @@ public class SubscriptionManagerService extends ISub.Stub {
     public void updateSimState(int slotIndex, @SimState int simState,
             @Nullable @CallbackExecutor Executor executor,
             @Nullable Runnable updateCompleteCallback) {
+        final String storedIccid;
+        if (android.security.Flags.autoSimPinManagement()
+                && simState == TelephonyManager.SIM_STATE_ABSENT) {
+            String previousIccid = null;
+            Integer previousSubId = mSlotIndexToSubId.get(slotIndex);
+            if (previousSubId != null) {
+                SubscriptionInfoInternal previousSubInfo = mSubscriptionDatabaseManager
+                        .getSubscriptionInfoInternal(previousSubId);
+                if (previousSubInfo != null) {
+                    previousIccid = previousSubInfo.getCardString();
+                }
+            }
+            if (previousIccid != null && mUiccController.getPinStorage()
+                    .isPinPlatformManaged(previousIccid)) {
+                storedIccid = previousIccid;
+            } else {
+                storedIccid = null;
+            }
+        } else {
+            storedIccid = null;
+        }
+
         mHandler.post(() -> {
             mSimState[slotIndex] = simState;
             logl("updateSimState: slot " + slotIndex + " "
@@ -5112,12 +5308,12 @@ public class SubscriptionManagerService extends ISub.Stub {
                 case TelephonyManager.SIM_STATE_PERM_DISABLED:
                 case TelephonyManager.SIM_STATE_CARD_IO_ERROR:
                 case TelephonyManager.SIM_STATE_LOADED:
-                    updateSubscription(slotIndex);
+                    updateSubscription(slotIndex, storedIccid);
                     break;
                 case TelephonyManager.SIM_STATE_NOT_READY:
                 case TelephonyManager.SIM_STATE_READY:
                     updateEmbeddedSubscriptions();
-                    updateSubscription(slotIndex);
+                    updateSubscription(slotIndex, storedIccid);
                     break;
                 case TelephonyManager.SIM_STATE_CARD_RESTRICTED:
                     if (mFeatureFlags.refactorUiccProfileToUseCorrectCardState()) {
