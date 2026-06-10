@@ -1203,14 +1203,42 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         verify(mTelephonyManager, times(0)).requestNetworkScan(any(), any(), any());
     }
 
+    @Test
+    public void testOosHysteresisTimerExpired_TriggersScan() throws Exception {
+        logd("testOosHysteresisTimerExpired_TriggersScan");
+        setupEligibleState(false); // ntnLimited = false -> OOS
+
+        TestUpsellNotificationController testController =
+                (TestUpsellNotificationController) mUpsellNotificationController;
+        assertFalse(testController.mStartSatelliteNetworkScanCalled);
+
+        // Trigger hysteresis timer expiration message
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+        processAllMessages();
+
+        assertTrue(testController.mStartSatelliteNetworkScanCalled);
+        assertEquals(SUB_ID, testController.mStartSatelliteNetworkScanSubId);
+    }
+
     public static class TestUpsellNotificationController extends UpsellNotificationController {
         private Intent mLastTargetIntent = null;
         private boolean mIsDebuggable = true;
         private Map<String, String> mSystemProperties = new HashMap<>();
+        public boolean mStartSatelliteNetworkScanCalled = false;
+        public int mStartSatelliteNetworkScanSubId = INVALID_SUBSCRIPTION_ID;
 
         public TestUpsellNotificationController(Context context, Looper looper,
                 FeatureFlags featureFlags) {
             super(context, looper, featureFlags);
+        }
+
+        @Override
+        protected void startSatelliteNetworkScan(int subId) {
+            mStartSatelliteNetworkScanCalled = true;
+            mStartSatelliteNetworkScanSubId = subId;
+            super.startSatelliteNetworkScan(subId);
         }
 
         @Override
