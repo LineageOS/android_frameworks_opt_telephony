@@ -2450,7 +2450,7 @@ public class ServiceStateTracker extends Handler {
         if (satelliteModemStateListener != null
                 && satelliteModemStateListener.isInConnectedState()
                 || (!TextUtils.isEmpty(operator)
-                        && sc != null && sc.isInCarrierRoamingNbIotNtn())) {
+                        && sc != null && sc.isInCarrierRoamingNbIotNtn(mPhone))) {
             // override satellite display name
             mNewSS.setOperatorName(
                     satelliteDisplayName, satelliteDisplayName, mNewSS.getOperatorNumeric());
