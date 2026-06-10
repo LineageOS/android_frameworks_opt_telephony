@@ -824,9 +824,9 @@ public class CommandParamsFactory extends Handler {
         textMsg.text = parser.parseOptional(ComprehensionTlvTag.ALPHA_ID,
                 (ctlv) -> ValueParser.retrieveAlphaId(ctlv, mNoAlphaUsrCnf), null);
         byte codingScheme = parser.parseMandatory(ComprehensionTlvTag.USSD_STRING,
-                (ctlv) -> ValueParser.retrieveTextCodingScheme(ctlv), false);
+                (ctlv) -> ValueParser.retrieveCellBroadcastCodingScheme(ctlv), false);
         String ussdString = parser.parseMandatory(ComprehensionTlvTag.USSD_STRING,
-                (ctlv) -> ValueParser.retrieveTextString(ctlv));
+                (ctlv) -> ValueParser.retrieveUssdString(ctlv, codingScheme));
         IconId iconId = parser.parseOptional(ComprehensionTlvTag.ICON_ID,
                 (ctlv) -> ValueParser.retrieveIconId(ctlv), null);
 
