@@ -2489,10 +2489,6 @@ public class EmergencyStateTracker {
     private boolean notifyEmergencyModeChanged(@NonNull Phone phone,
             @TelephonyManager.DomainSelectionEmergencyType int type,
             boolean isInEmergencyMode, boolean emergencyModeEntered, String typeTag) {
-        if (!mFeatureFlags.domainSelectionEmergencyModeNotification()) {
-            return isInEmergencyMode;
-        }
-
         if (emergencyModeEntered != isInEmergencyMode) {
             Rlog.d(TAG, "notifyEmergencyModeChanged: " + typeTag
                     + " emergency mode " + (emergencyModeEntered ? "entered" : "exited"));

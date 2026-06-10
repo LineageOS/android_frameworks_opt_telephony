@@ -2139,7 +2139,6 @@ public class TelephonyRegistryTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_DOMAIN_SELECTION_EMERGENCY_MODE_NOTIFICATION)
     public void testNotifyDomainSelectionEmergencyModeEntered() {
         int[] events = {TelephonyCallback.EVENT_DOMAIN_SELECTION_EMERGENCY_MODE_CHANGED};
 
@@ -2171,7 +2170,6 @@ public class TelephonyRegistryTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_DOMAIN_SELECTION_EMERGENCY_MODE_NOTIFICATION)
     public void testNotifyDomainSelectionEmergencyModeExited() {
         int[] events = {TelephonyCallback.EVENT_DOMAIN_SELECTION_EMERGENCY_MODE_CHANGED};
 
