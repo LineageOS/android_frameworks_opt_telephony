@@ -40,6 +40,20 @@ public class TestMmTelFeature extends MmTelFeature {
     public CountDownLatch configuredRtpHeaderExtensions = new CountDownLatch(1);
     Set<RtpHeaderExtensionType> receivedExtensions = null;
 
+    private Integer mMockCallingUid = null;
+
+    public void setMockCallingUid(Integer uid) {
+        mMockCallingUid = uid;
+    }
+
+    @Override
+    protected int getCallingUid() {
+        if (mMockCallingUid != null) {
+            return mMockCallingUid;
+        }
+        return super.getCallingUid();
+    }
+
     public TestMmTelFeature() {
         super(Runnable::run);
     }
@@ -138,6 +152,11 @@ public class TestMmTelFeature extends MmTelFeature {
 
     public void sendSetFeatureState(int state) {
         setFeatureState(state);
+    }
+
+    @Override
+    public void setTerminalBasedCallWaitingStatus(boolean enabled) {
+        // do nothing for test
     }
 
     @Override
