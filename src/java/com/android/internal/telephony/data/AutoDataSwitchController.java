@@ -1114,10 +1114,32 @@ public class AutoDataSwitchController extends Handler {
         // Standalone opportunistic phone is more sticky, i.e. excluding from signal based switch.
         // Because as long as it is set as preferred data by the system, we should keep using it
         // even though the signal is significantly worse.
-        if ((!isRatSignalStrengthBasedSwitchEnabled()
-                || isPreferredStandaloneOpportunistic(stickyTargetPhoneId))
-                && isHomeService(mPhonesSignalStatus[stickyTargetPhoneId].mDataRegState)) {
-            debugMessage.append(", no candidate as target phone is in HOME service");
+        boolean isSticky = false;
+        if (sFeatureFlags.keepPreferredOpportunisticSubStickyWhenRoaming()) {
+            PhoneSignalStatus.UsableState targetState =
+                    mPhonesSignalStatus[stickyTargetPhoneId].getUsableState();
+            if (isPreferredStandaloneOpportunistic(stickyTargetPhoneId)) {
+                // Preferred standalone: stick to it if it is usable (HOME or ROAMING_ENABLED)
+                isSticky = targetState == PhoneSignalStatus.UsableState.HOME
+                        || targetState == PhoneSignalStatus.UsableState.ROAMING_ENABLED;
+            } else {
+                // Not preferred standalone (includes grouped, and automatic):
+                // stick to it only if in availability mode AND it is HOME
+                isSticky = !isRatSignalStrengthBasedSwitchEnabled()
+                        && targetState == PhoneSignalStatus.UsableState.HOME;
+            }
+        } else {
+            isSticky = (!isRatSignalStrengthBasedSwitchEnabled()
+                    || isPreferredStandaloneOpportunistic(stickyTargetPhoneId))
+                    && isHomeService(mPhonesSignalStatus[stickyTargetPhoneId].mDataRegState);
+        }
+
+        if (isSticky) {
+            if (sFeatureFlags.keepPreferredOpportunisticSubStickyWhenRoaming()) {
+                debugMessage.append(", no candidate as target phone is sticky and usable");
+            } else {
+                debugMessage.append(", no candidate as target phone is in HOME service");
+            }
             return invalidResult;
         }
 

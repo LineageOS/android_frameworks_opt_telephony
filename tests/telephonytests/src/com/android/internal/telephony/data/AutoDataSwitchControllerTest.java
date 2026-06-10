@@ -1896,6 +1896,196 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testStickyTarget_performanceMode_nonStandalone_switchesOut() {
+        // Feature flag enabled, preference set to Opportunistic Sub (SUB_2).
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // 1. Initial State: On Sticky Target (PHONE_2).
+        // Use PERFORMANCE policy.
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_PERFORMANCE);
+        setDefaultDataSubId(SUB_1);
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // Both are HOME, but Primary (PHONE_1) is BETTER.
+        // Primary (PHONE_1) is Great.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        // Sticky Target (PHONE_2) is Usable but Poor.
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_2, mBadTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_POOR);
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        doReturn(true).when(mPhone2).isUserDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // Evaluate. We are on Sticky Target. Primary is better.
+        // Since it is non-standalone, it is NOT sticky.
+        // It should switch to Primary.
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_SIGNAL_STRENGTH_CHANGED);
+        processAllMessages();
+
+        // Since it is a performance switch with 120s delay, it uses AlarmManager.
+        // Capture and trigger the alarm.
+        ArgumentCaptor<AlarmManager.OnAlarmListener> listenerCaptor =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        verify(mMockedAlarmManager).setExact(anyInt(), anyLong(), anyString(),
+                listenerCaptor.capture(), any(Handler.class));
+
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+
+        // Manually trigger alarm
+        listenerCaptor.getValue().onAlarm();
+        processAllMessages();
+
+        // Expect switch to Primary (represented by DEFAULT_PHONE_INDEX).
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(DEFAULT_PHONE_INDEX, true);
+    }
+
+    @Test
+    public void testStickyTarget_performanceMode_roamingEnabled_remainsSticky() {
+        doReturn(true).when(mFeatureFlags).keepPreferredOpportunisticSubStickyWhenRoaming();
+        // preference set to Opportunistic Sub (SUB_2).
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // Setup standalone opportunistic sub (SUB_2, PHONE_2)
+        SubscriptionInfo subInfo2 = mock(SubscriptionInfo.class);
+        doReturn(SUB_2).when(subInfo2).getSubscriptionId();
+        doReturn(true).when(subInfo2).isOpportunistic();
+        doReturn(null).when(subInfo2).getGroupUuid();
+        doReturn(subInfo2).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+
+        // 1. Initial State: On Sticky Target (PHONE_2).
+        // Use PERFORMANCE policy.
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_PERFORMANCE);
+        setDefaultDataSubId(SUB_1);
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // Primary (PHONE_1) is HOME and Great.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        // Sticky Target (PHONE_2) is ROAMING but Usable (Roaming enabled).
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+        doReturn(true).when(mPhone2).getDataRoamingEnabled(); // Enable roaming
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        doReturn(true).when(mPhone2).isUserDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // Evaluate. We are on Sticky Target. Primary is HOME, Target is ROAMING.
+        // HOME is normally preferred over ROAMING (score 2 vs 1).
+        // If it was NOT sticky, it would switch to Primary (PHONE_1).
+        // But since it IS sticky and roaming is enabled, it should REMAINS on PHONE_2.
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_SIGNAL_STRENGTH_CHANGED);
+        processAllFutureMessages();
+
+        // Expect NO switch.
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void testStickyTarget_performanceMode_roamingEnabled_flagDisabled_switchesOut() {
+        doReturn(false).when(mFeatureFlags).keepPreferredOpportunisticSubStickyWhenRoaming();
+        // preference set to Opportunistic Sub (SUB_2).
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // Setup standalone opportunistic sub (SUB_2, PHONE_2)
+        SubscriptionInfo subInfo2 = mock(SubscriptionInfo.class);
+        doReturn(SUB_2).when(subInfo2).getSubscriptionId();
+        doReturn(true).when(subInfo2).isOpportunistic();
+        doReturn(null).when(subInfo2).getGroupUuid();
+        doReturn(subInfo2).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+
+        // 1. Initial State: On Sticky Target (PHONE_2).
+        // Use PERFORMANCE policy.
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_PERFORMANCE);
+        setDefaultDataSubId(SUB_1);
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // Primary (PHONE_1) is HOME and Great.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        // Sticky Target (PHONE_2) is ROAMING but Usable (Roaming enabled).
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+        doReturn(true).when(mPhone2).getDataRoamingEnabled(); // Enable roaming
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        doReturn(true).when(mPhone2).isUserDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // Evaluate. We are on Sticky Target. Primary is HOME, Target is ROAMING.
+        // Since flag is disabled, it is NOT sticky when roaming.
+        // It should switch to Primary.
+        // Since it is ROAMING -> HOME, it is an AVAILABILITY switch (10s)
+        // even under PERFORMANCE policy.
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_SIGNAL_STRENGTH_CHANGED);
+        processAllFutureMessages();
+
+        // Expect switch to Primary (represented by DEFAULT_PHONE_INDEX).
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(DEFAULT_PHONE_INDEX, true);
+    }
+
+    @Test
+    public void testStickyTarget_performanceMode_roamingDisabled_switchesOut() {
+        // Feature flag enabled, preference set to Opportunistic Sub (SUB_2).
+        doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        // Setup standalone opportunistic sub (SUB_2, PHONE_2)
+        SubscriptionInfo subInfo2 = mock(SubscriptionInfo.class);
+        doReturn(SUB_2).when(subInfo2).getSubscriptionId();
+        doReturn(true).when(subInfo2).isOpportunistic();
+        doReturn(null).when(subInfo2).getGroupUuid();
+        doReturn(subInfo2).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+
+        // 1. Initial State: On Sticky Target (PHONE_2).
+        // Use PERFORMANCE policy.
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_PERFORMANCE);
+        setDefaultDataSubId(SUB_1);
+        doReturn(PHONE_2).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // Primary (PHONE_1) is HOME and Great.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        // Sticky Target (PHONE_2) is ROAMING but Unusable (Roaming disabled).
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+        doReturn(false).when(mPhone2).getDataRoamingEnabled(); // Disable roaming
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        doReturn(true).when(mPhone2).isUserDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        // Evaluate. We are on Sticky Target. Primary is HOME, Target is ROAMING (disabled).
+        // Target is unusable. We should switch to Primary (PHONE_1).
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_SIGNAL_STRENGTH_CHANGED);
+        processAllFutureMessages();
+
+        // Expect switch to Primary (PHONE_1).
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(DEFAULT_PHONE_INDEX, true);
+    }
+
+    @Test
     public void testStickyTarget_switchBackToSticky() {
         // Feature flag enabled, preference set to Opportunistic Sub (SUB_2).
         doReturn(SUB_2).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
