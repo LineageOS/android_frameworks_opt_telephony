@@ -193,6 +193,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         doReturn(IccCardConstants.State.LOADED).when(mUiccProfile).getState();
         doReturn(IccCardConstants.State.LOADED).when(mIccCard).getState();
         doReturn(mUiccProfile).when(mUiccController).getUiccProfileForPhone(anyInt());
+
+        doReturn(true).when(mFeatureFlags).fixCsFallbackSsOnVowifi();
     }
 
     @After
@@ -2277,12 +2279,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         fdnCheckCleanup();
     }
 
-    @Test
-    public void testDial_CsOutOfService_WwanPsInServiceOnNr_IwlanActive_allowsCsfb()
-            throws Exception {
-        // Enable the feature flag
-        doReturn(true).when(mFeatureFlags).fixCsFallbackSsOnVowifi();
-
+    private void setupDialCsfbOnVowifiTest(NetworkRegistrationInfo wwanNri) throws Exception {
         // Prevent SimulatedCommands from auto-replying and causing an async MMI NPE
         mPhoneUT.mCi = mMockCi;
 
@@ -2290,14 +2287,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         mSST.mSS = mServiceState;
         doReturn(ServiceState.STATE_OUT_OF_SERVICE).when(mServiceState).getState();
 
-        // 2. Mock WWAN PS as In Service on 5G Standalone (NR)
-        NetworkRegistrationInfo wwanNri = new NetworkRegistrationInfo.Builder()
-                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
-                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
-                .setRegistrationState(
-                        NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
-                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
-                .build();
+        // 2. Mock WWAN PS
         doReturn(wwanNri).when(mServiceState).getNetworkRegistrationInfo(
                 NetworkRegistrationInfo.DOMAIN_PS,
                 AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
@@ -2316,12 +2306,24 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
         doReturn(mServiceState).when(mImsPhone).getServiceState();
 
-        // Addressed review nit: Simplified mock statement
         ImsPhoneCall imsPhoneCall = mock(ImsPhoneCall.class);
         doReturn(false).when(imsPhoneCall).isRinging();
         doReturn(imsPhoneCall).when(mImsPhone).getRingingCall();
 
         replaceInstance(Phone.class, "mImsPhone", mPhoneUT, mImsPhone);
+    }
+
+    @Test
+    public void testDial_CsOutOfService_WwanPsInServiceOnNr_IwlanActive_allowsCsfb()
+            throws Exception {
+        NetworkRegistrationInfo wwanNri = new NetworkRegistrationInfo.Builder()
+                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(
+                        NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
+                .build();
+        setupDialCsfbOnVowifiTest(wwanNri);
 
         PhoneInternalInterface.DialArgs args =
                 new PhoneInternalInterface.DialArgs.Builder().build();
@@ -2329,19 +2331,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testDial_CsOutOfService_WwanPsOutOfService_IwlanActive_throwsException()
+    public void testDial_CsOutOfService_WwanPsOutOfService_IwlanActive()
             throws Exception {
-        // Enable the feature flag
-        doReturn(true).when(mFeatureFlags).fixCsFallbackSsOnVowifi();
-
-        // Prevent SimulatedCommands from auto-replying and causing an async MMI NPE
-        mPhoneUT.mCi = mMockCi;
-
-        // 1. Mock CS as Out of Service
-        mSST.mSS = mServiceState;
-        doReturn(ServiceState.STATE_OUT_OF_SERVICE).when(mServiceState).getState();
-
-        // 2. Mock WWAN PS as Out of Service (No Cellular Signal)
         NetworkRegistrationInfo wwanNri = new NetworkRegistrationInfo.Builder()
                 .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
                 .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
@@ -2349,30 +2340,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_SEARCHING)
                 .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_UNKNOWN)
                 .build();
-        doReturn(wwanNri).when(mServiceState).getNetworkRegistrationInfo(
-                NetworkRegistrationInfo.DOMAIN_PS,
-                AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
-
-        // 3. Mock overall data RAT as IWLAN (VoWiFi is active)
-        doReturn(ServiceState.RIL_RADIO_TECHNOLOGY_IWLAN).when(mServiceState)
-                .getRilDataRadioTechnology();
-        doReturn(ServiceState.STATE_IN_SERVICE).when(mServiceState)
-                .getDataRegistrationState();
-
-        // 4. Setup CallTracker and ImsPhone mocks
-        mCT.mForegroundCall = mGsmCdmaCall;
-        mCT.mBackgroundCall = mGsmCdmaCall;
-        mCT.mRingingCall = mGsmCdmaCall;
-        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
-
-        doReturn(mServiceState).when(mImsPhone).getServiceState();
-
-        // Addressed review nit: Simplified mock statement
-        ImsPhoneCall imsPhoneCall = mock(ImsPhoneCall.class);
-        doReturn(false).when(imsPhoneCall).isRinging();
-        doReturn(imsPhoneCall).when(mImsPhone).getRingingCall();
-
-        replaceInstance(Phone.class, "mImsPhone", mPhoneUT, mImsPhone);
+        setupDialCsfbOnVowifiTest(wwanNri);
 
         PhoneInternalInterface.DialArgs args =
                 new PhoneInternalInterface.DialArgs.Builder().build();
@@ -2380,6 +2348,22 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         try {
             mPhoneUT.dial("*#21#", args);
             fail("Expected CallStateException due to WWAN PS being out of service");
+        } catch (CallStateException e) {
+            assertEquals(CallStateException.ERROR_OUT_OF_SERVICE, e.getError());
+        }
+    }
+
+    @Test
+    public void testDial_CsOutOfService_WwanPsNriNull_IwlanActive()
+            throws Exception {
+        setupDialCsfbOnVowifiTest(null);
+
+        PhoneInternalInterface.DialArgs args =
+                new PhoneInternalInterface.DialArgs.Builder().build();
+
+        try {
+            mPhoneUT.dial("*#21#", args);
+            fail("Expected CallStateException due to WWAN PS NRI being null");
         } catch (CallStateException e) {
             assertEquals(CallStateException.ERROR_OUT_OF_SERVICE, e.getError());
         }
@@ -3723,6 +3707,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         assertEquals("123456789012345", mPhoneUT.getDeviceId());
         assertEquals("123456789012345", mPhoneUT.getImei());
     }
+
     @Test
     @SmallTest
     public void testSendDialerSpecialCode() {
