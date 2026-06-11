@@ -173,3 +173,14 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=arunvoddu TARGET=26Q4
+flag {
+  name: "reset_carrier_id_on_sim_refresh"
+  namespace: "telephony"
+  description: "Reset the carrier ID during a SIM refresh to avoid using stale carrier identity for APN selection."
+  bug: "419419105"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}

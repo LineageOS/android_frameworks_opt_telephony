@@ -57,10 +57,12 @@ import android.util.Log;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CarrierServiceBindHelper;
 import com.android.internal.telephony.CommandException;
+import com.android.internal.telephony.CarrierResolver;
 import com.android.internal.telephony.CommandsInterface;
 import com.android.internal.telephony.IccCard;
 import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.IntentBroadcaster;
+import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConfigurationManager;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.PhoneFactory;
@@ -1640,6 +1642,12 @@ public class UiccController extends Handler {
         }
 
         if (changed && resp.refreshResult == IccRefreshResponse.REFRESH_RESULT_RESET) {
+            if (mFeatureFlags.resetCarrierIdOnSimRefresh()) {
+                Phone phone = PhoneFactory.getPhone(index);
+                if (phone != null) {
+                    phone.resolveSubscriptionCarrierId(CarrierResolver.SIM_STATE_REFRESH_RESET);
+                }
+            }
             // If there is any change on RESET, reset carrier config as well. From carrier config
             // perspective, this is treated the same as sim state unknown
             CarrierConfigManager configManager = (CarrierConfigManager)
