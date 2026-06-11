@@ -67,7 +67,6 @@ java_library {
         ":opt-telephony-common-srcs",
         ":framework-telephony-common-shared-srcs",
         ":net-utils-telephony-common-srcs",
-        ":statslog-cellbroadcast-java-gen",
         "src/java/**/I*.aidl",
         "src/java/**/*.logtags",
     ],
@@ -112,6 +111,7 @@ java_library {
         "modules-utils-fastxmlserializer",
         "modules-utils-statemachine",
         "services-config-update",
+        "statslog-cellbroadcast",
     ],
 
     optimize: {
