@@ -489,6 +489,52 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
                 (ArgumentMatchers.refEq(imsiEncryptionInfo)), anyBoolean());
     }
 
+    @Test
+    @SmallTest
+    public void testDownloadKeyCancelPreviousDownload() {
+        DownloadManager downloadManager = mContext.getSystemService(DownloadManager.class);
+
+        // Stub enqueue to return a valid download ID
+        long firstDownloadId = 123;
+        long secondDownloadId = 456;
+        when(downloadManager.enqueue(any()))
+                .thenReturn(firstDownloadId)
+                .thenReturn(secondDownloadId);
+
+        // Setup carrier config to trigger download
+        CarrierConfigManager carrierConfigManager = (CarrierConfigManager)
+                mContext.getSystemService(Context.CARRIER_CONFIG_SERVICE);
+        int slotId = mPhone.getPhoneId();
+        PersistableBundle bundle = carrierConfigManager.getConfigForSubId(slotId);
+        bundle.putInt(CarrierConfigManager.IMSI_KEY_AVAILABILITY_INT, 3);
+        bundle.putString(CarrierConfigManager.IMSI_KEY_DOWNLOAD_URL_STRING, mURL);
+
+        when(mPhone.getOperatorNumeric()).thenReturn("310260");
+        when(mPhone.getCarrierId()).thenReturn(1);
+
+        // Trigger first download
+        mCarrierConfigChangeListener.onCarrierConfigChanged(0 /* slotIndex */,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                1, TelephonyManager.UNKNOWN_CARRIER_ID);
+        processAllMessages();
+
+        // Verify first download was enqueued
+        assertEquals(firstDownloadId, mCarrierKeyDM.mDownloadId);
+        verify(downloadManager, times(1)).enqueue(any());
+        verify(downloadManager, Mockito.never()).remove(ArgumentMatchers.anyLong());
+
+        // Trigger second download
+        mCarrierConfigChangeListener.onCarrierConfigChanged(0 /* slotIndex */,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                1, TelephonyManager.UNKNOWN_CARRIER_ID);
+        processAllMessages();
+
+        // Verify previous download was removed before enqueuing new one
+        verify(downloadManager).remove(firstDownloadId);
+        verify(downloadManager, times(2)).enqueue(any());
+        assertEquals(secondDownloadId, mCarrierKeyDM.mDownloadId);
+    }
+
     /**
      * Checks if certificate string cleaning is working correctly
      */
