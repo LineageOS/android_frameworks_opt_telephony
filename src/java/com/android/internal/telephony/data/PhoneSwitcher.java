@@ -584,6 +584,9 @@ public class PhoneSwitcher extends Handler {
                 this::post) {
             @Override
             public void onDefaultDataSubscriptionChanged(int subId) {
+                // Schedule the ADSC to update based on an auto-data-switch.
+                mAutoDataSwitchController.evaluateAutoDataSwitch(
+                        AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
                 evaluateIfImmediateDataSwitchIsNeeded("default data sub changed to " + subId,
                         DataSwitch.Reason.DATA_SWITCH_REASON_MANUAL);
             }
@@ -1101,8 +1104,14 @@ public class PhoneSwitcher extends Handler {
         if (primaryDataSubId != mPrimaryDataSubId) {
             sb.append(" mPrimaryDataSubId ").append(mPrimaryDataSubId).append("->")
                 .append(primaryDataSubId);
-            mPrimaryDataSubId = primaryDataSubId;
             mLastSwitchPreferredDataReason = DataSwitch.Reason.DATA_SWITCH_REASON_MANUAL;
+            // Effectively "reset" the ADSC so that it re-evaluates from scratch when the primary
+            // sub changes. Otherwise, it will make comparisons against the previous configuration.
+            mAutoSelectedDataSubId = SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
+            if (SubscriptionManager.isValidSubscriptionId(mPrimaryDataSubId)) {
+                mAutoDataSwitchController.resetFailedCount();
+            }
+            mPrimaryDataSubId = primaryDataSubId;
         }
 
         // Check to see if there is any active subscription on any phone
