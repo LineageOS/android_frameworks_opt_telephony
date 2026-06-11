@@ -15,6 +15,9 @@
  */
 package com.android.internal.telephony.uicc;
 
+import static com.android.internal.telephony.uicc.UiccConstants.AID_ARAD;
+import static com.android.internal.telephony.uicc.UiccConstants.AID_ARAM;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -51,10 +54,6 @@ import java.util.concurrent.atomic.AtomicReference;
 @TestableLooper.RunWithLooper
 public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
     private UiccCarrierPrivilegeRules mUiccCarrierPrivilegeRules;
-
-    private static final String ARAM = "A00000015141434C00";
-    private static final String ARAD = "A00000015144414300";
-    private static final String PKCS15_AID = "A000000063504B43532D3135";
 
     // Mocked classes
     private UiccProfile mUiccProfile;
@@ -311,7 +310,7 @@ public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
             public Void answer(InvocationOnMock invocation) throws Throwable {
                 String aid = (String) invocation.getArguments()[0];
                 Message message = (Message) invocation.getArguments()[2];
-                if (aid.equals(ARAM)) {
+                if (aid.equals(AID_ARAM)) {
                     AsyncResult ar = new AsyncResult(null, new int[]{0}, null);
                     message.obj = ar;
                     message.arg2 = 1;
@@ -371,7 +370,7 @@ public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
             public Void answer(InvocationOnMock invocation) throws Throwable {
                 String aid = (String) invocation.getArguments()[0];
                 Message message = (Message) invocation.getArguments()[2];
-                if (aid.equals(ARAD)) {
+                if (aid.equals(AID_ARAD)) {
                     AsyncResult ar = new AsyncResult(null, new int[]{0}, null);
                     message.obj = ar;
                     message.arg2 = 0;
@@ -433,7 +432,7 @@ public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
                 Message message = (Message) invocation.getArguments()[2];
                 AsyncResult ar = new AsyncResult(null, new int[]{0}, null);
                 message.obj = ar;
-                if (aid.equals(ARAD)) {
+                if (aid.equals(AID_ARAD)) {
                     message.arg2 = 0;
                 } else {
                     message.arg2 = 1;
@@ -493,9 +492,9 @@ public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
                 String aid = (String) invocation.getArguments()[0];
                 Message message = (Message) invocation.getArguments()[2];
                 AsyncResult ar = new AsyncResult(null, null, null);
-                if (aid.equals(ARAM)) {
+                if (aid.equals(AID_ARAM)) {
                     message.arg2 = 1;
-                } else if (aid.equals(ARAD)) {
+                } else if (aid.equals(AID_ARAD)) {
                     message.arg2 = 0;
                 } else {
                     // PKCS15
@@ -550,9 +549,9 @@ public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
                 String aid = (String) invocation.getArguments()[0];
                 Message message = (Message) invocation.getArguments()[2];
                 AsyncResult ar = new AsyncResult(null, null, null);
-                if (aid.equals(ARAM)) {
+                if (aid.equals(AID_ARAM)) {
                     message.arg2 = 1;
-                } else if (aid.equals(ARAD)) {
+                } else if (aid.equals(AID_ARAD)) {
                     message.arg2 = 0;
                 } else {
                     // PKCS15
@@ -648,9 +647,9 @@ public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
                 String aid = (String) invocation.getArguments()[0];
                 Message message = (Message) invocation.getArguments()[2];
                 AsyncResult ar = new AsyncResult(null, null, null);
-                if (aid.equals(ARAM)) {
+                if (aid.equals(AID_ARAM)) {
                     message.arg2 = 1;
-                } else if (aid.equals(ARAD)) {
+                } else if (aid.equals(AID_ARAD)) {
                     message.arg2 = 0;
                 } else {
                     // PKCS15
@@ -749,7 +748,7 @@ public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
             public Void answer(InvocationOnMock invocation) throws Throwable {
                 String aid = (String) invocation.getArguments()[0];
                 Message message = (Message) invocation.getArguments()[2];
-                if (aid.equals(ARAD)) {
+                if (aid.equals(AID_ARAD)) {
                     AsyncResult ar = new AsyncResult(null, new int[]{0}, null);
                     message.obj = ar;
                     message.arg2 = 0;

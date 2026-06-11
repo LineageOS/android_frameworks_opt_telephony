@@ -16,7 +16,8 @@
 
 package com.android.internal.telephony.uicc.euicc.apdu;
 
-import static com.android.internal.telephony.CommandException.Error.RADIO_NOT_AVAILABLE;
+import static com.android.internal.telephony.uicc.UiccConstants.AID_ISDR;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
@@ -25,8 +26,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -34,9 +35,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.os.Handler;
-import android.os.Looper;
 import android.preference.PreferenceManager;
-import android.telephony.IccOpenLogicalChannelResponse;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 
@@ -52,7 +51,6 @@ import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.InOrder;
-import org.mockito.Mockito;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
@@ -116,7 +114,7 @@ public class ApduSenderTest extends TelephonyTest {
         mSelectResponse = null;
 
         mSender = new ApduSender(mContext, PHONE_ID,
-                            mMockCi, ApduSender.ISD_R_AID, false /* supportExtendedApdu */);
+                            mMockCi, AID_ISDR, false /* supportExtendedApdu */);
     }
 
     @After
@@ -161,7 +159,7 @@ public class ApduSenderTest extends TelephonyTest {
         assertEquals("A1A1A19000", IccUtils.bytesToHexString(mSelectResponse));
         assertNull(mResponseCaptor.response);
         assertNull(mResponseCaptor.exception);
-        verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
         verify(mMockCi).iccCloseLogicalChannel(eq(channel), eq(true /*isEs10*/), any());
     }
 
@@ -177,7 +175,7 @@ public class ApduSenderTest extends TelephonyTest {
         assertNull("Request provider should not be called when failed to open channel.",
                 mSelectResponse);
         assertTrue(mResponseCaptor.exception instanceof ApduException);
-        verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
     }
 
     @Test
@@ -192,7 +190,7 @@ public class ApduSenderTest extends TelephonyTest {
 
         assertEquals("A1A1A1", IccUtils.bytesToHexString(mResponseCaptor.response));
         InOrder inOrder = inOrder(mMockCi);
-        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
         inOrder.verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(channel | 10),
                 eq(1), eq(2), eq(3), eq(0), eq("a"), anyBoolean(), any());
         inOrder.verify(mMockCi).iccCloseLogicalChannel(eq(channel), eq(true /*isEs10*/), any());
@@ -215,7 +213,7 @@ public class ApduSenderTest extends TelephonyTest {
 
         assertEquals("A4", IccUtils.bytesToHexString(mResponseCaptor.response));
         InOrder inOrder = inOrder(mMockCi);
-        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
         inOrder.verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(channel | 10),
                 eq(1), eq(2), eq(3), eq(0), eq("a"), anyBoolean(), any());
         inOrder.verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(channel | 10),
@@ -387,7 +385,7 @@ public class ApduSenderTest extends TelephonyTest {
 
         assertNull("Should not open channel when another one is already opened.", mSelectResponse);
         assertTrue(mResponseCaptor.exception instanceof ApduException);
-        verify(mMockCi, times(1)).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        verify(mMockCi, times(1)).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
     }
 
     @Test
@@ -402,7 +400,7 @@ public class ApduSenderTest extends TelephonyTest {
                 10, 1, 2, 3, 0, "a"), mResponseCaptor, mHandler);
         mLooper.processAllMessages();
         mSender = new ApduSender(mContext, PHONE_ID,
-                            mMockCi, ApduSender.ISD_R_AID, false /* supportExtendedApdu */);
+                            mMockCi, AID_ISDR, false /* supportExtendedApdu */);
         reset(mMockCi);
         // Stub open channel failure NO_SUCH_ELEMENT
         LogicalChannelMocker.mockOpenLogicalChannelResponse(mMockCi,
@@ -417,7 +415,7 @@ public class ApduSenderTest extends TelephonyTest {
         // open channel would fail, and send/close would succeed because of
         // previous open response saved in sharedPref
         InOrder inOrder = inOrder(mMockCi);
-        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
         inOrder.verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel),
                  eq(channel | 10), eq(1), eq(2), eq(3), eq(0), eq("a"), anyBoolean(), any());
         inOrder.verify(mMockCi).iccCloseLogicalChannel(eq(channel), eq(true /*isEs10*/), any());
@@ -437,7 +435,7 @@ public class ApduSenderTest extends TelephonyTest {
 
         assertEquals("A1A1A1", IccUtils.bytesToHexString(mResponseCaptor.response));
         InOrder inOrder = inOrder(mMockCi);
-        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
         inOrder.verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(channel | 10),
                 eq(1), eq(2), eq(3), eq(0), eq("a"), anyBoolean(), any());
         // No iccCloseLogicalChannel
@@ -458,7 +456,7 @@ public class ApduSenderTest extends TelephonyTest {
 
         assertEquals(0x6F00, ((ApduException) mResponseCaptor.exception).getApduStatus());
         InOrder inOrder = inOrder(mMockCi);
-        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
         inOrder.verify(mMockCi).iccTransmitApduLogicalChannel(eq(channel), eq(channel | 10),
                 eq(1), eq(2), eq(3), eq(0), eq("a"), anyBoolean(), any());
         inOrder.verify(mMockCi).iccCloseLogicalChannel(eq(channel), eq(true /*isEs10*/), any());
@@ -483,7 +481,7 @@ public class ApduSenderTest extends TelephonyTest {
         assertEquals("A1A1A1", IccUtils.bytesToHexString(mResponseCaptor.response));
         InOrder inOrder = inOrder(mMockCi);
         // iccOpenLogicalChannel once
-        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
         // iccTransmitApduLogicalChannel twice
         inOrder.verify(mMockCi, times(2)).iccTransmitApduLogicalChannel(eq(channel),
                  eq(channel | 10), eq(1), eq(2), eq(3), eq(0), eq("a"), anyBoolean(), any());
@@ -511,7 +509,7 @@ public class ApduSenderTest extends TelephonyTest {
         assertEquals("A1A1A1", IccUtils.bytesToHexString(mResponseCaptor.response));
         InOrder inOrder = inOrder(mMockCi);
         // iccOpenLogicalChannel once
-        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(ApduSender.ISD_R_AID), anyInt(), any());
+        inOrder.verify(mMockCi).iccOpenLogicalChannel(eq(AID_ISDR), anyInt(), any());
         // iccTransmitApduLogicalChannel twice
         inOrder.verify(mMockCi, times(2)).iccTransmitApduLogicalChannel(eq(channel),
                  eq(channel | 10), eq(1), eq(2), eq(3), eq(0), eq("a"), anyBoolean(), any());

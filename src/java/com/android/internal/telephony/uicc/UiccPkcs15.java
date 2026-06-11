@@ -16,6 +16,8 @@
 
 package com.android.internal.telephony.uicc;
 
+import static com.android.internal.telephony.uicc.UiccConstants.AID_PKCS15;
+
 import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Message;
@@ -136,7 +138,6 @@ public class UiccPkcs15 extends Handler {
     }
 
     private class Pkcs15Selector extends Handler {
-        private static final String PKCS15_AID = "A000000063504B43532D3135";
         private Message mCallback;
         private static final int EVENT_OPEN_LOGICAL_CHANNEL_DONE = 201;
 
@@ -144,7 +145,7 @@ public class UiccPkcs15 extends Handler {
             mCallback = callBack;
             // Specified in ISO 7816-4 clause 7.1.1 0x04 means that FCP template is requested.
             int p2 = 0x04;
-            mUiccProfile.iccOpenLogicalChannel(PKCS15_AID, p2, /* supported P2 value */
+            mUiccProfile.iccOpenLogicalChannel(AID_PKCS15, p2, /* supported P2 value */
                     obtainMessage(EVENT_OPEN_LOGICAL_CHANNEL_DONE));
         }
 
