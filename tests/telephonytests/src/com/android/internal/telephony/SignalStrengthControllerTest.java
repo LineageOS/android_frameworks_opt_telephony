@@ -2297,4 +2297,138 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // Verify it registers the raw offset thresholds [-122 - 6, -114 - 6, -105 - 6, -95 - 6]!
         assertThat(nrInfo.getThresholds()).isEqualTo(new int[]{-128, -120, -111, -101});
     }
+
+    @Test
+    public void testDynamicLteThresholdsAlignment_unboostedBandsRetainDefault() throws Exception {
+        // 1. Setup Carrier Config with standard and boosted thresholds, and boosted ranges
+        // Standard thresholds (default old ones)
+        mBundle.putIntArray(CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY,
+                new int[]{-128, -118, -108, -98});
+        // Boosted thresholds
+        mBundle.putIntArray(CarrierConfigManager.KEY_LTE_RSRP_BOOSTED_THRESHOLDS_INT_ARRAY,
+                new int[]{-122, -115, -105, -95});
+        // Configure boosted LTE EARFCN ranges: 600 to 1200 get 6 dB boost
+        mBundle.putStringArray(CarrierConfigManager.KEY_BOOSTED_LTE_EARFCNS_STRING_ARRAY,
+                new String[]{"600-1200"});
+        mBundle.putInt(CarrierConfigManager.KEY_LTE_EARFCNS_RSRP_BOOST_INT, 6);
+        sendCarrierConfigUpdate();
+
+        // 2. Case A: LTE Cell with NON-boosted EARFCN (e.g., 5000)
+        android.telephony.CellIdentityLte nonBoostedCell =
+                new android.telephony.CellIdentityLte(0, 0, 0, 5000 /* earfcn */, new int[]{},
+                        0, "", "", "", "", java.util.Collections.emptyList(), null);
+
+        // Trigger boost evaluation for non-boosted band
+        invokeUpdateServiceStateArfcnRsrpBoost(mServiceState, nonBoostedCell);
+        processAllMessages();
+
+        // Verify boost is 0 dB in the ServiceState mock
+        verify(mServiceState).setArfcnRsrpBoost(0);
+
+        // Trigger a threshold registration criteria update
+        mSsc.onDeviceIdleStateChanged(false);
+        processAllMessages();
+
+        // Capture setSignalStrengthReportingCriteria call and verify standard thresholds
+        ArgumentCaptor<List<SignalThresholdInfo>> thresholdCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce())
+                .setSignalStrengthReportingCriteria(thresholdCaptor.capture(), isNull());
+
+        List<SignalThresholdInfo> capturedInfos = thresholdCaptor.getValue();
+        SignalThresholdInfo lteInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                                == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst()
+                .orElse(null);
+
+        assertThat(lteInfo).isNotNull();
+        // Verify it registers the standard default old thresholds!
+        assertThat(lteInfo.getThresholds()).isEqualTo(new int[]{-128, -118, -108, -98});
+
+        // 3. Case B: LTE Cell with BOOSTED EARFCN (e.g., 800)
+        org.mockito.Mockito.reset(mSimulatedCommandsVerifier);
+        android.telephony.CellIdentityLte boostedCell =
+                new android.telephony.CellIdentityLte(0, 0, 0, 800 /* earfcn */, new int[]{},
+                        0, "", "", "", "", java.util.Collections.emptyList(), null);
+
+        // Trigger boost evaluation for boosted band
+        invokeUpdateServiceStateArfcnRsrpBoost(mServiceState, boostedCell);
+        processAllMessages();
+
+        // Verify boost is 6 dB in the ServiceState mock
+        verify(mServiceState).setArfcnRsrpBoost(6);
+
+        // Trigger a threshold registration criteria update
+        mSsc.onDeviceIdleStateChanged(false);
+        processAllMessages();
+
+        // Capture criteria and verify offset raw thresholds are registered
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                thresholdCaptor.capture(), isNull());
+
+        capturedInfos = thresholdCaptor.getValue();
+        lteInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                                == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst()
+                .orElse(null);
+
+        assertThat(lteInfo).isNotNull();
+        // Verify it registers the raw offset thresholds [-122 - 6, -115 - 6, -105 - 6, -95 - 6]!
+        assertThat(lteInfo.getThresholds()).isEqualTo(new int[]{-128, -121, -111, -101});
+    }
+
+    @Test
+    public void testDynamicLteThresholdsAlignment_clamping() throws Exception {
+        // 1. Setup Carrier Config with standard and boosted thresholds, and boosted ranges
+        mBundle.putIntArray(CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY,
+                new int[]{-128, -118, -108, -98});
+        // Boosted thresholds (with a very low first threshold to trigger clamping)
+        mBundle.putIntArray(CarrierConfigManager.KEY_LTE_RSRP_BOOSTED_THRESHOLDS_INT_ARRAY,
+                new int[]{-138, -115, -105, -95});
+        mBundle.putStringArray(CarrierConfigManager.KEY_BOOSTED_LTE_EARFCNS_STRING_ARRAY,
+                new String[]{"600-1200"});
+        mBundle.putInt(CarrierConfigManager.KEY_LTE_EARFCNS_RSRP_BOOST_INT, 6);
+        sendCarrierConfigUpdate();
+
+        // 2. LTE Cell with BOOSTED EARFCN (e.g., 800)
+        android.telephony.CellIdentityLte boostedCell =
+                new android.telephony.CellIdentityLte(0, 0, 0, 800 /* earfcn */, new int[]{},
+                        0, "", "", "", "", java.util.Collections.emptyList(), null);
+
+        // Trigger boost evaluation
+        invokeUpdateServiceStateArfcnRsrpBoost(mServiceState, boostedCell);
+        processAllMessages();
+
+        // Verify boost is 6 dB
+        verify(mServiceState).setArfcnRsrpBoost(6);
+
+        // Trigger a threshold registration criteria update
+        mSsc.onDeviceIdleStateChanged(false);
+        processAllMessages();
+
+        // Capture criteria and verify offset raw thresholds are registered with clamping
+        ArgumentCaptor<List<SignalThresholdInfo>> thresholdCaptor =
+                ArgumentCaptor.forClass(List.class);
+        verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
+                thresholdCaptor.capture(), isNull());
+
+        List<SignalThresholdInfo> capturedInfos = thresholdCaptor.getValue();
+        SignalThresholdInfo lteInfo = capturedInfos.stream()
+                .filter(info -> info.getRadioAccessNetworkType()
+                                == AccessNetworkConstants.AccessNetworkType.EUTRAN
+                        && info.getSignalMeasurementType() == SIGNAL_MEASUREMENT_TYPE_RSRP)
+                .findFirst()
+                .orElse(null);
+
+        assertThat(lteInfo).isNotNull();
+        // Verify it registers the raw offset thresholds:
+        // [-138 - 6, -115 - 6, -105 - 6, -95 - 6] -> [-144, -121, -111, -101]
+        // Clamped to min RSRP (-140 dBm): [-140, -121, -111, -101]
+        assertThat(lteInfo.getThresholds()).isEqualTo(new int[]{-140, -121, -111, -101});
+    }
 }
+

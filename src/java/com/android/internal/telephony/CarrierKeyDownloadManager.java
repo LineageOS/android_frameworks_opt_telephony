@@ -126,7 +126,7 @@ public class CarrierKeyDownloadManager extends Handler {
     public volatile String mMccMncForDownload = "";
     public volatile int mCarrierId = TelephonyManager.UNKNOWN_CARRIER_ID;
     @VisibleForTesting
-    public volatile long mDownloadId;
+    public volatile long mDownloadId = -1;
     private DefaultNetworkCallback mDefaultNetworkCallback;
     private ConnectivityManager mConnectivityManager;
     private KeyguardManager mKeyguardManager;
@@ -729,10 +729,25 @@ public class CarrierKeyDownloadManager extends Handler {
             return false;
         }
         try {
-            // register the broadcast receiver to listen for download complete
+            // Cancel any pending/stuck download for this carrier before starting a new one.
+            // This prevents concurrent download conflicts and server-side stalls.
+            if (mDownloadId != -1) {
+                logd("Removing previous download: " + mDownloadId);
+                mDownloadManager.remove(mDownloadId);
+                mDownloadId = -1; // Reset immediately to avoid stale ID if enqueue fails
+                try {
+                    mContext.unregisterReceiver(mDownloadReceiver);
+                } catch (IllegalArgumentException e) {
+                    // Ignore if receiver was not registered
+                    logd("Receiver was not registered: " + e.getMessage());
+                }
+            }
+
+            // Register receiver for the new download
             IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
             mContext.registerReceiver(mDownloadReceiver, filter, null, this,
                     Context.RECEIVER_EXPORTED);
+
 
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(mURL));
 

@@ -399,6 +399,8 @@ public class ContextFixture implements TestFixture<Context> {
                 return Context.BATTERY_SERVICE;
             } else if (serviceClass == DisplayManager.class) {
                 return Context.DISPLAY_SERVICE;
+            } else if (serviceClass == DownloadManager.class) {
+                return Context.DOWNLOAD_SERVICE;
             }
             return super.getSystemServiceName(serviceClass);
         }

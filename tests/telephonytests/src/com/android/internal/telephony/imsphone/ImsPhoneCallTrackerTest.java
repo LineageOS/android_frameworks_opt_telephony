@@ -3112,19 +3112,53 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
     }
 
     @Test
-    public void testCarrierRoamingNtnListener() {
+    public void testCarrierRoamingNtnListener_WfcEnabled_WfcRoamingEnabled() {
         doReturn(mServiceState).when(mTelephonyManager).getServiceState();
         doReturn(true).when(mServiceState).getRoaming();
+        doReturn(true).when(mImsManager).isWfcEnabledByUser();
+        doReturn(true).when(mImsManager).isWfcRoamingEnabledByUser();
 
         mCTUT.getCarrierRoamingNtnListener().onCarrierRoamingNtnModeChanged(true);
+
+        verify(mImsManager, times(1)).setWfcRoamingSettingInternal(true);
+        verify(mImsManager, times(1)).setWfcModeInternal(anyInt());
+    }
+
+    @Test
+    public void testCarrierRoamingNtnListener_WfcDisabled_WfcRoamingEnabled() {
+        doReturn(mServiceState).when(mTelephonyManager).getServiceState();
+        doReturn(true).when(mServiceState).getRoaming();
+        doReturn(false).when(mImsManager).isWfcEnabledByUser();
+        doReturn(true).when(mImsManager).isWfcRoamingEnabledByUser();
+
+        mCTUT.getCarrierRoamingNtnListener().onCarrierRoamingNtnModeChanged(true);
+
+        verify(mImsManager, times(1)).setWfcRoamingSettingInternal(false);
+        verify(mImsManager, times(1)).setWfcModeInternal(anyInt());
+    }
+
+    @Test
+    public void testCarrierRoamingNtnListener_WfcEnabled_WfcRoamingDisabled() {
+        doReturn(mServiceState).when(mTelephonyManager).getServiceState();
+        doReturn(true).when(mServiceState).getRoaming();
+        doReturn(true).when(mImsManager).isWfcEnabledByUser();
+        doReturn(false).when(mImsManager).isWfcRoamingEnabledByUser();
+
+        mCTUT.getCarrierRoamingNtnListener().onCarrierRoamingNtnModeChanged(true);
+
+        verify(mImsManager, times(1)).setWfcRoamingSettingInternal(false);
         verify(mImsManager, times(1)).setWfcModeInternal(anyInt());
     }
 
     @Test
     public void testCarrierRoamingNtnListener_NullServiceState() {
         doReturn(null).when(mTelephonyManager).getServiceState();
+        doReturn(true).when(mImsManager).isWfcEnabledByUser();
+        doReturn(true).when(mImsManager).isWfcRoamingEnabledByUser();
 
         mCTUT.getCarrierRoamingNtnListener().onCarrierRoamingNtnModeChanged(true);
+
+        verify(mImsManager, times(1)).setWfcRoamingSettingInternal(true);
         verify(mImsManager, times(1)).setWfcModeInternal(anyInt());
     }
 
