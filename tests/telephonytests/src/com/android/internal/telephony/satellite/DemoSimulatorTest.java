@@ -192,6 +192,57 @@ public class DemoSimulatorTest extends TelephonyTest {
         assertEquals(STATE_POWER_OFF, mTestDemoSimulator.getCurrentStateName());
     }
 
+    @Test
+    public void testAlignmentStateResetOnPowerOff() {
+        // State transitions: POWER_OFF -> NOT_CONNECTED -> CONNECTED
+        moveToConnectedState();
+
+        // Satellite mode is OFF. DemoSimulator should move to POWER_OFF state and reset mIsAligned.
+        mTestDemoSimulator.onSatelliteModeOff();
+        processAllMessages();
+        assertEquals(STATE_POWER_OFF, mTestDemoSimulator.getCurrentStateName());
+
+        // Satellite mode is ON again. DemoSimulator should move to NOT_CONNECTED state.
+        mTestDemoSimulator.onSatelliteModeOn();
+        processAllMessages();
+        assertEquals(STATE_NOT_CONNECTED, mTestDemoSimulator.getCurrentStateName());
+
+        // Since mIsAligned should have been reset to false,
+        // the device aligned timer should NOT be started.
+        assertFalse(mTestDemoSimulator.isDeviceAlignedTimerStarted());
+
+        // Move time forward. It should still be in NOT_CONNECTED state.
+        moveTimeForward(TEST_DEVICE_POINTING_ALIGNED_DURATION_MILLIS);
+        processAllMessages();
+        assertEquals(STATE_NOT_CONNECTED, mTestDemoSimulator.getCurrentStateName());
+    }
+
+    @Test
+    public void testAlignmentStateResetOnPowerOffBeforeConnected() {
+        // State transitions: POWER_OFF -> NOT_CONNECTED
+        moveToNotConnectedState();
+
+        // Device is aligned with satellite. EVENT_DEVICE_ALIGNED timer should start.
+        mTestDemoSimulator.setDeviceAlignedWithSatellite(true);
+        processAllMessages();
+        assertTrue(mTestDemoSimulator.isDeviceAlignedTimerStarted());
+
+        // Satellite mode is OFF *before* the timer expires.
+        // DemoSimulator should move to POWER_OFF state and reset mIsAligned.
+        mTestDemoSimulator.onSatelliteModeOff();
+        processAllMessages();
+        assertEquals(STATE_POWER_OFF, mTestDemoSimulator.getCurrentStateName());
+
+        // Satellite mode is ON again. DemoSimulator should move to NOT_CONNECTED state.
+        mTestDemoSimulator.onSatelliteModeOn();
+        processAllMessages();
+        assertEquals(STATE_NOT_CONNECTED, mTestDemoSimulator.getCurrentStateName());
+
+        // Since mIsAligned should have been reset to false,
+        // the device aligned timer should NOT be started.
+        assertFalse(mTestDemoSimulator.isDeviceAlignedTimerStarted());
+    }
+
     private void moveToNotConnectedState() {
         // DemoSimulator will initially be in POWER_OFF state.
         assertNotNull(mTestDemoSimulator);
