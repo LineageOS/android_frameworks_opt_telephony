@@ -27,6 +27,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
@@ -464,5 +465,19 @@ public class SmsControllerTest extends TelephonyTest {
         verify(mIccSmsInterfaceManager, Mockito.times(1))
                 .sendRawPdu(eq(mCallingPackage), eq(mCallingUserId),
                         eq("1234"), eq("5678"), eq(pdu), isNull(), isNull(), anyInt());
+    }
+
+    @Test
+    public void injectSmsPduForSubscriber_pccUid_throwsSecurityException() {
+        int subId = 1;
+        SmsController smsControllerMock = Mockito.mock(SmsController.class);
+        Mockito.when(smsControllerMock.getCallingUidForTesting()).thenReturn(30000);
+        doCallRealMethod().when(smsControllerMock).injectSmsPduForSubscriber(
+                anyInt(), any(), any(), any());
+
+        assertThrows(SecurityException.class, () ->
+                smsControllerMock.injectSmsPduForSubscriber(subId, new byte[] {0x01}, "3gpp", null)
+        );
+        verify(mIccSmsInterfaceManager, never()).injectSmsPdu(any(), any(), any());
     }
 }
