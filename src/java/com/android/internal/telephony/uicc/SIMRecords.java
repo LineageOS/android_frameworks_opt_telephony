@@ -122,6 +122,8 @@ public class SIMRecords extends IccRecords {
     }
 
     // ***** Constants
+    private static final int MIN_MWIS_RECORD_LENGTH = 2; // TS 51.011 10.3.45 (Status + Count)
+    private static final int MIN_CPHS_MWI_RECORD_LENGTH = 1; // CPHS4_2 B4.2.3
 
     // From TS 51.011 EF[SPDI] section
     static final int TAG_SPDI = 0xA3;
@@ -166,8 +168,10 @@ public class SIMRecords extends IccRecords {
     private static final int EVENT_GET_ICCID_DONE = 4 + SIM_RECORD_EVENT_BASE;
     private static final int EVENT_GET_MBI_DONE = 5 + SIM_RECORD_EVENT_BASE;
     private static final int EVENT_GET_MBDN_DONE = 6 + SIM_RECORD_EVENT_BASE;
-    private static final int EVENT_GET_MWIS_DONE = 7 + SIM_RECORD_EVENT_BASE;
-    private static final int EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE = 8 + SIM_RECORD_EVENT_BASE;
+    @VisibleForTesting
+    static final int EVENT_GET_MWIS_DONE = 7 + SIM_RECORD_EVENT_BASE;
+    @VisibleForTesting
+    static final int EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE = 8 + SIM_RECORD_EVENT_BASE;
     private static final int EVENT_GET_AD_DONE = 9 + SIM_RECORD_EVENT_BASE; // Admin data on SIM
     private static final int EVENT_GET_MSISDN_DONE = 10 + SIM_RECORD_EVENT_BASE;
     private static final int EVENT_GET_CPHS_MAILBOX_DONE = 11 + SIM_RECORD_EVENT_BASE;
@@ -522,7 +526,7 @@ public class SIMRecords extends IccRecords {
     public int getVoiceMessageCount() {
         boolean voiceMailWaiting = false;
         int countVoiceMessages = DEFAULT_VOICE_MESSAGE_COUNT;
-        if (mEfMWIS != null) {
+        if (mEfMWIS != null && mEfMWIS.length >= MIN_MWIS_RECORD_LENGTH) {
             // Use this data if the EF[MWIS] exists and
             // has been loaded
             // Refer TS 51.011 Section 10.3.45 for the content description
@@ -534,7 +538,7 @@ public class SIMRecords extends IccRecords {
                 countVoiceMessages = UNKNOWN_VOICE_MESSAGE_COUNT;
             }
             if (DBG) log(" VoiceMessageCount from SIM MWIS = " + countVoiceMessages);
-        } else if (mEfCPHS_MWI != null) {
+        } else if (mEfCPHS_MWI != null && mEfCPHS_MWI.length >= MIN_CPHS_MWI_RECORD_LENGTH) {
             // use voice mail count from CPHS
             int indicator = (int) (mEfCPHS_MWI[0] & 0xf);
 
@@ -836,6 +840,14 @@ public class SIMRecords extends IccRecords {
 
                     if (ar.exception != null) {
                         if (DBG) log("EVENT_GET_MWIS_DONE exception = " + ar.exception);
+                        mEfMWIS = null;
+                        break;
+                    }
+
+                    if (data == null || data.length < MIN_MWIS_RECORD_LENGTH) {
+                        logw("EVENT_GET_MWIS_DONE: data is null or too short: "
+                                + (data != null ? data.length : "null"), null);
+                        mEfMWIS = null;
                         break;
                     }
 
@@ -860,6 +872,15 @@ public class SIMRecords extends IccRecords {
                             log("EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE exception = "
                                     + ar.exception);
                         }
+                        mEfCPHS_MWI = null;
+                        break;
+                    }
+
+                    if (data == null || data.length < MIN_CPHS_MWI_RECORD_LENGTH) {
+                        logw("EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE: "
+                                + "data is null or too short: "
+                                + (data != null ? data.length : "null"), null);
+                        mEfCPHS_MWI = null;
                         break;
                     }
 
