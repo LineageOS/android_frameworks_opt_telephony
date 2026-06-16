@@ -194,3 +194,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=wyte TARGET=26Q4
+flag {
+    name: "restrict_send_ussd_request"
+    namespace: "telephony"
+    description: "Restrict call forwarding USSD requests only to privileged apps"
+    bug: "519776902"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
