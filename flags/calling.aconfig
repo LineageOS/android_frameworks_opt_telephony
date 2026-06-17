@@ -205,3 +205,15 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=grantmenke TARGET=26Q4
+flag {
+    name: "unwanted_call_indication"
+    namespace: "telephony"
+    description: "Telephony support for network-initiated SIP cause 607 (Unwanted) call indication."
+    bug: "419525926"
+    is_exported: true
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}

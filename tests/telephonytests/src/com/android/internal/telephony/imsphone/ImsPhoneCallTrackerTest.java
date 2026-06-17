@@ -83,6 +83,7 @@ import android.os.Bundle;
 import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.RemoteException;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.telecom.VideoProfile;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CarrierConfigManager;
@@ -138,6 +139,7 @@ import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -153,6 +155,9 @@ import java.util.concurrent.Executor;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class ImsPhoneCallTrackerTest extends TelephonyTest {
+    @Rule
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     private ImsPhoneCallTracker mCTUT;
     private MmTelFeature.Listener mMmTelListener;
     private FeatureConnector.Listener<ImsManager> mConnectorListener;
@@ -1482,6 +1487,46 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
                 true);
         bundle.putBoolean(CarrierConfigManager.KEY_NOTIFY_VT_HANDOVER_TO_WIFI_FAILURE_BOOL, true);
         mCTUT.updateCarrierConfigCache(bundle);
+    }
+
+    @Test
+    @SmallTest
+    public void testDisconnectCauseUnwanted_BothFlagsEnabled() {
+        mSetFlagsRule.enableFlags(android.telecom.flags.Flags.FLAG_UNWANTED_CALL_INDICATION);
+        doReturn(true).when(mFeatureFlags).unwantedCallIndication();
+        assertEquals(DisconnectCause.UNWANTED, mCTUT.getDisconnectCauseFromReasonInfo(
+                new ImsReasonInfo(ImsReasonInfo.CODE_SIP_USER_MARKED_UNWANTED, 0),
+                Call.State.ACTIVE));
+    }
+
+    @Test
+    @SmallTest
+    public void testDisconnectCauseUnwanted_TelecomEnabledTelephonyDisabled() {
+        mSetFlagsRule.enableFlags(android.telecom.flags.Flags.FLAG_UNWANTED_CALL_INDICATION);
+        doReturn(false).when(mFeatureFlags).unwantedCallIndication();
+        assertEquals(DisconnectCause.ERROR_UNSPECIFIED, mCTUT.getDisconnectCauseFromReasonInfo(
+                new ImsReasonInfo(ImsReasonInfo.CODE_SIP_USER_MARKED_UNWANTED, 0),
+                Call.State.ACTIVE));
+    }
+
+    @Test
+    @SmallTest
+    public void testDisconnectCauseUnwanted_TelecomDisabledTelephonyEnabled() {
+        mSetFlagsRule.disableFlags(android.telecom.flags.Flags.FLAG_UNWANTED_CALL_INDICATION);
+        doReturn(true).when(mFeatureFlags).unwantedCallIndication();
+        assertEquals(DisconnectCause.ERROR_UNSPECIFIED, mCTUT.getDisconnectCauseFromReasonInfo(
+                new ImsReasonInfo(ImsReasonInfo.CODE_SIP_USER_MARKED_UNWANTED, 0),
+                Call.State.ACTIVE));
+    }
+
+    @Test
+    @SmallTest
+    public void testDisconnectCauseUnwanted_BothFlagsDisabled() {
+        mSetFlagsRule.disableFlags(android.telecom.flags.Flags.FLAG_UNWANTED_CALL_INDICATION);
+        doReturn(false).when(mFeatureFlags).unwantedCallIndication();
+        assertEquals(DisconnectCause.ERROR_UNSPECIFIED, mCTUT.getDisconnectCauseFromReasonInfo(
+                new ImsReasonInfo(ImsReasonInfo.CODE_SIP_USER_MARKED_UNWANTED, 0),
+                Call.State.ACTIVE));
     }
 
     @Test
