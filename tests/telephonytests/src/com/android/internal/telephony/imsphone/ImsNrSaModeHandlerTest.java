@@ -605,7 +605,7 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
     }
 
     @Test
-    public void testOnImsEmergencyUnregistered_EarlyReturnWhenCriteriaNullOrEpdnFalse() {
+    public void testOnImsEmergencyUnregistered_EarlyReturnWhenCriteriaNullOrUnregistered() {
         // Case 1: mEmergencyCriteria == null
         sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
                 NR_SA_DISABLE_POLICY_NONE, true, true, true);
@@ -614,7 +614,7 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
         processAllMessages();
         assertTrue(mSimulatedCommands.isN1ModeEnabled());
 
-        // Case 2: mIsWfcEmergencyOverEpdn == false
+        // Case 2: Emergency registration state is UNREGISTERED
         sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED,
                 NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED, true, true, false);
 
@@ -682,4 +682,66 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
         verify(mProvisioningManager, never()).registerFeatureProvisioningChangedCallback(any(),
                 any());
     }
+
+    @Test
+    public void testEmergencyCallOverEmergencyPdnWhenVoWifiRegistered() {
+        // Set normal & emergency policy to WFC_ESTABLISHED,
+        // isWfcEmergencyOverEpdn = false(using IMS pdn when WFC emergency call is ongoing).
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_WFC_ESTABLISHED,
+                NR_SA_DISABLE_POLICY_WFC_ESTABLISHED, true, true, false);
+
+        mTestImsNrSaModeHandler.updateImsCapability(IMS_MMTEL_CAPABILITY_VOICE);
+
+        // 1. Normal registers on Wi-Fi
+        mTestImsNrSaModeHandler.onImsRegistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // 2. Emergency call dialed/ongoing in dialing/active state
+        mTestImsNrSaModeHandler.onImsEmergencyRegistered(REGISTRATION_TECH_LTE);
+        setForegroundCallStatus(Call.State.ACTIVE, true);
+        mTestImsNrSaModeHandler.onPreciseCallStateChanged();
+        processAllMessages();
+        // Since emergency call is on Cellular, NR SA should remain ENABLED!
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // 3. Emergency call ends
+        setForegroundCallStatus(Call.State.IDLE, true);
+        mTestImsNrSaModeHandler.onPreciseCallStateChanged();
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_LTE);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // 4. When a VoWiFi emergency call is actually placed
+        setForegroundCallStatus(Call.State.ACTIVE, true);
+        mTestImsNrSaModeHandler.onPreciseCallStateChanged();
+        processAllMessages();
+        assertFalse(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testEmergencyCall_IndependentPdn_NormalWifiRegistered_EmergencyUnregistered() {
+        // Set normal & emergency policy to WFC_ESTABLISHED,
+        // isWfcEmergencyOverEpdn = true (using separate emergency PDN).
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_WFC_ESTABLISHED,
+                NR_SA_DISABLE_POLICY_WFC_ESTABLISHED, true, true, true);
+
+        mTestImsNrSaModeHandler.updateImsCapability(IMS_MMTEL_CAPABILITY_VOICE);
+
+        // 1. Normal registers on Wi-Fi
+        mTestImsNrSaModeHandler.onImsRegistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // 2. Emergency call dialed/ongoing in dialing/active state,
+        // but emergency registration is unregistered
+        setForegroundCallStatus(Call.State.ACTIVE, true);
+        mTestImsNrSaModeHandler.onPreciseCallStateChanged();
+        processAllMessages();
+
+        // Since emergency is not registered on Wi-Fi, and it doesn't share PDN with normal,
+        // NR SA should remain ENABLED.
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
 }
+
