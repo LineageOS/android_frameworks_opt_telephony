@@ -2149,8 +2149,9 @@ public class SubscriptionDatabaseManagerTest extends TelephonyTest {
         mDatabaseManagerUT.setUserId(1, 5678);
         assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(1)
                 .getUserId()).isEqualTo(5678);
+        // User ID should NOT be synced to the other sub in the group
         assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(2)
-                .getUserId()).isEqualTo(5678);
+                .getUserId()).isEqualTo(FAKE_USER_ID2);
 
         mDatabaseManagerUT.setWifiCallingEnabledForRoaming(1, 0);
         assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(1)

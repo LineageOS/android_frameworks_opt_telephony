@@ -43,8 +43,6 @@ import static com.android.internal.telephony.subscription.SubscriptionDatabaseMa
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_NATIVE_ACCESS_RULES2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_PHONE_NUMBER1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_PHONE_NUMBER2;
-import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_RCS_CONFIG1;
-import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_RCS_CONFIG2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_BARRED_PLMNS1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_DATA_PLAN_PLMNS1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_DATA_SERVICE_POLICY1;
@@ -120,7 +118,6 @@ import android.test.mock.MockContentResolver;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.util.ArraySet;
-import android.util.Base64;
 
 import com.android.internal.R;
 import com.android.internal.telephony.ContextFixture;
@@ -2704,9 +2701,9 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 .getNrAdvancedCallingEnabled()).isEqualTo(mSubscriptionManagerServiceUT
                 .getSubscriptionInfoInternal(1).getNrAdvancedCallingEnabled());
 
+        // User ID should NOT be synced to the other sub in the group
         assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(2)
-                .getUserId()).isEqualTo(mSubscriptionManagerServiceUT
-                .getSubscriptionInfoInternal(1).getUserId());
+                .getUserId()).isEqualTo(SubscriptionDatabaseManagerTest.FAKE_USER_ID2);
     }
 
     @Test
