@@ -2931,6 +2931,35 @@ public class SatelliteController extends Handler {
     }
 
     /**
+     * Get the list of PLMNs that are purchase capable.
+     *
+     * @param subId Subscription ID.
+     * @return List of PLMNs that are purchase capable.
+     */
+    @NonNull
+    @VisibleForTesting
+    public List<String> getPurchaseCapablePlmns(int subId) {
+        // TODO(b/513401465): Need to get purchase capable PLMNs
+        return new ArrayList<>();
+    }
+
+    /**
+     * Get the supported radio technologies of the device.
+     *
+     * @return Set of supported radio technologies.
+     */
+    @NonNull
+    @VisibleForTesting
+    public Set<Integer> getSupportedRadioTechnologies() {
+        synchronized (mSatelliteCapabilitiesLock) {
+            if (mSatelliteCapabilities != null) {
+                return mSatelliteCapabilities.getSupportedRadioTechnologies();
+            }
+        }
+        return new HashSet<>();
+    }
+
+    /**
      * Request to enable or disable the satellite modem and demo mode. If the satellite modem is
      * enabled, this will also disable the cellular modem, and if the satellite modem is disabled,
      * this will also re-enable the cellular modem.
