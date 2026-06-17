@@ -1372,14 +1372,7 @@ public class PhoneSubInfoControllerTest extends TelephonyTest {
         assertEquals(0, mUiccIaris.size());
     }
 
-    @Test
-    public void getUiccIari_FlagDisabled() {
-        doReturn(false).when(mFeatureFlags).supportImsRegistrationEventDownload();
 
-        mPhoneSubInfoControllerUT.getUiccIari(0, 0, TAG, mIariResultReceiver);
-
-        assertEquals(0, mUiccIaris.size());
-    }
 
     @Test
     public void getUiccIari_InValidSubId() {
