@@ -104,16 +104,25 @@ public class SatelliteNetworkScanHelper {
     /** Extracts the satellite configuration bundle from CarrierConfig. */
     @Nullable
     private static PersistableBundle getSatellitePlmnBundle(Context context, int subId) {
-        CarrierConfigManager configManager = context.getSystemService(CarrierConfigManager.class);
-        if (configManager == null) {
+        if (context == null) {
             return null;
         }
+        try {
+            CarrierConfigManager configManager =
+                    context.getSystemService(CarrierConfigManager.class);
+            if (configManager == null) {
+                return null;
+            }
 
-        PersistableBundle carrierConfigs = configManager.getConfigForSubId(subId);
-        return (carrierConfigs != null)
-                ? carrierConfigs.getPersistableBundle(
-                        CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE)
-                : null;
+            PersistableBundle carrierConfigs = configManager.getConfigForSubId(subId);
+            return (carrierConfigs != null)
+                    ? carrierConfigs.getPersistableBundle(
+                            CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE)
+                    : null;
+        } catch (Exception e) {
+            Log.e(TAG, "getSatellitePlmnBundle: Exception getting config, " + e);
+            return null;
+        }
     }
 
     /** Resolves the access network types (RANs) to scan for a PLMN. */
@@ -204,14 +213,15 @@ public class SatelliteNetworkScanHelper {
     /** Retrieves maximum search time for upsell network scan from resource config. */
     private static int getMaxSearchTimeSec(@NonNull Context context) {
         try {
-            return context.getResources().getInteger(
-                    com.android.internal.R.integer
-                            .config_upsell_network_scan_max_search_time_sec);
-        } catch (android.content.res.Resources.NotFoundException e) {
-            Log.d(TAG, "getMaxSearchTimeSec: Config not found, using default "
-                    + DEFAULT_MAX_SEARCH_TIME_SEC + "s");
-            return DEFAULT_MAX_SEARCH_TIME_SEC;
+            if (context != null && context.getResources() != null) {
+                return context.getResources().getInteger(
+                        com.android.internal.R.integer
+                                .config_upsell_network_scan_max_search_time_sec);
+            }
+        } catch (Exception e) {
+            Log.d(TAG, "getMaxSearchTimeSec: Exception reading resources, using default. " + e);
         }
+        return DEFAULT_MAX_SEARCH_TIME_SEC;
     }
 
     /** Builds default fallback wildcard specifiers from supported satellite techs. */
