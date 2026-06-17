@@ -25,6 +25,7 @@ tgunn@google.com
 tjstuart@google.com
 tnd@google.com
 ysnam@google.com
+donaldahn@google.com
 
 # Domain Selection code is co-owned, adding additional owners for this code
 per-file flags/domainselection.aconfig,*DomainSelection*,*EmergencyStateTracker*=hwangoo@google.com,avinashmp@google.com,mkoon@google.com,seheele@google.com,jdyou@google.com,jaesikkong@google.com,kimjiny@google.com
