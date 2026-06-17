@@ -29,6 +29,7 @@ import android.telephony.SubscriptionManager;
 import android.telephony.satellite.SatelliteManager;
 import android.util.Log;
 
+import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.Flags;
@@ -118,6 +119,15 @@ public class AutoModeConnectionController extends Handler {
             Log.e(TAG, "getInstance: AutoModeConnectionController was not yet initialized.");
         }
         return sInstance;
+    }
+
+    /**
+     * Set the singleton instance for testing.
+     * @param instance The instance to set.
+     */
+    @VisibleForTesting
+    public static void setInstance(@Nullable AutoModeConnectionController instance) {
+        sInstance = instance;
     }
 
     /**
@@ -488,6 +498,7 @@ public class AutoModeConnectionController extends Handler {
             @NonNull String satellitePlmnForSimFplmnManagement,
             @NonNull Consumer<Integer> callback
     ) {
+        // TODO(b/519488613): Move isSatelliteExpectedToBeEnabled as the first argument.
         if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
             Log.d(TAG, "setupSatelliteConnection: Invalid subId");
             callback.accept(SatelliteManager.SATELLITE_RESULT_NO_VALID_SATELLITE_SUBSCRIPTION);
@@ -739,6 +750,8 @@ public class AutoModeConnectionController extends Handler {
     private void finishSetupAndSyncModemStatus(
             @NonNull AutoModeConnectionControllerRequest request,
             int resultCode) {
+        Log.d(TAG, "finishSetupAndSyncModemStatus: subId=" + request.mSubId
+                + ", resultCode=" + resultCode);
         obtainMessage(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, request.mPhone).sendToTarget();
         request.mCallback.accept(resultCode);
     }

@@ -124,8 +124,8 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
         doReturn(mSimRecords).when(mPhone).getIccRecords();
 
         // Mock Sim Fplmn Management enabled by default for tests that rely on it
-        when(mSatelliteController.isSatelliteNetworkAttachControlledWithFplmn(anyInt()))
-                .thenReturn(true);
+        doReturn(true).when(mSatelliteController)
+                .isSatelliteNetworkAttachControlledWithFplmn(anyInt());
 
         // Default setup for satellite technology lookup using parent field
         when(mSatelliteController.getSupportedSatelliteTechnologies(anyInt(), any()))
@@ -575,8 +575,8 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
     @Test
     public void testSetupSatelliteConnection_SimFplmnManagementDisabled_ReturnsError() {
         // Disable fallback in config
-        when(mSatelliteController.isSatelliteNetworkAttachControlledWithFplmn(anyInt()))
-                .thenReturn(false);
+        doReturn(false).when(mSatelliteController)
+                .isSatelliteNetworkAttachControlledWithFplmn(anyInt());
 
         mockSetSatellitePlmn(true);
         // Enablement returns NOT_SUPPORTED
@@ -1407,4 +1407,6 @@ public class AutoModeConnectionControllerTest extends TelephonyTest {
             fail("Failed to invoke private method " + methodName + ": " + e);
         }
     }
+
+
 }
