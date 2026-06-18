@@ -1125,9 +1125,14 @@ public class SatelliteController extends Handler {
         mDatagramController = DatagramController.make(
                 mContext, looper, mFeatureFlags, mPointingAppController);
 
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            Rlog.i(TAG, "Creating SatelliteEnablementController");
+            SatelliteEnablementController.make(mContext, looper, mFeatureFlags);
+            Rlog.i(TAG, "Creating AutoModeConnectionController");
+            AutoModeConnectionController.make(looper);
+        }
         mCi.registerForRadioStateChanged(this, EVENT_RADIO_STATE_CHANGED, null);
         mIsRadioOn.set(phone.isRadioOn());
-
         registerForPendingDatagramCount();
         registerForSatelliteModemStateChanged();
         registerForServiceStateChanged();
@@ -2923,6 +2928,35 @@ public class SatelliteController extends Handler {
         synchronized (request) {
             request.notifyAll();
         }
+    }
+
+    /**
+     * Get the list of PLMNs that are purchase capable.
+     *
+     * @param subId Subscription ID.
+     * @return List of PLMNs that are purchase capable.
+     */
+    @NonNull
+    @VisibleForTesting
+    public List<String> getPurchaseCapablePlmns(int subId) {
+        // TODO(b/513401465): Need to get purchase capable PLMNs
+        return new ArrayList<>();
+    }
+
+    /**
+     * Get the supported radio technologies of the device.
+     *
+     * @return Set of supported radio technologies.
+     */
+    @NonNull
+    @VisibleForTesting
+    public Set<Integer> getSupportedRadioTechnologies() {
+        synchronized (mSatelliteCapabilitiesLock) {
+            if (mSatelliteCapabilities != null) {
+                return mSatelliteCapabilities.getSupportedRadioTechnologies();
+            }
+        }
+        return new HashSet<>();
     }
 
     /**
@@ -7283,7 +7317,7 @@ public class SatelliteController extends Handler {
     }
 
     @NonNull
-    private List<String> getDisasterPlmnList(int subId) {
+    public List<String> getDisasterPlmnList(int subId) {
         return mSupportedDisasterPlmnsPerCarrierFromConfig.getOrDefault(subId, new ArrayList<>());
     }
 
@@ -7293,7 +7327,7 @@ public class SatelliteController extends Handler {
      *
      * @param subId Associated subscription ID
      */
-    private List<String> getAllowedCarrierPlmnListForModem(int subId) {
+    public List<String> getAllowedCarrierPlmnListForModem(int subId) {
         List<String> plmnList = new ArrayList<>();
         boolean isSatelliteRestrictedForCarrier = isSatelliteRestrictedForCarrier(subId);
         plogd("getAllowedCarrierPlmnListForModem: subId=" + subId
@@ -8119,7 +8153,7 @@ public class SatelliteController extends Handler {
      *         list. Returns an empty map if no configurations are found for the given subId.
      */
     @NonNull
-    private Map<String, List<Integer>> getPlmnSatelliteTechForCarrier(int subId) {
+    public Map<String, List<Integer>> getPlmnSatelliteTechForCarrier(int subId) {
         return mSatelliteTechPerPlmnForActiveSubId.getOrDefault(subId, new HashMap<>());
     }
 

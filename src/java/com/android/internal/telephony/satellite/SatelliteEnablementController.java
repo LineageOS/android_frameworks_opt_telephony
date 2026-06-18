@@ -21,6 +21,7 @@ import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT
 
 import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -47,7 +48,7 @@ import java.util.function.Consumer;
 public class SatelliteEnablementController extends Handler {
 
     private static final String TAG = "SatEnablementController";
-    @NonNull private static SatelliteEnablementController sInstance;
+    @Nullable private static SatelliteEnablementController sInstance;
     private static final int SATELLITE_ENABLED_FOR_UNKNOWN =
             1 << SatelliteManager.SATELLITE_ENABLEMENT_REQUEST_REASON_UNKNOWN;
     private static final int SATELLITE_ENABLED_FOR_PURCHASE =
@@ -80,11 +81,27 @@ public class SatelliteEnablementController extends Handler {
             @NonNull FeatureFlags featureFlags) {
         if (sInstance == null) {
             ManualEnablementController.make(looper, featureFlags);
-            AutoEnablementController.make(looper, featureFlags);
+            AutoEnablementController.make(context, looper, featureFlags);
             sInstance = new SatelliteEnablementController(context, looper, featureFlags,
                     ManualEnablementController.getInstance(),
                     AutoEnablementController.getInstance());
         }
+    }
+
+    /**
+     * Get the SatelliteEnablementController singleton instance.
+     */
+    @Nullable
+    public static SatelliteEnablementController getInstance() {
+        return sInstance;
+    }
+
+    /**
+     * Set the SatelliteEnablementController singleton instance for testing.
+     */
+    @VisibleForTesting
+    public static void setInstance(@Nullable SatelliteEnablementController instance) {
+        sInstance = instance;
     }
 
     @VisibleForTesting
@@ -122,11 +139,15 @@ public class SatelliteEnablementController extends Handler {
         // TODO(b/509718939): Handle enablement controller selection for Hybrid connections
         if (enablementController != null) {
             if (isEnabled) {
-                enablementController.enableSatellite(attributes, executor, resultListener);
+                enablementController.enableSatellite(subId, attributes, executor, resultListener);
             } else {
-                enablementController.disableSatellite(attributes, executor, resultListener);
+                enablementController.disableSatellite(subId, attributes, executor, resultListener);
             }
         } else {
+            Log.w(TAG, "requestSatelliteEnabled: No enablement controller found for connectType="
+                    + SatelliteServiceUtils.carrierRoamingNtnConnectTypeToString(
+                            attributes.getConnectType())
+                    + ", subId=" + subId);
             executor.execute(() -> resultListener.accept(
                     SatelliteManager.SATELLITE_RESULT_INVALID_ARGUMENTS));
         }
@@ -158,12 +179,19 @@ public class SatelliteEnablementController extends Handler {
         // Ensure subId map exists, then update the mask for the specific connectType
         mSatelliteDisabledMaskMap.computeIfAbsent(subId, k -> new ConcurrentHashMap<>())
                 .compute(connectType, (k, currentMask) -> {
-                    int mask = (currentMask == null) ? 0 : currentMask;
+                    int oldMask = (currentMask == null) ? 0 : currentMask;
+                    int newMask;
                     if (enabled) {
-                        return mask & ~flag; // Remove the disablement reason
+                        newMask = oldMask & ~flag; // Remove the disablement reason
                     } else {
-                        return mask | flag;  // Add the disablement reason
+                        newMask = oldMask | flag;  // Add the disablement reason
                     }
+                    logd("setSatelliteEnabledForReason: subId=" + subId
+                            + ", connectType=" + SatelliteServiceUtils
+                                    .carrierRoamingNtnConnectTypeToString(connectType)
+                            + ", oldMask=" + oldMask
+                            + ", newMask=" + newMask);
+                    return newMask;
                 });
         // TODO: persist satellite enablement state on SubscriptionManager DB
         // persistSatelliteDisabledFlags(subId);

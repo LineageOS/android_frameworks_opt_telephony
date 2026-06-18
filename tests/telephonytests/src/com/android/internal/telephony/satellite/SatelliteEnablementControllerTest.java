@@ -19,6 +19,7 @@ package com.android.internal.telephony.satellite;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
@@ -33,6 +34,7 @@ import android.testing.TestableLooper;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.flags.Flags;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -75,8 +77,9 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
                 .build();
         mSatelliteEnablementController.requestSatelliteEnabled(
                 SUB_ID, attributes, mExecutor, mResultListener);
-        verify(mManualEnablementController).enableSatellite(attributes, mExecutor, mResultListener);
-        verify(mAutoEnablementController, never()).enableSatellite(any(), any(), any());
+        verify(mManualEnablementController).enableSatellite(
+                SUB_ID, attributes, mExecutor, mResultListener);
+        verify(mAutoEnablementController, never()).enableSatellite(anyInt(), any(), any(), any());
     }
 
     @Test
@@ -87,8 +90,8 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
         mSatelliteEnablementController.requestSatelliteEnabled(
                 SUB_ID, attributes, mExecutor, mResultListener);
         verify(mManualEnablementController).disableSatellite(
-                attributes, mExecutor, mResultListener);
-        verify(mAutoEnablementController, never()).disableSatellite(any(), any(), any());
+                SUB_ID, attributes, mExecutor, mResultListener);
+        verify(mAutoEnablementController, never()).disableSatellite(anyInt(), any(), any(), any());
     }
 
     @Test
@@ -98,8 +101,9 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
                 .build();
         mSatelliteEnablementController.requestSatelliteEnabled(
                 SUB_ID, attributes, mExecutor, mResultListener);
-        verify(mAutoEnablementController).enableSatellite(attributes, mExecutor, mResultListener);
-        verify(mManualEnablementController, never()).enableSatellite(any(), any(), any());
+        verify(mAutoEnablementController).enableSatellite(
+                SUB_ID, attributes, mExecutor, mResultListener);
+        verify(mManualEnablementController, never()).enableSatellite(anyInt(), any(), any(), any());
     }
 
     @Test
@@ -109,8 +113,10 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
                 .build();
         mSatelliteEnablementController.requestSatelliteEnabled(
                 SUB_ID, attributes, mExecutor, mResultListener);
-        verify(mAutoEnablementController).disableSatellite(attributes, mExecutor, mResultListener);
-        verify(mManualEnablementController, never()).disableSatellite(any(), any(), any());
+        verify(mAutoEnablementController).disableSatellite(
+                SUB_ID, attributes, mExecutor, mResultListener);
+        verify(mManualEnablementController, never()).disableSatellite(
+                anyInt(), any(), any(), any());
     }
 
     @Test
@@ -121,8 +127,8 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
         mSatelliteEnablementController.requestSatelliteEnabled(
                 SUB_ID, attributes, mExecutor, mResultListener);
         verify(mResultListener).accept(SatelliteManager.SATELLITE_RESULT_INVALID_ARGUMENTS);
-        verify(mManualEnablementController, never()).enableSatellite(any(), any(), any());
-        verify(mAutoEnablementController, never()).enableSatellite(any(), any(), any());
+        verify(mManualEnablementController, never()).enableSatellite(anyInt(), any(), any(), any());
+        verify(mAutoEnablementController, never()).enableSatellite(anyInt(), any(), any(), any());
     }
 
     @Test
@@ -183,7 +189,7 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
         mSatelliteEnablementController.requestSatelliteEnabled(
                 SUB_ID, disableAttributes, mExecutor, mResultListener);
         verify(mAutoEnablementController).disableSatellite(
-                disableAttributes, mExecutor, mResultListener);
+                SUB_ID, disableAttributes, mExecutor, mResultListener);
         assertFalse(mSatelliteEnablementController.isSatelliteEnabled(
                 SUB_ID, CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC));
 
@@ -197,7 +203,7 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
                 SUB_ID, enableAttributes, mExecutor, mResultListener);
         // Should still be disabled because of POWER reason
         verify(mAutoEnablementController).disableSatellite(
-                enableAttributes, mExecutor, mResultListener);
+                SUB_ID, enableAttributes, mExecutor, mResultListener);
         assertFalse(mSatelliteEnablementController.isSatelliteEnabled(
                 SUB_ID, CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC));
 
@@ -211,10 +217,14 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
                 SUB_ID, reEnableAttributes, mExecutor, mResultListener);
         // Now it should be enabled
         verify(mAutoEnablementController).enableSatellite(
-                reEnableAttributes, mExecutor, mResultListener);
+                SUB_ID, reEnableAttributes, mExecutor, mResultListener);
         assertTrue(mSatelliteEnablementController.isSatelliteEnabled(
                 SUB_ID, CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC));
     }
 
-
+    @After
+    public void tearDown() throws Exception {
+        SatelliteEnablementController.setInstance(null);
+        super.tearDown();
+    }
 }

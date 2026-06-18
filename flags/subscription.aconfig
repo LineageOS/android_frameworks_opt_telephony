@@ -46,15 +46,6 @@ flag {
   bug: "325045841"
 }
 
-# OWNER=melhuishj TARGET=25Q3
-flag {
-  name: "ons_thread_consolidation"
-  namespace: "telephony"
-  description: "Consolidate ONS work to a single worker thread"
-  bug: "240081918"
-  is_exported: false
-}
-
 # OWNER=jackyu TARGET=26Q2
 flag {
     name: "subscription_plan_enhancement"

@@ -30,6 +30,7 @@ import static android.telephony.CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITI
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_WFC_IMS_AVAILABLE_BOOL;
 import static android.telephony.ims.stub.ImsRegistrationImplBase.ImsRegistrationTech;
 import static android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_IWLAN;
+import static android.telephony.ims.stub.ImsRegistrationImplBase.REGISTRATION_TECH_NONE;
 
 import static com.android.internal.telephony.CommandsInterface.IMS_MMTEL_CAPABILITY_VOICE;
 
@@ -75,9 +76,15 @@ public class ImsNrSaModeHandler extends Handler {
      * Pure data class holding policy and state for a specific call category.
      */
     private static class NrSaDisableCriteria {
+        public enum RegistrationState {
+            UNREGISTERED,
+            WIFI_REGISTERED,
+            CELLULAR_REGISTERED
+        }
+
         private @NrSaDisablePolicy int mPolicy;
         private final boolean mIsEmergency;
-        private boolean mIsWifiRegistered = false;
+        private RegistrationState mRegState = RegistrationState.UNREGISTERED;
         private boolean mHasActiveImsCall = false;
 
         /** Constructor requested by user */
@@ -99,12 +106,26 @@ public class ImsNrSaModeHandler extends Handler {
             return mIsEmergency;
         }
 
-        public void setWifiRegistered(boolean registered) {
-            mIsWifiRegistered = registered;
+        public void setRegistrationTech(@ImsRegistrationTech int tech) {
+            if (tech == REGISTRATION_TECH_IWLAN) {
+                mRegState = RegistrationState.WIFI_REGISTERED;
+            } else if (tech == REGISTRATION_TECH_NONE) {
+                mRegState = RegistrationState.UNREGISTERED;
+            } else {
+                mRegState = RegistrationState.CELLULAR_REGISTERED;
+            }
         }
 
         public boolean isWifiRegistered() {
-            return mIsWifiRegistered;
+            return mRegState == RegistrationState.WIFI_REGISTERED;
+        }
+
+        public boolean isCellularRegistered() {
+            return mRegState == RegistrationState.CELLULAR_REGISTERED;
+        }
+
+        public RegistrationState getRegState() {
+            return mRegState;
         }
 
         public void setActiveImsCall(boolean active) {
@@ -117,8 +138,8 @@ public class ImsNrSaModeHandler extends Handler {
 
         @Override
         public String toString() {
-            return "{policy=" + mPolicy + ", emergency=" + mIsEmergency + ", wifi="
-                    + mIsWifiRegistered + ", active=" + mHasActiveImsCall + "}";
+            return "{policy=" + mPolicy + ", emergency=" + mIsEmergency + ", state="
+                    + mRegState + ", active=" + mHasActiveImsCall + "}";
         }
     }
 
@@ -205,14 +226,7 @@ public class ImsNrSaModeHandler extends Handler {
 
         Log.d(TAG, "onImsRegistered: ImsRegistrationTech = " + imsRadioTech);
 
-        final boolean isNewWifiRegistered = imsRadioTech == REGISTRATION_TECH_IWLAN;
-        if (mNormalCriteria.isWifiRegistered() != isNewWifiRegistered) {
-            mNormalCriteria.setWifiRegistered(isNewWifiRegistered);
-
-            if (!mIsWfcEmergencyOverEpdn && mEmergencyCriteria != null) {
-                mEmergencyCriteria.setWifiRegistered(isNewWifiRegistered);
-            }
-
+        if (updateRegistrationTech(mNormalCriteria, imsRadioTech)) {
             calculateAndControlNrSa();
         }
     }
@@ -223,19 +237,17 @@ public class ImsNrSaModeHandler extends Handler {
      * @param imsRadioTech The current un-registered RAT.
      */
     public void onImsUnregistered(@ImsRegistrationTech int imsRadioTech) {
-        if (mNormalCriteria == null || !mNormalCriteria.isWifiRegistered()) {
+        if (mNormalCriteria == null
+                || mNormalCriteria.getRegState()
+                        == NrSaDisableCriteria.RegistrationState.UNREGISTERED) {
             return;
         }
 
         Log.d(TAG, "onImsUnregistered : ImsRegistrationTech = " + imsRadioTech);
 
-        mNormalCriteria.setWifiRegistered(false);
-
-        if (!mIsWfcEmergencyOverEpdn && mEmergencyCriteria != null) {
-            mEmergencyCriteria.setWifiRegistered(false);
+        if (updateRegistrationTech(mNormalCriteria, REGISTRATION_TECH_NONE)) {
+            calculateAndControlNrSa();
         }
-
-        calculateAndControlNrSa();
     }
 
     /**
@@ -245,15 +257,13 @@ public class ImsNrSaModeHandler extends Handler {
      * @param imsRadioTech The current registered RAT.
      */
     public void onImsEmergencyRegistered(@ImsRegistrationTech int imsRadioTech) {
-        if (!mIsWfcEmergencyOverEpdn || mEmergencyCriteria == null) {
+        if (mEmergencyCriteria == null) {
             return;
         }
 
         Log.d(TAG, "onImsEmergencyRegistered: ImsRegistrationTech = " + imsRadioTech);
 
-        final boolean isNewWifiRegistered = imsRadioTech == REGISTRATION_TECH_IWLAN;
-        if (mEmergencyCriteria.isWifiRegistered() != isNewWifiRegistered) {
-            mEmergencyCriteria.setWifiRegistered(isNewWifiRegistered);
+        if (updateRegistrationTech(mEmergencyCriteria, imsRadioTech)) {
             calculateAndControlNrSa();
         }
     }
@@ -264,15 +274,17 @@ public class ImsNrSaModeHandler extends Handler {
      * @param imsRadioTech The current un-registered RAT.
      */
     public void onImsEmergencyUnregistered(@ImsRegistrationTech int imsRadioTech) {
-        if (!mIsWfcEmergencyOverEpdn || mEmergencyCriteria == null
-                || !mEmergencyCriteria.isWifiRegistered()) {
+        if (mEmergencyCriteria == null
+                || mEmergencyCriteria.getRegState()
+                        == NrSaDisableCriteria.RegistrationState.UNREGISTERED) {
             return;
         }
 
         Log.d(TAG, "onImsEmergencyUnregistered : ImsRegistrationTech = " + imsRadioTech);
 
-        mEmergencyCriteria.setWifiRegistered(false);
-        calculateAndControlNrSa();
+        if (updateRegistrationTech(mEmergencyCriteria, REGISTRATION_TECH_NONE)) {
+            calculateAndControlNrSa();
+        }
     }
 
     /**
@@ -350,13 +362,16 @@ public class ImsNrSaModeHandler extends Handler {
 
                 try {
                     AsyncResult ar = (AsyncResult) msg.obj;
+                    int subId = mPhone.getSubId();
                     if (ar != null && ar.userObj != null && ar.userObj instanceof Boolean
                             && ar.exception == null) {
                         boolean requestedOn = (Boolean) ar.userObj;
                         mIsNrSaDisabledByHandler = !requestedOn;
-                        Log.d(TAG, "result of setN1ModeEnabled = " + requestedOn);
+                        Log.d(TAG, "[subId=" + subId + "] result of setN1ModeEnabled = "
+                                + requestedOn);
                     } else {
-                        Log.e(TAG, "setN1ModeEnabled request failed : " + ar.exception);
+                        Log.e(TAG, "[subId=" + subId + "] setN1ModeEnabled request failed : "
+                                + ar.exception);
                     }
                 } finally {
                     handlePendingRequest();
@@ -494,15 +509,16 @@ public class ImsNrSaModeHandler extends Handler {
 
 
     private void setNrSaMode(boolean enable) {
+        int subId = mPhone.getSubId();
         if (enable == !mIsNrSaDisabledByHandler) {
-            Log.i(TAG, "It is already in that state [" + enable + "]");
+            Log.i(TAG, "[subId=" + subId + "] It is already in that state [" + enable + "]");
             return;
         }
 
         mIsWaitingResponseFromModem = true;
         mPhone.getDefaultPhone().setN1ModeEnabled(
                 enable, obtainMessage(MSG_RESULT_SET_N1_MODE_ENABLED, enable));
-        Log.i(TAG, "try setNrSaMode : " + enable);
+        Log.i(TAG, "[subId=" + subId + "] try setNrSaMode : " + enable);
     }
 
     private boolean updateCallState(@NonNull NrSaDisableCriteria criteria) {
@@ -692,14 +708,27 @@ public class ImsNrSaModeHandler extends Handler {
         // For normal criteria, mIsVoiceCapable must be true to trigger the disable logic.
         boolean isVoiceCapable = criteria.isEmergency() || mIsVoiceCapable;
 
+        boolean isWifiRegistered = criteria.isWifiRegistered();
+        if (criteria.isEmergency() && !mIsWfcEmergencyOverEpdn && mNormalCriteria != null
+                && criteria.getRegState() == NrSaDisableCriteria.RegistrationState.UNREGISTERED) {
+            isWifiRegistered = mNormalCriteria.isWifiRegistered();
+        }
+
         switch (criteria.getPolicy()) {
             case NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED:
-                return criteria.isWifiRegistered() && isVoiceCapable;
+                return isWifiRegistered && isVoiceCapable;
             case NR_SA_DISABLE_POLICY_WFC_ESTABLISHED:
             case NR_SA_DISABLE_POLICY_WFC_ESTABLISHED_WHEN_VONR_DISABLED:
-                return criteria.isWifiRegistered() && isVoiceCapable && criteria.hasActiveImsCall();
+                return isWifiRegistered && isVoiceCapable && criteria.hasActiveImsCall();
             default:
                 return false;
         }
+    }
+
+    private boolean updateRegistrationTech(@NonNull NrSaDisableCriteria criteria,
+            @ImsRegistrationTech int tech) {
+        NrSaDisableCriteria.RegistrationState oldState = criteria.getRegState();
+        criteria.setRegistrationTech(tech);
+        return criteria.getRegState() != oldState;
     }
 }
