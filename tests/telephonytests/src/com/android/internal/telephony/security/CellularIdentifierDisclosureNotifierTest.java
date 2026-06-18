@@ -69,13 +69,15 @@ public class CellularIdentifierDisclosureNotifierTest {
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
         mDisclosureNonBenign =
                 new CellularIdentifierDisclosure(
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_THREAT_IDENTIFIER_TRUE,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
         mSafetySource = mock(CellularNetworkSecuritySafetySource.class);
         mStats = mock(CellularSecurityTransparencyStats.class);
         mExecutor = new TestExecutorService();
@@ -112,7 +114,8 @@ public class CellularIdentifierDisclosureNotifierTest {
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        true);
+                        true,
+                        System.currentTimeMillis());
 
         notifier.enable(mContext);
         notifier.addDisclosure(mContext, SUB_ID_1, emergencyDisclosure);
@@ -131,7 +134,8 @@ public class CellularIdentifierDisclosureNotifierTest {
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_THREAT_IDENTIFIER_FALSE,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
 
         notifier.enable(mContext);
         notifier.addDisclosure(mContext, SUB_ID_1, emergencyDisclosure);
@@ -150,7 +154,8 @@ public class CellularIdentifierDisclosureNotifierTest {
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_THREAT_IDENTIFIER_TRUE,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
 
         notifier.enable(mContext);
         notifier.addDisclosure(mContext, SUB_ID_1, emergencyDisclosure);

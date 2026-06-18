@@ -2108,7 +2108,7 @@ public class TelephonyRegistryTest extends TelephonyTest {
         SecurityAlgorithmUpdate update =
                 new SecurityAlgorithmUpdate(
                         CONNECTION_EVENT_VOLTE_SIP, SECURITY_ALGORITHM_EEA2,
-                        SECURITY_ALGORITHM_HMAC_SHA1_96, false);
+                        SECURITY_ALGORITHM_HMAC_SHA1_96, false, System.currentTimeMillis());
 
         mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
                 mContext.getAttributionTag(), mTelephonyCallback.callback, events, false);
@@ -2127,7 +2127,8 @@ public class TelephonyRegistryTest extends TelephonyTest {
                 new CellularIdentifierDisclosure(NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
 
         mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
                 mContext.getAttributionTag(), mTelephonyCallback.callback, events, false);
@@ -2215,7 +2216,8 @@ public class TelephonyRegistryTest extends TelephonyTest {
                 new int[]{REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
                 123, 456, 789, "101112",
                 RIL_RADIO_TECHNOLOGY_LTE,
-                false));
+                false,
+                System.currentTimeMillis()));
 
         mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
                 mContext.getAttributionTag(), mTelephonyCallback.callback, events, true);

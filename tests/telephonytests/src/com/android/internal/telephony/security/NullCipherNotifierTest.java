@@ -159,7 +159,8 @@ public class NullCipherNotifierTest {
                         SecurityAlgorithmUpdate.CONNECTION_EVENT_AS_SIGNALLING_5G,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_EEA2,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_HMAC_SHA1_96,
-                        /* isUnprotectedEmergency= */ true));
+                        /* isUnprotectedEmergency= */ true,
+                        System.currentTimeMillis()));
 
         verify(mSafetySource, never()).setNullCipherState(any(), anyInt(), anyInt());
     }
@@ -177,7 +178,8 @@ public class NullCipherNotifierTest {
                         SecurityAlgorithmUpdate.CONNECTION_EVENT_AS_SIGNALLING_5G,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_EEA2,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_HMAC_SHA1_96,
-                        /* isUnprotectedEmergency= */ false));
+                        /* isUnprotectedEmergency= */ false,
+                        System.currentTimeMillis()));
 
         verify(mSafetySource, never()).setNullCipherState(any(), anyInt(), anyInt());
     }
@@ -196,7 +198,8 @@ public class NullCipherNotifierTest {
                             connectionEvent,
                             SecurityAlgorithmUpdate.SECURITY_ALGORITHM_EEA2,
                             SecurityAlgorithmUpdate.SECURITY_ALGORITHM_HMAC_SHA1_96,
-                            /* isUnprotectedEmergency= */ false));
+                            /* isUnprotectedEmergency= */ false,
+                            System.currentTimeMillis()));
 
             verify(mSafetySource, never().description("Connection event: " + connectionEvent))
                     .setNullCipherState(any(), anyInt(), anyInt());
@@ -219,7 +222,8 @@ public class NullCipherNotifierTest {
                                 connectionEvent,
                                 encryptionAlgorithm,
                                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_HMAC_SHA1_96,
-                                /* isUnprotectedEmergency= */ false));
+                                /* isUnprotectedEmergency= */ false,
+                                System.currentTimeMillis()));
 
                 verify(
                         mSafetySource,
@@ -250,7 +254,8 @@ public class NullCipherNotifierTest {
                                 connectionEvent,
                                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_EEA2,
                                 integrityAlgorithm,
-                                /* isUnprotectedEmergency= */ false));
+                                /* isUnprotectedEmergency= */ false,
+                                System.currentTimeMillis()));
 
                 verify(
                         mSafetySource,
@@ -281,7 +286,8 @@ public class NullCipherNotifierTest {
                                 connectionEvent,
                                 encryptionAlgorithm,
                                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_HMAC_SHA1_96,
-                                /* isUnprotectedEmergency= */ false));
+                                /* isUnprotectedEmergency= */ false,
+                                System.currentTimeMillis()));
 
                 verify(
                         mSafetySource,
@@ -312,7 +318,8 @@ public class NullCipherNotifierTest {
                                 connectionEvent,
                                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_EEA2,
                                 integrityAlgorithm,
-                                /* isUnprotectedEmergency= */ false));
+                                /* isUnprotectedEmergency= */ false,
+                                System.currentTimeMillis()));
 
                 verify(
                         mSafetySource,
@@ -342,7 +349,8 @@ public class NullCipherNotifierTest {
                                 connectionEvent,
                                 NULL_CIPHERS.get(0),
                                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_HMAC_SHA1_96,
-                                /* isUnprotectedEmergency= */ false));
+                                /* isUnprotectedEmergency= */ false,
+                                System.currentTimeMillis()));
 
                 clearInvocations(mSafetySource);
                 notifier.onSecurityAlgorithmUpdate(
@@ -353,7 +361,8 @@ public class NullCipherNotifierTest {
                                 connectionEvent,
                                 encryptionAlgorithm,
                                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_HMAC_SHA1_96,
-                                /* isUnprotectedEmergency= */ false));
+                                /* isUnprotectedEmergency= */ false,
+                                System.currentTimeMillis()));
 
                 verify(
                         mSafetySource,
@@ -383,7 +392,8 @@ public class NullCipherNotifierTest {
                                 connectionEvent,
                                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_EEA2,
                                 NULL_CIPHERS.get(0),
-                                /* isUnprotectedEmergency= */ false));
+                                /* isUnprotectedEmergency= */ false,
+                                System.currentTimeMillis()));
 
                 clearInvocations(mSafetySource);
                 notifier.onSecurityAlgorithmUpdate(
@@ -394,7 +404,8 @@ public class NullCipherNotifierTest {
                                 connectionEvent,
                                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_EEA2,
                                 integrityAlgorithm,
-                                /* isUnprotectedEmergency= */ false));
+                                /* isUnprotectedEmergency= */ false,
+                                System.currentTimeMillis()));
 
                 verify(
                         mSafetySource,
@@ -490,6 +501,7 @@ public class NullCipherNotifierTest {
                 SecurityAlgorithmUpdate.CONNECTION_EVENT_AS_SIGNALLING_5G,
                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_EEA2,
                 SecurityAlgorithmUpdate.SECURITY_ALGORITHM_HMAC_SHA1_96,
-                /* isUnprotectedEmergency= */ false);
+                /* isUnprotectedEmergency= */ false,
+                System.currentTimeMillis());
     }
 }

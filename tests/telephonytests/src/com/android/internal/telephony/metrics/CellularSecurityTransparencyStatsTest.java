@@ -37,7 +37,8 @@ public class CellularSecurityTransparencyStatsTest {
     public void testLogIdentifierDisclosure_NullSimPlmn() {
         CellularIdentifierDisclosure disclosure = new CellularIdentifierDisclosure(
                 CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
-                CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI, "123-456", true);
+                CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI, "123-456", true,
+                System.currentTimeMillis());
 
         mCellularSecurityStats.logIdentifierDisclosure(disclosure, null, null, true);
 
@@ -51,7 +52,8 @@ public class CellularSecurityTransparencyStatsTest {
     public void testLogIdentifierDisclosure_badSimPlmn() {
         CellularIdentifierDisclosure disclosure = new CellularIdentifierDisclosure(
                 CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
-                CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI, "123-456", true);
+                CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI, "123-456", true,
+                System.currentTimeMillis());
 
         mCellularSecurityStats.logIdentifierDisclosure(disclosure, "INCORRECTLY", "FORMATTED",
                 true);
@@ -66,7 +68,8 @@ public class CellularSecurityTransparencyStatsTest {
     public void testLogIdentifierDisclosure_badDisclosurePlmn() {
         CellularIdentifierDisclosure disclosure = new CellularIdentifierDisclosure(
                 CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
-                CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI, "INCORRECT", true);
+                CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI, "INCORRECT", true,
+                System.currentTimeMillis());
 
         mCellularSecurityStats.logIdentifierDisclosure(disclosure, "123", "456", true);
 
@@ -80,7 +83,8 @@ public class CellularSecurityTransparencyStatsTest {
     public void testLogIdentifierDisclosure_expectedGoodData() {
         CellularIdentifierDisclosure disclosure = new CellularIdentifierDisclosure(
                 CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
-                CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI, "999-666", true);
+                CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI, "999-666", true,
+                System.currentTimeMillis());
 
         mCellularSecurityStats.logIdentifierDisclosure(disclosure, "123", "456", true);
 
