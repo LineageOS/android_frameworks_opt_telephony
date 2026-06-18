@@ -105,3 +105,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=sangyun TARGET=26Q3
+flag {
+    name: "radio_power_race_fix"
+    namespace: "telephony"
+    description: "Fix race condition in radio power state management during airplane mode toggle"
+    bug: "519049086"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
