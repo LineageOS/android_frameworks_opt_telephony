@@ -821,6 +821,23 @@ public class EmergencyStateTracker {
         maybeNotifyTransportChangeCompleted(EMERGENCY_TYPE_CALL, true);
     }
 
+    /**
+     * Updates the cached emergency registration result with the specified result.
+     *
+     * @param result The {@link EmergencyRegistrationResult} to cache.
+     */
+    public void updateEmergencyRegistrationResult(@NonNull EmergencyRegistrationResult result) {
+        if (!mFeatureFlags.updateEmergencyRegistrationResultWithScanResults()) {
+            return;
+        }
+        if (!isInEmergencyMode()) {
+            Rlog.w(TAG, "updateEmergencyRegistrationResult: Not in emergency mode. Ignoring.");
+            return;
+        }
+
+        mLastEmergencyRegistrationResult = result;
+    }
+
     private void clearEmergencyCallInfo() {
         mIsEmergencyCallWaitingForEmergencyModeCompletion = false;
         mEmergencyCallDomain = NetworkRegistrationInfo.DOMAIN_UNKNOWN;
@@ -1065,7 +1082,10 @@ public class EmergencyStateTracker {
         updateEmergencyModeChanged(phone, emergencyType, false);
     }
 
-    /** Returns last {@link EmergencyRegistrationResult} as set by {@code setEmergencyMode()}. */
+    /**
+     * Returns last {@link EmergencyRegistrationResult} as set by {@code setEmergencyMode()}
+     * or updated by scan results.
+     */
     public EmergencyRegistrationResult getEmergencyRegistrationResult() {
         return mLastEmergencyRegistrationResult;
     }
