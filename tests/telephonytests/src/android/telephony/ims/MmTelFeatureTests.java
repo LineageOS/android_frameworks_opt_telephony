@@ -16,10 +16,9 @@
 
 package android.telephony.ims;
 
-import static junit.framework.Assert.assertEquals;
-import static junit.framework.Assert.assertTrue;
-import static junit.framework.Assert.fail;
-
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -36,10 +35,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
 import android.os.Messenger;
+import android.os.Process;
 import android.telecom.TelecomManager;
 import android.telecom.VideoProfile;
 import android.telephony.ims.aidl.IImsCapabilityCallback;
 import android.telephony.ims.aidl.IImsMmTelFeature;
+import android.telephony.ims.aidl.IImsSmsListener;
 import android.telephony.ims.feature.MmTelFeature;
 import android.telephony.ims.stub.ImsCallSessionImplBase;
 
@@ -267,6 +268,164 @@ public class MmTelFeatureTests extends ImsTestBase {
 
         assertEquals(
                 "Should use real calling UID, not spoofed UID", realUid, provider.mLastUid.get());
+    }
+
+    @Test
+    @SmallTest
+    public void testEnforcePhoneCaller_phoneUid_success() throws Exception {
+        // Set Process.PHONE_UID (Call App)
+        mFeature.setMockCallingUid(Process.PHONE_UID);
+        try {
+            mFeatureBinder.setListener(mListener);
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testEnforcePhoneCaller_systemUid_success() throws Exception {
+        // Set Process.SYSTEM_UID (System Server)
+        mFeature.setMockCallingUid(Process.SYSTEM_UID);
+        try {
+            mFeatureBinder.setListener(mListener);
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testEnforcePhoneCaller_failure() throws Exception {
+        // Mock to return a non-allowed UID
+        int nonAllowedUid = Process.myUid() + 1;
+        mFeature.setMockCallingUid(nonAllowedUid);
+
+        try {
+            mFeatureBinder.setListener(mListener);
+            fail("Expected SecurityException");
+        } catch (SecurityException e) {
+            // Expected
+            assertTrue(e.getMessage().contains("IImsMmTelFeature: caller"));
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testSetTerminalBasedCallWaitingStatus_success() throws Exception {
+        mFeatureBinder.setTerminalBasedCallWaitingStatus(true);
+    }
+
+    @Test
+    @SmallTest
+    public void testSetTerminalBasedCallWaitingStatus_failure() throws Exception {
+        int nonAllowedUid = Process.myUid() + 1;
+        mFeature.setMockCallingUid(nonAllowedUid);
+        try {
+            mFeatureBinder.setTerminalBasedCallWaitingStatus(true);
+            fail("Expected SecurityException");
+        } catch (SecurityException e) {
+            assertTrue(e.getMessage().contains("IImsMmTelFeature: caller"));
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testSetSmsListener_success() throws Exception {
+        IImsSmsListener smsListener = Mockito.mock(IImsSmsListener.class);
+        mFeatureBinder.setSmsListener(smsListener);
+    }
+
+    @Test
+    @SmallTest
+    public void testSetSmsListener_failure() throws Exception {
+        IImsSmsListener smsListener = Mockito.mock(IImsSmsListener.class);
+        int nonAllowedUid = Process.myUid() + 1;
+        mFeature.setMockCallingUid(nonAllowedUid);
+        try {
+            mFeatureBinder.setSmsListener(smsListener);
+            fail("Expected SecurityException");
+        } catch (SecurityException e) {
+            assertTrue(e.getMessage().contains("IImsMmTelFeature: caller"));
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testShouldProcessCall_success() throws Exception {
+        mFeatureBinder.shouldProcessCall(new String[]{"123"});
+    }
+
+    @Test
+    @SmallTest
+    public void testShouldProcessCall_failure() throws Exception {
+        int nonAllowedUid = Process.myUid() + 1;
+        mFeature.setMockCallingUid(nonAllowedUid);
+        try {
+            mFeatureBinder.shouldProcessCall(new String[]{"123"});
+            fail("Expected SecurityException");
+        } catch (SecurityException e) {
+            assertTrue(e.getMessage().contains("IImsMmTelFeature: caller"));
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testGetSmsFormat_success() throws Exception {
+        mFeatureBinder.getSmsFormat();
+    }
+
+    @Test
+    @SmallTest
+    public void testGetSmsFormat_failure() throws Exception {
+        int nonAllowedUid = Process.myUid() + 1;
+        mFeature.setMockCallingUid(nonAllowedUid);
+        try {
+            mFeatureBinder.getSmsFormat();
+            fail("Expected SecurityException");
+        } catch (SecurityException e) {
+            assertTrue(e.getMessage().contains("IImsMmTelFeature: caller"));
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testChangeOfferedRtpHeaderExtensionTypes_failure() throws Exception {
+        int nonAllowedUid = Process.myUid() + 1;
+        mFeature.setMockCallingUid(nonAllowedUid);
+        try {
+            mFeatureBinder.changeOfferedRtpHeaderExtensionTypes(new ArrayList<>());
+            fail("Expected SecurityException");
+        } catch (SecurityException e) {
+            assertTrue(e.getMessage().contains("IImsMmTelFeature: caller"));
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testCreateCallSession_failure() throws Exception {
+        int nonAllowedUid = Process.myUid() + 1;
+        mFeature.setMockCallingUid(nonAllowedUid);
+        try {
+            mFeatureBinder.createCallSession(null);
+            fail("Expected SecurityException");
+        } catch (SecurityException e) {
+            assertTrue(e.getMessage().contains("IImsMmTelFeature: caller"));
+        } finally {
+            mFeature.setMockCallingUid(null);
+        }
     }
 
     private static class SecurityTestVideoCallProvider extends ImsVideoCallProvider {
