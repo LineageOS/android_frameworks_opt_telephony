@@ -5416,11 +5416,11 @@ public class SubscriptionManagerService extends ISub.Stub {
      */
     private boolean isSameAppIncludingPccUid(int uid1, int uid2) {
         int appUid1 = uid1;
-        if (Flags.enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid1)) {
+        if (Process.isPrivateComputeCoreUid(uid1)) {
             appUid1 = mPackageManager.getAppUidForPrivateComputeCoreUid(uid1);
         }
         int appUid2 = uid2;
-        if (Flags.enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid2)) {
+        if (Process.isPrivateComputeCoreUid(uid2)) {
             appUid2 = mPackageManager.getAppUidForPrivateComputeCoreUid(uid2);
         }
         return UserHandle.isSameApp(appUid1, appUid2);
