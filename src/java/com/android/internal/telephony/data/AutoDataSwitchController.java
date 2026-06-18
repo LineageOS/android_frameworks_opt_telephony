@@ -16,7 +16,6 @@
 
 package com.android.internal.telephony.data;
 
-import static android.net.NetworkCapabilities.TRANSPORT_CELLULAR;
 import static android.telephony.CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_AVAILABILITY_STABILITY_MILLIS_LONG;
 import static android.telephony.CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_AVAILABILITY_SWITCHBACK_MILLIS_LONG;
 import static android.telephony.CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_PERFORMANCE_STABILITY_MILLIS_LONG;
@@ -74,6 +73,7 @@ import com.android.internal.telephony.flags.FeatureFlagsImpl;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 import com.android.internal.telephony.subscription.SubscriptionManagerService;
 import com.android.internal.telephony.util.NotificationChannelController;
+import com.android.internal.util.ArrayUtils;
 import com.android.telephony.Rlog;
 
 import java.io.FileDescriptor;
@@ -1588,13 +1588,34 @@ public class AutoDataSwitchController extends Handler {
      * Get carrier config bundle for the primary phone.
      */
     private PersistableBundle getCarrierConfigForPrimaryPhone() {
-        int[] activeSubs = mSubscriptionManagerService.getActiveSubIdList(true /*visibleOnly*/);
-        // TODO(b/453655423): improve logic when managing CC for primary network switch
-        if (mCarrierConfigManager == null || activeSubs.length != 1) {
+        if (mCarrierConfigManager == null) {
             return new PersistableBundle();
         }
+
+        int ddsSubId = SubscriptionManager.getDefaultDataSubscriptionId();
+        // If there is no valid Default Data Subscription (DDS), auto data switching is impossible.
+        if (!SubscriptionManager.isValidSubscriptionId(ddsSubId)) {
+            return new PersistableBundle();
+        }
+
+        int[] activeSubs = mSubscriptionManagerService.getActiveSubIdList(true /*visibleOnly*/);
+        // Auto data switching is impossible if the default subscription is not active.
+        if (!ArrayUtils.contains(activeSubs, ddsSubId)) {
+            return new PersistableBundle();
+        }
+
+        // Guaranteed to be non-null since the subscription is active.
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerService
+                .getSubscriptionInfoInternal(ddsSubId);
+        // A default data subscription cannot be opportunistic.
+        if (subInfo.isOpportunistic()) {
+            logle("getCarrierConfigForPrimaryPhone: DDS subId " + ddsSubId
+                    + " is opportunistic (unexpected)");
+            return new PersistableBundle();
+        }
+
         return CarrierConfigManager.getCarrierConfigSubset(
-                mContext, activeSubs[0], OPP_AUTO_DATA_SWITCH_CARRIER_CONFIG_KEYS);
+                mContext, ddsSubId, OPP_AUTO_DATA_SWITCH_CARRIER_CONFIG_KEYS);
     }
 
     /**
