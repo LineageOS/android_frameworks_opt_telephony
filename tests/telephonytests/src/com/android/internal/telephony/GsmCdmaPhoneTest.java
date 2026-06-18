@@ -3736,5 +3736,44 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         // Verify we NEVER triggered GsmCdmaCallTracker.acceptCall
         verify(mCT, never()).acceptCall();
     }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestNonMmi() throws Exception {
+        mPhoneUT.setImsPhone(null);
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        boolean handled = mPhoneUT.handleUssdRequest("12345678", mockCallback);
+        assertTrue(handled);
+        // Verify it sent USSD_RETURN_FAILURE
+        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mockCallback).send(eq(TelephonyManager.USSD_RETURN_FAILURE), bundleCaptor.capture());
+        // Verify we didn't call dialGsm
+        verify(mCT, never()).dialGsm(anyString(), any(PhoneInternalInterface.DialArgs.class));
+    }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestClir() throws Exception {
+        mPhoneUT.setImsPhone(null);
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        // *31#12345678 is temporary mode CLIR
+        boolean handled = mPhoneUT.handleUssdRequest("*31#12345678", mockCallback);
+        assertTrue(handled);
+        // Verify it sent USSD_RETURN_FAILURE
+        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mockCallback).send(eq(TelephonyManager.USSD_RETURN_FAILURE), bundleCaptor.capture());
+        // Verify we didn't call dialGsm
+        verify(mCT, never()).dialGsm(anyString(), any(PhoneInternalInterface.DialArgs.class));
+    }
 }
 

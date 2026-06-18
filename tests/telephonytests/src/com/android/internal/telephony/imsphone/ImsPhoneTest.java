@@ -1891,5 +1891,32 @@ public class ImsPhoneTest extends TelephonyTest {
         // It should NOT call acceptCall because wrappedCallback is not null
         verify(mImsCT, never()).acceptCall(anyInt());
     }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestNonMmi() throws Exception {
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        boolean handled = mImsPhoneUT.handleUssdRequest("12345678", mockCallback);
+        assertTrue(handled);
+        // Verify it sent USSD_RETURN_FAILURE
+        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mockCallback).send(eq(TelephonyManager.USSD_RETURN_FAILURE), bundleCaptor.capture());
+        // Verify we didn't call dial
+        verify(mImsCT, never()).dial(anyString(), any(ImsPhone.ImsDialArgs.class));
+    }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestClir() throws Exception {
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        // *31#12345678 is temporary mode CLIR
+        boolean handled = mImsPhoneUT.handleUssdRequest("*31#12345678", mockCallback);
+        assertTrue(handled);
+        // Verify it sent USSD_RETURN_FAILURE
+        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mockCallback).send(eq(TelephonyManager.USSD_RETURN_FAILURE), bundleCaptor.capture());
+        // Verify we didn't call dial
+        verify(mImsCT, never()).dial(anyString(), any(ImsPhone.ImsDialArgs.class));
+    }
 }
 
