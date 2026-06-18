@@ -3729,4 +3729,24 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         assertEquals("android_secret_code://4636", intent2.getData().toString());
         assertTrue((intent2.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) != 0);
     }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestWithInCallMmiCode() throws Exception {
+        replaceInstance(GsmCdmaPhone.class, "mCT", mPhoneUT, mCT);
+        replaceInstance(Phone.class, "mImsPhone", mPhoneUT, null);
+
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.INCOMING).when(mGsmCdmaCall).getState();
+
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        boolean handled = mPhoneUT.handleUssdRequest("2", mockCallback);
+
+        assertTrue(handled);
+        // Verify we NEVER triggered GsmCdmaCallTracker.acceptCall
+        verify(mCT, never()).acceptCall();
+    }
 }
+
