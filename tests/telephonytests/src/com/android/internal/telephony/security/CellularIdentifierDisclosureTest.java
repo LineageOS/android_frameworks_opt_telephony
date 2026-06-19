@@ -34,6 +34,8 @@ import org.junit.Test;
 
 public class CellularIdentifierDisclosureTest {
 
+    private final long mTimeMillis = System.currentTimeMillis();
+
     @Test
     public void testEqualsAndHash() {
         android.telephony.CellularIdentifierDisclosure disclosure =
@@ -41,14 +43,16 @@ public class CellularIdentifierDisclosureTest {
                         NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        mTimeMillis);
 
         android.telephony.CellularIdentifierDisclosure anotherDislcosure =
                 new android.telephony.CellularIdentifierDisclosure(
                         NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        mTimeMillis);
         assertEquals(disclosure, anotherDislcosure);
         assertEquals(disclosure.hashCode(), anotherDislcosure.hashCode());
     }
@@ -60,14 +64,16 @@ public class CellularIdentifierDisclosureTest {
                         NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        mTimeMillis);
 
         android.telephony.CellularIdentifierDisclosure imeiDisclosure =
                 new android.telephony.CellularIdentifierDisclosure(
                         NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMEI,
                         "001001",
-                        false);
+                        false,
+                        mTimeMillis);
 
         assertNotEquals(imsiDisclosure, imeiDisclosure);
         assertNotEquals(imsiDisclosure.hashCode(), imeiDisclosure.hashCode());
@@ -75,17 +81,35 @@ public class CellularIdentifierDisclosureTest {
 
     @Test
     public void testGetters() {
-        android.telephony.CellularIdentifierDisclosure disclosure =
+        // Old constructor
+        android.telephony.CellularIdentifierDisclosure identifierDisclosure =
                 new android.telephony.CellularIdentifierDisclosure(
                         NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
                         false);
 
+        assertEquals(NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
+                identifierDisclosure.getNasProtocolMessage());
+        assertEquals(CELLULAR_IDENTIFIER_IMSI, identifierDisclosure.getCellularIdentifier());
+        assertEquals(false, identifierDisclosure.isEmergency());
+        assertEquals("001001", identifierDisclosure.getPlmn());
+        assertEquals(0L, identifierDisclosure.getTimestampMillis());
+
+        // New constructor including a timestamp.
+        android.telephony.CellularIdentifierDisclosure disclosure =
+                new android.telephony.CellularIdentifierDisclosure(
+                        NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
+                        CELLULAR_IDENTIFIER_IMSI,
+                        "001001",
+                        false,
+                        mTimeMillis);
+
         assertEquals(NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST, disclosure.getNasProtocolMessage());
         assertEquals(CELLULAR_IDENTIFIER_IMSI, disclosure.getCellularIdentifier());
         assertEquals(false, disclosure.isEmergency());
         assertEquals("001001", disclosure.getPlmn());
+        assertEquals(mTimeMillis, disclosure.getTimestampMillis());
     }
 
     @Test
@@ -95,7 +119,8 @@ public class CellularIdentifierDisclosureTest {
                         NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        mTimeMillis);
 
         Parcel p = Parcel.obtain();
         disclosure.writeToParcel(p, 0);
@@ -115,14 +140,16 @@ public class CellularIdentifierDisclosureTest {
         aidlDisclsoure.protocolMessage = CellularIdentifier.IMEI;
         aidlDisclsoure.isEmergency = true;
 
+        android.telephony.CellularIdentifierDisclosure identifierDisclosure =
+                RILUtils.convertCellularIdentifierDisclosure(aidlDisclsoure);
         android.telephony.CellularIdentifierDisclosure expectedDisclosure =
                 new android.telephony.CellularIdentifierDisclosure(
                         NAS_PROTOCOL_MESSAGE_IDENTITY_RESPONSE,
                         CELLULAR_IDENTIFIER_IMEI,
                         "001001",
-                        true);
+                        true,
+                        identifierDisclosure.getTimestampMillis());
 
-        assertEquals(
-                expectedDisclosure, RILUtils.convertCellularIdentifierDisclosure(aidlDisclsoure));
+        assertEquals(expectedDisclosure, identifierDisclosure);
     }
 }

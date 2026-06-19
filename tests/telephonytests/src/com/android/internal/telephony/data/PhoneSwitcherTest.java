@@ -2211,6 +2211,49 @@ public class PhoneSwitcherTest extends TelephonyTest {
                 mPhoneSwitcherUT.getOpportunisticSetDataSubId());
     }
 
+    @Test
+    public void testManualDdsSwitch_resetsAutoSelectedSub() throws Exception {
+        initialize();
+        // Phone 0 has sub 1, phone 1 has sub 2.
+        // Sub 1 is default data sub.
+        setSlotIndexToSubId(0, 1);
+        setSlotIndexToSubId(1, 2);
+
+        Field primaryDataSubIdField = PhoneSwitcher.class.getDeclaredField("mPrimaryDataSubId");
+        primaryDataSubIdField.setAccessible(true);
+
+        // Assert initial state
+        assertEquals(SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                primaryDataSubIdField.get(mPhoneSwitcherUT));
+
+        setDefaultDataSubId(1);
+        processAllMessages();
+
+        // Assert mPrimaryDataSubId updated to 1
+        assertEquals(1, primaryDataSubIdField.get(mPhoneSwitcherUT));
+
+        // 1. Simulate auto data switch to Phone 1 (sub 2)
+        mAutoDataSwitchCallback.onRequireImmediatelySwitchToPhone(1 /* Phone 1 */,
+                AutoDataSwitchController.EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllMessages();
+        assertEquals(2, mPhoneSwitcherUT.getAutoSelectedDataSubId());
+
+        // 2. Simulate user manually changing DDS to sub 2
+        setDefaultDataSubId(2);
+        processAllMessages();
+
+        // Assert mPrimaryDataSubId updated to 2
+        assertEquals(2, primaryDataSubIdField.get(mPhoneSwitcherUT));
+
+        // 3. Verify mAutoSelectedDataSubId is reset to DEFAULT_SUBSCRIPTION_ID (INT_MAX)
+        assertEquals(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID,
+                mPhoneSwitcherUT.getAutoSelectedDataSubId());
+
+        // 4. Verify ADSC was notified (twice: sub 1 and sub 2)
+        verify(mAutoDataSwitchController, times(2)).evaluateAutoDataSwitch(
+                AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+    }
+
     /**
      * Tell PhoneSwitcher to release a network request.
      */

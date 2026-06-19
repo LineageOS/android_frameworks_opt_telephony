@@ -132,3 +132,15 @@ flag {
     }
 }
 
+# OWNER=talreja TARGET=26Q4
+flag {
+    name: "key_enable_cellular_security_api"
+    is_exported: true
+    namespace: "telephony"
+    description: "Guard for integrating a new API to exchange cellular security data."
+    bug: "481746728"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+

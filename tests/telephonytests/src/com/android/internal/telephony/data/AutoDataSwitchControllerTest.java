@@ -2097,4 +2097,74 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
         // (Without the patch, this would fail because the transport block would skip evaluation)
         verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
     }
+
+    @Test
+    public void testCarrierConfig_DdsInvalid_returnsEmpty() {
+        setDefaultDataSubId(SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+        mPersistableBundle.putInt(CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT,
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+        processAllFutureMessages();
+
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void testCarrierConfig_DdsNotActive_returnsEmpty() {
+        setDefaultDataSubId(SUB_1);
+        doReturn(new int[]{SUB_2}).when(mSubscriptionManagerService)
+                .getActiveSubIdList(true);
+        mPersistableBundle.putInt(CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT,
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+        processAllFutureMessages();
+
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void testCarrierConfig_DdsOpportunistic_returnsEmpty() {
+        setDefaultDataSubId(SUB_1);
+        doReturn(new int[]{SUB_1, SUB_2}).when(mSubscriptionManagerService)
+                .getActiveSubIdList(true);
+        doReturn(new SubscriptionInfoInternal.Builder()
+                .setId(SUB_1)
+                .setSimSlotIndex(PHONE_1)
+                .setOpportunistic(1)
+                .build()).when(mSubscriptionManagerService).getSubscriptionInfoInternal(SUB_1);
+        mPersistableBundle.putInt(CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT,
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+        processAllFutureMessages();
+
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void testCarrierConfig_DdsValidAndActive_returnsConfig() {
+        setDefaultDataSubId(SUB_1);
+        doReturn(new int[]{SUB_1, SUB_2}).when(mSubscriptionManagerService)
+                .getActiveSubIdList(true);
+        doReturn(new SubscriptionInfoInternal.Builder()
+                .setId(SUB_1)
+                .setSimSlotIndex(PHONE_1)
+                .setOpportunistic(0)
+                .build()).when(mSubscriptionManagerService).getSubscriptionInfoInternal(SUB_1);
+        mPersistableBundle.putInt(CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_POLICY_INT,
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_AVAILABILITY);
+
+        setupStatePrimaryIsOos();
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+        processAllFutureMessages();
+
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
+    }
 }

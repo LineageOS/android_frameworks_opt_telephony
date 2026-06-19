@@ -367,6 +367,7 @@ public final class CellularNetworkSecuritySafetySourceTest extends TelephonyTest
                 NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                 cellularIdentifier,
                 "001001",
-                false);
+                false,
+                System.currentTimeMillis());
     }
 }
