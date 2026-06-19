@@ -39,6 +39,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Resources;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -89,6 +90,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public class SatelliteSOSMessageRecommender extends Handler {
     private static final String TAG = "SatelliteSOSMessageRecommender";
+    private static final boolean DEBUG = !"user".equals(Build.TYPE);
     private static final String ALLOW_MOCK_MODEM_PROPERTY = "persist.radio.allow_mock_modem";
     private static final String BOOT_ALLOW_MOCK_MODEM_PROPERTY = "ro.boot.radio.allow_mock_modem";
     private static final int EVENT_EMERGENCY_CALL_STARTED = 1;
@@ -903,7 +905,7 @@ public class SatelliteSOSMessageRecommender extends Handler {
     }
 
     private static boolean isMockModemAllowed() {
-        return (SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, true)
+        return (DEBUG || SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, false)
                 || SystemProperties.getBoolean(BOOT_ALLOW_MOCK_MODEM_PROPERTY, false));
     }
 
