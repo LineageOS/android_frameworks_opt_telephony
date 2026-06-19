@@ -95,6 +95,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -106,9 +107,6 @@ import static org.mockito.Mockito.when;
 
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
-import android.telephony.NetworkSecurityEvent;
-import android.telephony.ServiceState;
-import android.telephony.NetworkSecurityEvent;
 import android.hardware.radio.V1_0.Carrier;
 import android.hardware.radio.V1_0.GsmSmsMessage;
 import android.hardware.radio.V1_0.ImsSmsMessage;
@@ -118,6 +116,8 @@ import android.hardware.radio.V1_0.RadioResponseType;
 import android.hardware.radio.V1_0.RadioTechnologyFamily;
 import android.hardware.radio.V1_0.SmsWriteArgs;
 import android.hardware.radio.V1_6.IRadio;
+import android.hardware.radio.data.DataNetworkState;
+import android.hardware.radio.data.ImsDataNetworkInfo;
 import android.net.ConnectivityManager;
 import android.net.InetAddresses;
 import android.net.LinkAddress;
@@ -155,8 +155,10 @@ import android.telephony.CellSignalStrengthTdscdma;
 import android.telephony.CellSignalStrengthWcdma;
 import android.telephony.ClosedSubscriberGroupInfo;
 import android.telephony.NetworkScanRequest;
+import android.telephony.NetworkSecurityEvent;
 import android.telephony.RadioAccessFamily;
 import android.telephony.RadioAccessSpecifier;
+import android.telephony.ServiceState;
 import android.telephony.SmsManager;
 import android.telephony.TelephonyManager;
 import android.telephony.data.ApnSetting;
@@ -2702,5 +2704,100 @@ public class RILTest extends TelephonyTest {
         when(mDataProxy.isEmpty()).thenReturn(true);
         mRILUnderTest.getDataCallList(handler.obtainMessage());
         assertTrue(latch.await(3, TimeUnit.SECONDS));
+    }
+
+    @Test
+    public void testConvertToHalDataNetworkState() {
+        assertEquals(
+                DataNetworkState.UNKNOWN,
+                RILUtils.convertToHalDataNetworkState(TelephonyManager.DATA_UNKNOWN));
+        assertEquals(
+                DataNetworkState.DISCONNECTED,
+                RILUtils.convertToHalDataNetworkState(TelephonyManager.DATA_DISCONNECTED));
+        assertEquals(
+                DataNetworkState.CONNECTING,
+                RILUtils.convertToHalDataNetworkState(TelephonyManager.DATA_CONNECTING));
+        assertEquals(
+                DataNetworkState.CONNECTED,
+                RILUtils.convertToHalDataNetworkState(TelephonyManager.DATA_CONNECTED));
+        assertEquals(
+                DataNetworkState.CONNECTED,
+                RILUtils.convertToHalDataNetworkState(TelephonyManager.DATA_SUSPENDED));
+        assertEquals(
+                DataNetworkState.DISCONNECTING,
+                RILUtils.convertToHalDataNetworkState(TelephonyManager.DATA_DISCONNECTING));
+
+        try {
+            // -1 is TelephonyManager.DATA_UNKNOWN which is a supported state,
+            // so use -2 to test unsupported state.
+            RILUtils.convertToHalDataNetworkState(-2);
+            fail("Should throw IllegalArgumentException for unsupported state");
+        } catch (IllegalArgumentException expected) {
+            // expected
+        }
+    }
+
+    @Test
+    public void testNotifyImsDataNetworkDeduplication() throws Exception {
+        try {
+            replaceInstance(RIL.class, "mHalVersion", mRILUnderTest, mHalVersionV24);
+        } catch (Exception e) {
+            fail(e.toString());
+        }
+
+        mRILUnderTest.notifyImsDataNetwork(
+                AccessNetworkConstants.AccessNetworkType.EUTRAN,
+                TelephonyManager.DATA_CONNECTED,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                0,
+                null);
+
+        ArgumentCaptor<ImsDataNetworkInfo> infoCaptor =
+                ArgumentCaptor.forClass(ImsDataNetworkInfo.class);
+        verify(mDataProxy, times(1)).notifyImsDataNetwork(anyInt(), infoCaptor.capture());
+
+        ImsDataNetworkInfo capturedInfo = infoCaptor.getValue();
+        assertEquals(AccessNetworkConstants.AccessNetworkType.EUTRAN, capturedInfo.accessNetwork);
+        assertEquals(DataNetworkState.CONNECTED, capturedInfo.dataNetworkState);
+        assertEquals(
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN, capturedInfo.physicalTransportType);
+        assertEquals(0, capturedInfo.physicalNetworkModemId);
+
+        clearInvocations(mDataProxy);
+
+        mRILUnderTest.notifyImsDataNetwork(
+                AccessNetworkConstants.AccessNetworkType.EUTRAN,
+                TelephonyManager.DATA_SUSPENDED,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                0,
+                null);
+
+        verify(mDataProxy, never()).notifyImsDataNetwork(anyInt(), any());
+
+        mRILUnderTest.notifyImsDataNetwork(
+                AccessNetworkConstants.AccessNetworkType.EUTRAN,
+                TelephonyManager.DATA_SUSPENDED,
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                -1,
+                null);
+
+        verify(mDataProxy, times(1)).notifyImsDataNetwork(anyInt(), infoCaptor.capture());
+        capturedInfo = infoCaptor.getValue();
+        assertEquals(AccessNetworkConstants.AccessNetworkType.EUTRAN, capturedInfo.accessNetwork);
+        assertEquals(DataNetworkState.CONNECTED, capturedInfo.dataNetworkState);
+        assertEquals(
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN, capturedInfo.physicalTransportType);
+        assertEquals(-1, capturedInfo.physicalNetworkModemId);
+
+        clearInvocations(mDataProxy);
+
+        mRILUnderTest.notifyImsDataNetwork(
+                AccessNetworkConstants.AccessNetworkType.EUTRAN,
+                TelephonyManager.DATA_CONNECTED,
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                -1,
+                null);
+
+        verify(mDataProxy, never()).notifyImsDataNetwork(anyInt(), any());
     }
 }
