@@ -34,6 +34,8 @@ import android.os.UserHandle;
 
 import com.android.telephony.Rlog;
 
+import java.util.List;
+
 /** This class provides wrapper APIs for binding interfaces to mock service. */
 public class MockModem {
     private static final String TAG = "MockModem";
@@ -160,8 +162,22 @@ public class MockModem {
         intent.setAction(actionName + phoneId);
         intent.putExtra(PHONE_ID, phoneId);
 
+        UserHandle targetUser = UserHandle.of(ActivityManager.getCurrentUser());
+        ActivityManager am = mContext.getSystemService(ActivityManager.class);
+        if (am != null) {
+            List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+            if (procs != null) {
+                for (ActivityManager.RunningAppProcessInfo proc : procs) {
+                    if (mPackageName.equals(proc.processName)) {
+                        targetUser = UserHandle.getUserHandleForUid(proc.uid);
+                        break;
+                    }
+                }
+            }
+        }
+
         status = mContext.bindServiceAsUser(intent, serviceConnection, Context.BIND_AUTO_CREATE,
-                UserHandle.of(ActivityManager.getCurrentUser()));
+                targetUser);
         return status;
     }
 
