@@ -2913,7 +2913,7 @@ public class GsmCdmaPhone extends Phone {
                 }
                 loadAllowedNetworksFromSubscriptionDatabase();
 
-                if (b != null && mFeatureFlags.keyCarrier2gToggle()) {
+                if (b != null) {
                     updateDefaultEnable2gSettings(b);
                 }
                 // Obtain new radio capabilities from the modem, since some are SIM-dependent
