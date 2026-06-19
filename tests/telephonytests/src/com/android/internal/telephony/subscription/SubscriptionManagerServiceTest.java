@@ -55,6 +55,7 @@ import static com.android.internal.telephony.subscription.SubscriptionDatabaseMa
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SUBSCRIPTION_INFO1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SUBSCRIPTION_INFO2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_UUID1;
+import static com.android.internal.messages.nano.SystemMessageProto.SystemMessage.NOTE_ID_SIM_PROTECTION;
 import static com.android.internal.telephony.util.TelephonyUtils.TELEPHONY_FEATURE_ENFORCEMENT_VENDOR_API_LEVEL;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -82,6 +83,7 @@ import android.Manifest;
 import android.annotation.NonNull;
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
+import android.app.NotificationManager;
 import android.app.PropertyInvalidatedCache;
 import android.compat.testing.PlatformCompatChangeRule;
 import android.content.ContentValues;
@@ -224,6 +226,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     private EuiccController mEuiccController;
     private BinderWrapper mBinder;
     private Set<Integer> mActiveSubs = new ArraySet<>();
+    private NotificationManager mNotificationManager;
 
     @Rule
     public TestRule compatChangeRule = new PlatformCompatChangeRule();
@@ -249,6 +252,11 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mContextFixture.putIntArrayResource(com.android.internal.R.array.sim_colors, new int[0]);
         mContextFixture.putResource(com.android.internal.R.string.default_card_name,
                 FAKE_DEFAULT_CARD_NAME);
+        mContextFixture.putResource(R.string.sim_protection_title, "SIM PIN protection for %s");
+        mContextFixture.putResource(R.string.sim_protection_title_no_carrier, "SIM PIN protection");
+        mContextFixture.putResource(R.string.sim_protection_notification_text,
+                "Tap to verify SIM PIN");
+        mContextFixture.putResource(R.string.sim_protection_view_pin, "View PIN");
 
         mContextFixture.addSystemFeature(PackageManager.FEATURE_TELEPHONY_EUICC);
         setupMocksForTelephonyPermissions(Build.VERSION_CODES.UPSIDE_DOWN_CAKE);
@@ -308,6 +316,8 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
         doReturn(true).when(mUserManager)
                 .isManagedProfile(eq(FAKE_MANAGED_PROFILE_USER_HANDLE.getIdentifier()));
+
+        mNotificationManager = mContext.getSystemService(NotificationManager.class);
 
         logd("SubscriptionManagerServiceTest -Setup!");
     }
@@ -5890,6 +5900,106 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         processAllMessages();
         assertThat(mSubscriptionManagerServiceUT
                 .getEnrollableSubscriptionPlans(subId, CALLING_PACKAGE)).isNull();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testGetAllPlatformManagedPinsForBackup() {
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.CONTROL_SIM_AUTO_PIN_MANAGEMENT);
+
+        byte[] expected = new byte[] {0x01, 0x02};
+        doReturn(expected).when(mPinStorage).getPlatformManagedPinsForBackup();
+
+        byte[] result = mSubscriptionManagerServiceUT.getAllPlatformManagedPinsForBackup();
+        assertThat(result).isEqualTo(expected);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testRestorePlatformManagedSimPins() {
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.CONTROL_SIM_AUTO_PIN_MANAGEMENT);
+
+        byte[] data = new byte[] {0x01, 0x02};
+        mSubscriptionManagerServiceUT.restorePlatformManagedSimPins(data);
+
+        verify(mPinStorage).restorePlatformManagedPinsFromBackup(eq(data));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testOnSimAbsent_triggersNotification() {
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        // Mock a stored PIN ICCID for slot 0
+        doReturn(true).when(mPinStorage).isPinPlatformManaged(anyString());
+        doReturn(IccCardStatus.CardState.CARDSTATE_ABSENT).when(mUiccSlot).getCardState();
+
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        processAllMessages();
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                0, TelephonyManager.SIM_STATE_ABSENT, null, null);
+        processAllMessages();
+
+        verify(mNotificationManager).notifyAsUser(
+                anyString(),
+                eq(NOTE_ID_SIM_PROTECTION + 0),
+                any(),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testOnSimAbsent_triggersNotification_emptyCarrierName() {
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        // Mock a stored PIN ICCID for slot 0
+        doReturn(true).when(mPinStorage).isPinPlatformManaged(anyString());
+        doReturn(IccCardStatus.CardState.CARDSTATE_ABSENT).when(mUiccSlot).getCardState();
+
+        SubscriptionInfoInternal subInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO1)
+                .setDisplayName("")
+                .build();
+        insertSubscription(subInfo);
+        processAllMessages();
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                0, TelephonyManager.SIM_STATE_ABSENT, null, null);
+        processAllMessages();
+
+        verify(mNotificationManager).notifyAsUser(
+                anyString(),
+                eq(NOTE_ID_SIM_PROTECTION + 0),
+                any(),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testOnSimPresent_cancelsNotification() {
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        // Mock a stored PIN ICCID for slot 0 that matches the current inserted ICCID
+        doReturn(true).when(mPinStorage).isPinPlatformManaged(anyString());
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccSlot).getCardState();
+
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        processAllMessages();
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                0, TelephonyManager.SIM_STATE_LOADED, null, null);
+        processAllMessages();
+
+        verify(mNotificationManager).cancelAsUser(
+                anyString(),
+                eq(NOTE_ID_SIM_PROTECTION + 0),
+                eq(UserHandle.ALL));
     }
 
     @Test

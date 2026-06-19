@@ -484,6 +484,34 @@ public class PinStorageTest extends TelephonyTest {
 
     @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
     @Test
+    public void testIsPinPlatformManaged() {
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isFalse();
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isTrue();
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void testStorePlatformManagedPin() {
+        boolean result = mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+        assertThat(result).isTrue();
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("1234");
+        assertThat(mPinStorage.getOldPin(ICCID_1)).isEqualTo("0000");
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void testClearPlatformManagedPin() {
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isTrue();
+        boolean result = mPinStorage.clearPlatformManagedPin(0);
+        assertThat(result).isTrue();
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isFalse();
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("");
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
     public void storePin_notPlatformManaged_indicatesCorrectly() {
         mPinStorage.storePin("1234", 0);
 
@@ -838,5 +866,21 @@ public class PinStorageTest extends TelephonyTest {
         AsyncResult.forMessage(message, null, ex);
         mPinStorage.handleMessage(message);
         assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isEqualTo(false);
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void testRestorePlatformManagedPinsFromBackup_emptyOrNullData() {
+        mPinStorage.restorePlatformManagedPinsFromBackup(null);
+        mPinStorage.restorePlatformManagedPinsFromBackup(new byte[0]);
+        // The above should return without throwing an exception or modifying the state.
+    }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void testRestorePlatformManagedPinsFromBackup_invalidData() {
+        byte[] invalidData = new byte[] {0x01, 0x02, 0x03};
+        mPinStorage.restorePlatformManagedPinsFromBackup(invalidData);
+        // The above should return without throwing an exception.
     }
 }

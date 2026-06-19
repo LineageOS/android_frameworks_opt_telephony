@@ -446,17 +446,18 @@ public class PinStorage extends Handler {
      * platform-managed PINs may be returned from the method or not.
      */
     public synchronized String getPin(int slotId, String iccid,
-            boolean includePlatformManagedPins) {
-        if (!validateSlotId(slotId) || !validateIccid(iccid)) {
-            return "";
-        }
+             boolean includePlatformManagedPins) {
+        if (!validateIccid(iccid)) {
+             return "";
+         }
 
-        StoredPin storedPin = loadPinInformation(slotId);
-        String pin = handleStoredPin(storedPin, iccid, slotId);
-
-        if (pin != null) {
-            return pin;
-        }
+        if (validateSlotId(slotId)) {
+            StoredPin storedPin = loadPinInformation(slotId);
+            String pin = handleStoredPin(storedPin, iccid, slotId);
+            if (pin != null) {
+                return pin;
+            }
+         }
 
         if (Flags.autoSimPinManagement() && includePlatformManagedPins) {
             PlatformManagedPin platformManagedPin = readPlatformManagedPin(iccid);
