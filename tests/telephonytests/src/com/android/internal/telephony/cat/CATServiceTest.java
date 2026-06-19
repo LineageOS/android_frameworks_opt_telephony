@@ -31,8 +31,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
 import android.content.BroadcastReceiver;
 import android.content.Intent;
 import android.os.AsyncResult;
@@ -76,6 +78,8 @@ import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
@@ -661,6 +665,200 @@ public class CATServiceTest extends TelephonyTest {
         verify(mSmsController, Mockito.times(1)).sendRawPduForSubscriber(anyInt(),
                 anyString(), anyString(), nullable(String.class), any(byte[].class), any(), any());
         assertEquals(25, cmdPrms.mRawTpdu[1]);
+    }
+
+    @Test
+    public void testSelectItemNpeReproduction() throws Exception {
+        // 1. Mock IconLoader (now public, so we can mock it directly)
+        IconLoader mockIconLoader = mock(IconLoader.class);
+
+        CountDownLatch iconLoaderLatch = new CountDownLatch(1);
+        // Stub loadIcons to return 2 mock bitmaps
+        doAnswer(invocation -> {
+            int[] recordNumbers = invocation.getArgument(0);
+            Message msg = invocation.getArgument(1);
+            Bitmap[] bitmaps = new Bitmap[recordNumbers.length];
+            for (int i = 0; i < bitmaps.length; i++) {
+                bitmaps[i] = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            }
+            msg.obj = bitmaps;
+            msg.sendToTarget();
+            iconLoaderLatch.countDown();
+            return null;
+        }).when(mockIconLoader).loadIcons(any(), any());
+
+        // Inject mock IconLoader
+        replaceInstance(IconLoader.class, "sLoader", null, mockIconLoader);
+
+        // Inject mock IconLoader into CommandParamsFactory
+        java.lang.reflect.Field msgDecoderField =
+                CatService.class.getDeclaredField("mMsgDecoder");
+        msgDecoderField.setAccessible(true);
+        RilMessageDecoder realMsgDecoder =
+                (RilMessageDecoder) msgDecoderField.get(mCatService);
+
+        java.lang.reflect.Field cmdParamsFactoryField =
+                RilMessageDecoder.class.getDeclaredField("mCmdParamsFactory");
+        cmdParamsFactoryField.setAccessible(true);
+        CommandParamsFactory realCmdParamsFactory =
+                (CommandParamsFactory) cmdParamsFactoryField.get(realMsgDecoder);
+
+        replaceInstance(CommandParamsFactory.class, "mIconLoader",
+                realCmdParamsFactory, mockIconLoader);
+
+        // 2. Send malformed SELECT_ITEM APDU
+        // Contains:
+        // - Command Details: Select Item
+        // - Device Identities: SIM to ME
+        // - Alpha ID: "Menu"
+        // - Item 1: Valid (ID 1, "Item1")
+        // - Item 2: Malformed (Length 0)
+        // - Item Icon ID List: 2 icons requested (record 1, record 2)
+        String malformedApdu = "D01E81030124008202818285044D656E758F06014974656D318F009F03000102";
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_PROACTIVE_COMMAND,
+                new AsyncResult(null, malformedApdu, null));
+
+        CountDownLatch broadcastLatch = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            broadcastLatch.countDown();
+            return null;
+        }).when(mContext).sendBroadcastAsUser(any(), any(), any());
+
+        // This should trigger parsing -> icon loading -> setIcon -> NPE (in buggy code)
+        mCatService.handleMessage(msg);
+
+        // Wait for RilMessageDecoder to call loadIcons and post
+        // MSG_ID_LOAD_ICON_DONE to TEST thread
+        assertThat(iconLoaderLatch.await(5000, TimeUnit.MILLISECONDS)).isTrue();
+
+        processAllMessages();
+
+        // Wait for WorkerThread to process MSG_ID_RIL_MSG_DECODED and send broadcast
+        assertThat(broadcastLatch.await(5000, TimeUnit.MILLISECONDS)).isTrue();
+
+        // Assert that the command was successfully broadcasted without NPE
+        ArgumentCaptor<Intent> captorIntent = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(captorIntent.capture(),
+                eq(UserHandle.ALL), eq(AppInterface.STK_PERMISSION));
+
+        Intent broadcastIntent = null;
+        for (Intent intent : captorIntent.getAllValues()) {
+            if (AppInterface.CAT_CMD_ACTION.equals(intent.getAction())) {
+                broadcastIntent = intent;
+                break;
+            }
+        }
+
+        assertNotNull("CAT_CMD_ACTION broadcast was not sent", broadcastIntent);
+        CatCmdMessage cmdMsg = (CatCmdMessage) broadcastIntent.getParcelableExtra("STK CMD");
+        assertNotNull("STK CMD extra is missing", cmdMsg);
+        assertNotNull("Menu is null in CatCmdMessage", cmdMsg.getMenu());
+
+        // The empty placeholder item should be filtered out, leaving exactly 1 valid item
+        assertEquals(1, cmdMsg.getMenu().items.size());
+        Item item = cmdMsg.getMenu().items.get(0);
+        assertNotNull("Menu item is null", item);
+        assertEquals(1, item.id);
+        assertEquals("Item1", item.text);
+        assertNotNull("Icon is missing from item", item.icon);
+    }
+
+    @Test
+    public void testSelectItemEntirelyEmptyMenu() throws Exception {
+        // Send empty menu SELECT_ITEM APDU
+        // Contains:
+        // - Command Details: Select Item (24)
+        // - Device Identities: SIM to ME
+        // - Alpha ID: "Menu"
+        // - Item 1: Malformed/Empty (Length 0)
+        String emptyMenuApdu = "D01181030124008202818285044D656E758F00";
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_PROACTIVE_COMMAND,
+                new AsyncResult(null, emptyMenuApdu, null));
+
+        CountDownLatch broadcastLatch = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            broadcastLatch.countDown();
+            return null;
+        }).when(mContext).sendBroadcastAsUser(any(), any(), any());
+
+        mCatService.handleMessage(msg);
+        processAllMessages();
+
+        // Wait for WorkerThread to process MSG_ID_RIL_MSG_DECODED and send broadcast
+        assertThat(broadcastLatch.await(5000, TimeUnit.MILLISECONDS)).isTrue();
+
+        // Assert that the command was successfully broadcasted without NPE
+        ArgumentCaptor<Intent> captorIntent = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(captorIntent.capture(),
+                eq(UserHandle.ALL), eq(AppInterface.STK_PERMISSION));
+
+        Intent broadcastIntent = null;
+        for (Intent intent : captorIntent.getAllValues()) {
+            if (AppInterface.CAT_CMD_ACTION.equals(intent.getAction())) {
+                broadcastIntent = intent;
+                break;
+            }
+        }
+
+        assertNotNull("CAT_CMD_ACTION broadcast was not sent", broadcastIntent);
+        CatCmdMessage cmdMsg = (CatCmdMessage) broadcastIntent.getParcelableExtra("STK CMD");
+        assertNotNull("STK CMD extra is missing", cmdMsg);
+        assertNotNull("Menu is null in CatCmdMessage", cmdMsg.getMenu());
+
+        // For SELECT_ITEM, the empty placeholder should be filtered out completely,
+        // leaving an empty list (not [null]) to prevent STK App crash.
+        assertEquals(0, cmdMsg.getMenu().items.size());
+    }
+
+    @Test
+    public void testSetUpMenuEntirelyEmptyMenu() throws Exception {
+        // Send empty menu SET_UP_MENU APDU
+        // Contains:
+        // - Command Details: Set Up Menu (25)
+        // - Device Identities: SIM to ME
+        // - Alpha ID: "Menu"
+        // - Item 1: Malformed/Empty (Length 0)
+        String emptyMenuApdu = "D01181030125008202818285044D656E758F00";
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_PROACTIVE_COMMAND,
+                new AsyncResult(null, emptyMenuApdu, null));
+
+        CountDownLatch broadcastLatch = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            broadcastLatch.countDown();
+            return null;
+        }).when(mContext).sendBroadcastAsUser(any(), any(), any());
+
+        mCatService.handleMessage(msg);
+        processAllMessages();
+
+        // Wait for WorkerThread to process MSG_ID_RIL_MSG_DECODED and send broadcast
+        assertThat(broadcastLatch.await(5000, TimeUnit.MILLISECONDS)).isTrue();
+
+        // Assert that the command was successfully broadcasted without NPE
+        ArgumentCaptor<Intent> captorIntent = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(captorIntent.capture(),
+                eq(UserHandle.ALL), eq(AppInterface.STK_PERMISSION));
+
+        Intent broadcastIntent = null;
+        for (Intent intent : captorIntent.getAllValues()) {
+            if (AppInterface.CAT_CMD_ACTION.equals(intent.getAction())) {
+                broadcastIntent = intent;
+                break;
+            }
+        }
+
+        assertNotNull("CAT_CMD_ACTION broadcast was not sent", broadcastIntent);
+        CatCmdMessage cmdMsg = (CatCmdMessage) broadcastIntent.getParcelableExtra("STK CMD");
+        assertNotNull("STK CMD extra is missing", cmdMsg);
+        assertNotNull("Menu is null in CatCmdMessage", cmdMsg.getMenu());
+
+        // For SET_UP_MENU, the empty placeholder item should be replaced with null
+        // to match the AOSP 'remove menu' contract [null]
+        assertEquals(1, cmdMsg.getMenu().items.size());
+        assertThat(cmdMsg.getMenu().items.get(0)).isNull();
     }
 
     private TextMessage createTextMessage() {

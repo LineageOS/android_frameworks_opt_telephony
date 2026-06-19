@@ -136,6 +136,9 @@ public abstract class ValueParser {
             } catch (IndexOutOfBoundsException e) {
                 throw new ResultException(ResultCode.CMD_DATA_NOT_UNDERSTOOD);
             }
+        } else {
+            // Return a placeholder item to preserve 1:1 mapping for icon loading
+            item = new Item(Item.INVALID_ID, "");
         }
 
         return item;

@@ -26,6 +26,9 @@ import android.os.Parcelable;
  * @hide
  */
 public class Item implements Parcelable {
+    /** Invalid item identifier placeholder. */
+    public static final int INVALID_ID = -1;
+
     /** Identifier of the item. */
     public int id;
     /** Text string of the item. */

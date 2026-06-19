@@ -27,15 +27,17 @@ import android.os.Looper;
 import android.os.Message;
 
 import com.android.internal.telephony.uicc.IccFileHandler;
-
+import com.android.internal.annotations.VisibleForTesting;
 import java.util.HashMap;
 
 /**
  * Class for loading icons from the SIM card. Has two states: single, for loading
  * one icon. Multi, for loading icons list.
  *
+ * @hide
  */
-class IconLoader extends Handler {
+@VisibleForTesting
+public class IconLoader extends Handler {
     // members
     private int mState = STATE_SINGLE_ICON;
     private ImageDescriptor mId = null;
@@ -77,7 +79,11 @@ class IconLoader extends Handler {
         mIconsCache = new HashMap<Integer, Bitmap>(50);
     }
 
-    static IconLoader getInstance(Handler caller, IccFileHandler fh) {
+    /**
+     * @hide
+     */
+    @VisibleForTesting
+    public static IconLoader getInstance(Handler caller, IccFileHandler fh) {
         if (sLoader != null) {
             return sLoader;
         }
@@ -89,7 +95,11 @@ class IconLoader extends Handler {
         return null;
     }
 
-    void loadIcons(int[] recordNumbers, Message msg) {
+    /**
+     * @hide
+     */
+    @VisibleForTesting
+    public void loadIcons(int[] recordNumbers, Message msg) {
         if (recordNumbers == null || recordNumbers.length == 0 || msg == null) {
             return;
         }
@@ -102,8 +112,12 @@ class IconLoader extends Handler {
         startLoadingIcon(recordNumbers[0]);
     }
 
+    /**
+     * @hide
+     */
+    @VisibleForTesting
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    void loadIcon(int recordNumber, Message msg) {
+    public void loadIcon(int recordNumber, Message msg) {
         if (msg == null) {
             return;
         }
