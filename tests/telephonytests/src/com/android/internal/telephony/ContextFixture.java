@@ -849,6 +849,7 @@ public class ContextFixture implements TestFixture<Context> {
 
         mDisplayMetrics.density = 2.25f;
         lenient().doReturn(mDisplayMetrics).when(mResources).getDisplayMetrics();
+        mApplicationInfo.packageName = "com.android.internal.telephony";
         mPermissionTable.add(PERMISSION_ENABLE_ALL);
     }
 

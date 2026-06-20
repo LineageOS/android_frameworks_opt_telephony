@@ -20,6 +20,7 @@ import android.compat.annotation.UnsupportedAppUsage;
 import android.os.Build;
 import android.os.Parcel;
 import android.os.Parcelable;
+import java.util.ArrayList;
 
 import com.android.internal.telephony.flags.Flags;
 
@@ -153,8 +154,34 @@ public class CatCmdMessage implements Parcelable {
         mLoadIconFailed =  cmdParams.mLoadIconFailed;
         switch(getCmdType()) {
             case SET_UP_MENU:
+                mMenu = ((SelectItemParams) cmdParams).mMenu;
+                if (mMenu != null && mMenu.items != null) {
+                    // Ensure the list is mutable to avoid UnsupportedOperationException
+                    mMenu.items = new ArrayList<>(mMenu.items);
+                    // If the menu has only one item and it's a placeholder, it represents
+                    // an empty menu (used to remove the menu). Replace it with null to
+                    // match the AOSP contract for "remove menu" commands.
+                    if (mMenu.items.size() == 1 && mMenu.items.get(0) != null
+                            && mMenu.items.get(0).id == Item.INVALID_ID) {
+                        mMenu.items.set(0, null);
+                    } else {
+                        // If there are multiple items, filter out any placeholders
+                        // (malformed items) to preserve 1:1 mapping for icon loading
+                        // while keeping valid items.
+                        mMenu.items.removeIf(item -> item != null && item.id == Item.INVALID_ID);
+                    }
+                }
+                break;
             case SELECT_ITEM:
                 mMenu = ((SelectItemParams) cmdParams).mMenu;
+                if (mMenu != null && mMenu.items != null) {
+                    // Ensure the list is mutable to avoid UnsupportedOperationException
+                    mMenu.items = new ArrayList<>(mMenu.items);
+                    // For SELECT_ITEM, we always filter out placeholders. If the only item
+                    // was a placeholder, it results in an empty list []. This prevents passing
+                    // [null] to the STK App, which would cause a NullPointerException.
+                    mMenu.items.removeIf(item -> item != null && item.id == Item.INVALID_ID);
+                }
                 break;
             case SEND_SMS:
                 /* If cmdParams  is an instanceof SendSMSParams , then it means config value

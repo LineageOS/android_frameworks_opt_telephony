@@ -582,7 +582,6 @@ public abstract class TelephonyTest {
                 .removeTetheringConditionWhenEnablingIndications();
         lenient().doReturn(true).when(mFeatureFlags).enableDataStallRecoveryRandomization();
         lenient().doReturn(true).when(mFeatureFlags).allowNonStandaloneOpportunisticAdsPolicy();
-        lenient().doReturn(true).when(mFeatureFlags).keyCarrier2gToggle();
         lenient().doReturn(true).when(mFeatureFlags).key2gToggleEmergency();
 
         WorkerThread.reset();
