@@ -1013,6 +1013,61 @@ public class SignalStrengthControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testSignalStrengthHistoryLogging() {
+        SignalStrength ss1 = new SignalStrength(
+                new CellSignalStrengthCdma(),
+                new CellSignalStrengthGsm(-60, 0, SignalStrength.INVALID),
+                new CellSignalStrengthWcdma(),
+                new CellSignalStrengthTdscdma(),
+                new CellSignalStrengthLte(),
+                new CellSignalStrengthNr());
+
+        // Initial notification
+        sendSignalStrength(ss1);
+
+        // Change level
+        SignalStrength ss2 = new SignalStrength(
+                new CellSignalStrengthCdma(),
+                new CellSignalStrengthGsm(-90, 0, SignalStrength.INVALID),
+                new CellSignalStrengthWcdma(),
+                new CellSignalStrengthTdscdma(),
+                new CellSignalStrengthLte(),
+                new CellSignalStrengthNr());
+        sendSignalStrength(ss2);
+
+        // Change dBm by 5
+        SignalStrength ss3 = new SignalStrength(
+                new CellSignalStrengthCdma(),
+                new CellSignalStrengthGsm(-95, 0, SignalStrength.INVALID),
+                new CellSignalStrengthWcdma(),
+                new CellSignalStrengthTdscdma(),
+                new CellSignalStrengthLte(),
+                new CellSignalStrengthNr());
+        sendSignalStrength(ss3);
+
+        // Change dBm by < 5 (should NOT log)
+        SignalStrength ss4 = new SignalStrength(
+                new CellSignalStrengthCdma(),
+                new CellSignalStrengthGsm(-96, 0, SignalStrength.INVALID),
+                new CellSignalStrengthWcdma(),
+                new CellSignalStrengthTdscdma(),
+                new CellSignalStrengthLte(),
+                new CellSignalStrengthNr());
+        sendSignalStrength(ss4);
+
+        java.io.StringWriter sw = new java.io.StringWriter();
+        java.io.PrintWriter pw = new java.io.PrintWriter(sw);
+        mSsc.dump(null, pw, null);
+        String dumpOutput = sw.toString();
+
+        // Verify that the history contains ss1, ss2, ss3 but NOT ss4
+        assertThat(dumpOutput).contains("ss=" + ss1.toString());
+        assertThat(dumpOutput).contains("ss=" + ss2.toString());
+        assertThat(dumpOutput).contains("ss=" + ss3.toString());
+        assertThat(dumpOutput).doesNotContain("ss=" + ss4.toString());
+    }
+
+    @Test
     public void testNotifySignalStrengthSubIdChanged() {
         SignalStrength ss = new SignalStrength(
                 new CellSignalStrengthCdma(),
@@ -2429,6 +2484,291 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         // [-138 - 6, -115 - 6, -105 - 6, -95 - 6] -> [-144, -121, -111, -101]
         // Clamped to min RSRP (-140 dBm): [-140, -121, -111, -101]
         assertThat(lteInfo.getThresholds()).isEqualTo(new int[]{-140, -121, -111, -101});
+    }
+
+    @Test
+    public void testIsSignificantChange_levelChanged() {
+        SignalStrength ss1 = mock(SignalStrength.class);
+        SignalStrength ss2 = mock(SignalStrength.class);
+        doReturn(1).when(ss1).getLevel();
+        doReturn(2).when(ss2).getLevel();
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+    }
+
+    @Test
+    public void testIsSignificantChange_dbmChanged() {
+        SignalStrength ss1 = mock(SignalStrength.class);
+        SignalStrength ss2 = mock(SignalStrength.class);
+        doReturn(1).when(ss1).getLevel();
+        doReturn(1).when(ss2).getLevel();
+
+        // dbm change >= 5
+        doReturn(-100).when(ss1).getDbm();
+        doReturn(-95).when(ss2).getDbm();
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // dbm change < 5
+        doReturn(-100).when(ss1).getDbm();
+        doReturn(-96).when(ss2).getDbm();
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isFalse();
+
+        // Transition to/from invalid dbm
+        doReturn(SignalStrength.INVALID).when(ss1).getDbm();
+        doReturn(-100).when(ss2).getDbm();
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        doReturn(-100).when(ss1).getDbm();
+        doReturn(SignalStrength.INVALID).when(ss2).getDbm();
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // Both invalid
+        doReturn(SignalStrength.INVALID).when(ss1).getDbm();
+        doReturn(SignalStrength.INVALID).when(ss2).getDbm();
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isFalse();
+    }
+
+    @Test
+    public void testIsSignificantChange_lteQualityChanged() {
+        SignalStrength ss1 = mock(SignalStrength.class);
+        SignalStrength ss2 = mock(SignalStrength.class);
+        doReturn(1).when(ss1).getLevel();
+        doReturn(1).when(ss2).getLevel();
+        doReturn(-100).when(ss1).getDbm();
+        doReturn(-100).when(ss2).getDbm();
+
+        // LTE RSRQ change >= 5
+        CellSignalStrengthLte lte1 = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 10,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        CellSignalStrengthLte lte2 = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, -5, 10,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        doReturn(List.of(lte1)).when(ss1).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of(lte2)).when(ss2).getCellSignalStrengths(CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // LTE RSSNR change >= 5
+        CellSignalStrengthLte lte3 = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 15,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        doReturn(List.of(lte3)).when(ss2).getCellSignalStrengths(CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // LTE change < 5
+        CellSignalStrengthLte lte4 = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, -9, 14,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        doReturn(List.of(lte4)).when(ss2).getCellSignalStrengths(CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isFalse();
+    }
+
+    @Test
+    public void testIsSignificantChange_nrQualityChanged() {
+        SignalStrength ss1 = mock(SignalStrength.class);
+        SignalStrength ss2 = mock(SignalStrength.class);
+        doReturn(1).when(ss1).getLevel();
+        doReturn(1).when(ss2).getLevel();
+        doReturn(-100).when(ss1).getDbm();
+        doReturn(-100).when(ss2).getDbm();
+
+        // NR SS-RSRQ change >= 5
+        CellSignalStrengthNr nr1 = new CellSignalStrengthNr(
+                SignalStrength.INVALID, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 10);
+        CellSignalStrengthNr nr2 = new CellSignalStrengthNr(SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, SignalStrength.INVALID, -5, 10);
+        doReturn(List.of(nr1)).when(ss1).getCellSignalStrengths(CellSignalStrengthNr.class);
+        doReturn(List.of(nr2)).when(ss2).getCellSignalStrengths(CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // NR SS-SINR change >= 5
+        CellSignalStrengthNr nr3 = new CellSignalStrengthNr(
+                SignalStrength.INVALID, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 15);
+        doReturn(List.of(nr3)).when(ss2).getCellSignalStrengths(CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // NR change < 5
+        CellSignalStrengthNr nr4 = new CellSignalStrengthNr(
+                SignalStrength.INVALID, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, -9, 14);
+        doReturn(List.of(nr4)).when(ss2).getCellSignalStrengths(CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isFalse();
+    }
+
+    @Test
+    public void testIsSignificantChange_ratTransition() {
+        SignalStrength ss1 = mock(SignalStrength.class);
+        SignalStrength ss2 = mock(SignalStrength.class);
+        doReturn(1).when(ss1).getLevel();
+        doReturn(1).when(ss2).getLevel();
+        doReturn(-100).when(ss1).getDbm();
+        doReturn(-100).when(ss2).getDbm();
+
+        CellSignalStrengthLte lte = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 10,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        CellSignalStrengthNr nr = new CellSignalStrengthNr(
+                SignalStrength.INVALID, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 10);
+
+        // LTE transition (has LTE -> no LTE)
+        doReturn(List.of(lte)).when(ss1).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of()).when(ss2).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of()).when(ss1).getCellSignalStrengths(CellSignalStrengthNr.class);
+        doReturn(List.of()).when(ss2).getCellSignalStrengths(CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // LTE transition (no LTE -> has LTE)
+        doReturn(List.of()).when(ss1).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of(lte)).when(ss2).getCellSignalStrengths(CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // NR transition (has NR -> no NR)
+        doReturn(List.of()).when(ss1).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of()).when(ss2).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of(nr)).when(ss1).getCellSignalStrengths(CellSignalStrengthNr.class);
+        doReturn(List.of()).when(ss2).getCellSignalStrengths(CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // NR transition (no NR -> has NR)
+        doReturn(List.of()).when(ss1).getCellSignalStrengths(CellSignalStrengthNr.class);
+        doReturn(List.of(nr)).when(ss2).getCellSignalStrengths(CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+    }
+
+    @Test
+    public void testIsSignificantChange_invalidTransitions() {
+        SignalStrength ss1 = mock(SignalStrength.class);
+        SignalStrength ss2 = mock(SignalStrength.class);
+        doReturn(1).when(ss1).getLevel();
+        doReturn(1).when(ss2).getLevel();
+        doReturn(-100).when(ss1).getDbm();
+        doReturn(-100).when(ss2).getDbm();
+        doReturn(List.of()).when(ss1).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of()).when(ss1).getCellSignalStrengths(CellSignalStrengthNr.class);
+        doReturn(List.of()).when(ss2).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of()).when(ss2).getCellSignalStrengths(CellSignalStrengthNr.class);
+
+        // LTE RSRQ: INVALID -> VALID
+        CellSignalStrengthLte lteInvalidRsrq = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, SignalStrength.INVALID, 10,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        CellSignalStrengthLte lteValidRsrq = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 10,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        doReturn(List.of(lteInvalidRsrq)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        doReturn(List.of(lteValidRsrq)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // LTE RSRQ: VALID -> INVALID
+        doReturn(List.of(lteValidRsrq)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        doReturn(List.of(lteInvalidRsrq)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // LTE RSRQ: INVALID -> INVALID
+        doReturn(List.of(lteInvalidRsrq)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        doReturn(List.of(lteInvalidRsrq)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isFalse();
+
+        // LTE RSSNR: INVALID -> VALID
+        CellSignalStrengthLte lteInvalidRssnr = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        CellSignalStrengthLte lteValidRssnr = new CellSignalStrengthLte(
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 10,
+                SignalStrength.INVALID, SignalStrength.INVALID);
+        doReturn(List.of(lteInvalidRssnr)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        doReturn(List.of(lteValidRssnr)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // LTE RSSNR: VALID -> INVALID
+        doReturn(List.of(lteValidRssnr)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        doReturn(List.of(lteInvalidRssnr)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // LTE RSSNR: INVALID -> INVALID
+        doReturn(List.of(lteInvalidRssnr)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        doReturn(List.of(lteInvalidRssnr)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthLte.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isFalse();
+
+        // Reset LTE to empty for NR tests
+        doReturn(List.of()).when(ss1).getCellSignalStrengths(CellSignalStrengthLte.class);
+        doReturn(List.of()).when(ss2).getCellSignalStrengths(CellSignalStrengthLte.class);
+
+        // NR SS-RSRQ: INVALID -> VALID
+        CellSignalStrengthNr nrInvalidSsRsrq = new CellSignalStrengthNr(
+                SignalStrength.INVALID, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, SignalStrength.INVALID, 10);
+        CellSignalStrengthNr nrValidSsRsrq = new CellSignalStrengthNr(
+                SignalStrength.INVALID, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 10);
+        doReturn(List.of(nrInvalidSsRsrq)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        doReturn(List.of(nrValidSsRsrq)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // NR SS-RSRQ: VALID -> INVALID
+        doReturn(List.of(nrValidSsRsrq)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        doReturn(List.of(nrInvalidSsRsrq)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // NR SS-RSRQ: INVALID -> INVALID
+        doReturn(List.of(nrInvalidSsRsrq)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        doReturn(List.of(nrInvalidSsRsrq)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isFalse();
+
+        // NR SS-SINR: INVALID -> VALID
+        CellSignalStrengthNr nrInvalidSsSinr = new CellSignalStrengthNr(
+                SignalStrength.INVALID, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, SignalStrength.INVALID);
+        CellSignalStrengthNr nrValidSsSinr = new CellSignalStrengthNr(
+                SignalStrength.INVALID, SignalStrength.INVALID,
+                SignalStrength.INVALID, SignalStrength.INVALID, -10, 10);
+        doReturn(List.of(nrInvalidSsSinr)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        doReturn(List.of(nrValidSsSinr)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // NR SS-SINR: VALID -> INVALID
+        doReturn(List.of(nrValidSsSinr)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        doReturn(List.of(nrInvalidSsSinr)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isTrue();
+
+        // NR SS-SINR: INVALID -> INVALID
+        doReturn(List.of(nrInvalidSsSinr)).when(ss1).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        doReturn(List.of(nrInvalidSsSinr)).when(ss2).getCellSignalStrengths(
+                CellSignalStrengthNr.class);
+        assertThat(mSsc.isSignificantChange(ss1, ss2)).isFalse();
+    }
+
+    @Test
+    public void testIsSignificantChange_nullInputs() {
+        SignalStrength ss1 = mock(SignalStrength.class);
+        assertThat(mSsc.isSignificantChange(ss1, null)).isTrue();
+        assertThat(mSsc.isSignificantChange(null, null)).isFalse();
+        assertThat(mSsc.isSignificantChange(null, ss1)).isTrue();
     }
 }
 

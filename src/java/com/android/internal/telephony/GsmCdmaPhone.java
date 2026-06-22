@@ -3905,15 +3905,23 @@ public class GsmCdmaPhone extends Phone {
         try {
             mCallWaitingController.dump(pw);
         } catch (Exception e) {
-            e.printStackTrace();
+            Rlog.e(LOG_TAG, "Exception in dump", e);
         }
         pw.flush();
         try {
             mCellBroadcastConfigTracker.dump(fd, pw, args);
         } catch (Exception e) {
-            e.printStackTrace();
+            Rlog.e(LOG_TAG, "Exception in dump", e);
         }
         pw.flush();
+        if (mSignalStrengthController != null) {
+            try {
+                mSignalStrengthController.dump(fd, pw, args);
+            } catch (Exception e) {
+                Rlog.e(LOG_TAG, "Exception in SignalStrengthController dump", e);
+            }
+            pw.flush();
+        }
     }
 
     @Override
