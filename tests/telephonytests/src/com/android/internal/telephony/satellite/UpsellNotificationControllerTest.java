@@ -59,9 +59,16 @@ import android.os.Looper;
 import android.os.PersistableBundle;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
+import android.telephony.CellIdentityLte;
+import android.telephony.CellInfoLte;
+import android.telephony.NetworkRegistrationInfo;
+import android.telephony.NetworkScan;
+import android.telephony.NetworkScanRequest;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionPlan;
 import android.telephony.TelephonyManager;
+import android.telephony.TelephonyScanManager.NetworkScanCallback;
+import android.telephony.satellite.SatelliteManager;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.util.DisplayMetrics;
@@ -136,8 +143,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         mMockSatelliteController = mock(SatelliteController.class);
 
-        when(mMockSharedPreferences.getBoolean(anyString(), eq(false)))
-                .thenReturn(false);
+        // when(mMockSharedPreferences.getBoolean(anyString(), eq(false)))
+        //         .thenReturn(false);
 
         when(mTelephonyManager.isRadioOn()).thenReturn(true);
         replaceInstance(SatelliteController.class, "sInstance", null, mMockSatelliteController);
@@ -1222,6 +1229,97 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         assertEquals(SUB_ID, testController.mStartSatelliteNetworkScanSubId);
     }
 
+    @Test
+    public void testSatelliteNetworkScan_Oos_Success() throws Exception {
+        logd("testSatelliteNetworkScan_Oos_Success");
+
+        // 1. Setup environment and carrier config
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        // Mock subscription plans to make it eligible
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID))
+                .thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+
+        // Mock carrier config for the helper (so it builds a valid request)
+        PersistableBundle carrierConfigs = new PersistableBundle();
+        PersistableBundle satelliteConfigs = new PersistableBundle();
+        PersistableBundle plmnConfig = new PersistableBundle();
+        plmnConfig.putIntArray(
+                CarrierConfigManager.KEY_SATELLITE_TECHNOLOGY_INT_ARRAY,
+                new int[]{SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN});
+        plmnConfig.putIntArray(
+                CarrierConfigManager.KEY_SATELLITE_SUPPORTED_FREQUENCIES_INT_ARRAY,
+                new int[]{1000, 2000});
+        satelliteConfigs.putPersistableBundle("123456", plmnConfig);
+        carrierConfigs.putPersistableBundle(
+                CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE, satelliteConfigs);
+        doReturn(carrierConfigs).when(mCarrierConfigManager).getConfigForSubId(SUB_ID);
+
+        // Mock getPurchaseCapablePlmns to return the PLMN
+        when(mMockSatelliteController.getPurchaseCapablePlmns(SUB_ID))
+                .thenReturn(List.of("123456"));
+
+        // Mock getSupportedSatelliteServicesForPlmn to return non-empty list for partner PLMN
+        when(mMockSatelliteController.getSupportedSatelliteServicesForPlmn(
+                SUB_ID, "123456"))
+                .thenReturn(List.of(NetworkRegistrationInfo.SERVICE_TYPE_DATA));
+
+        // Mock TelephonyManager.createForSubscriptionId to return itself
+        when(mTelephonyManager.createForSubscriptionId(anyInt())).thenReturn(mTelephonyManager);
+
+        // Mock TelephonyManager.requestNetworkScan to capture the callback
+        ArgumentCaptor<NetworkScanRequest> scanRequestCaptor =
+                ArgumentCaptor.forClass(NetworkScanRequest.class);
+        ArgumentCaptor<NetworkScanCallback> callbackCaptor =
+                ArgumentCaptor.forClass(NetworkScanCallback.class);
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(scanRequestCaptor.capture(),
+                any(Executor.class), callbackCaptor.capture()))
+                .thenReturn(mockNetworkScan);
+
+        // Setup OOS state to trigger complete OOS scan (isTnLimited = false)
+        setupOosServiceState(SUB_ID);
+
+        // 2. Trigger hysteresis timer expiration
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+        processAllMessages();
+
+        // Verify that scan was requested
+        verify(mTelephonyManager).requestNetworkScan(any(), any(), any());
+        assertNotNull(scanRequestCaptor.getValue());
+        assertEquals(NetworkScanRequest.SCAN_TYPE_ONE_SHOT,
+                scanRequestCaptor.getValue().getScanType());
+
+        // 3. Inject real CellInfo results with matching partner PLMN
+        CellIdentityLte cellIdentity = new CellIdentityLte(
+                1, 1, 1, 1, new int[]{}, 0, "123", "456", "alphaLong", "alphaShort",
+                Collections.emptyList(), null);
+        CellInfoLte realCellInfo = new CellInfoLte();
+        realCellInfo.setCellIdentity(cellIdentity);
+
+        NetworkScanCallback capturedCallback = callbackCaptor.getValue();
+        assertNotNull(capturedCallback);
+
+        capturedCallback.onResults(List.of(realCellInfo));
+        processAllMessages();
+
+        // 4. Verify that notification is displayed
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                any(),
+                eq(UserHandle.ALL)
+        );
+
+        // Verify that scan is stopped after finding the network
+        verify(mockNetworkScan).stopScan();
+    }
     public static class TestUpsellNotificationController extends UpsellNotificationController {
         private Intent mLastTargetIntent = null;
         private boolean mIsDebuggable = true;

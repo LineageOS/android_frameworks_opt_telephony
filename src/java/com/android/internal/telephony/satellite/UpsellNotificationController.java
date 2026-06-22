@@ -21,7 +21,6 @@ import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLI
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL;
-import static android.telephony.CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE;
 import static android.telephony.ServiceState.STATE_IN_SERVICE;
 import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 import static android.telephony.TelephonyManager.EXTRA_SUBSCRIPTION_ID;
@@ -47,6 +46,8 @@ import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.telephony.CarrierConfigManager;
+import android.telephony.CellIdentity;
+import android.telephony.CellInfo;
 import android.telephony.NetworkScan;
 import android.telephony.NetworkScanRequest;
 import android.telephony.PersistentLogger;
@@ -54,6 +55,7 @@ import android.telephony.ServiceState;
 import android.telephony.SubscriptionManager;
 import android.telephony.SubscriptionPlan;
 import android.telephony.TelephonyManager;
+import android.telephony.TelephonyScanManager;
 import android.text.TextUtils;
 import android.util.Log;
 
@@ -68,6 +70,7 @@ import com.android.internal.telephony.util.WorkerThread;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -95,6 +98,9 @@ public class UpsellNotificationController extends Handler {
     private final AtomicInteger mActiveDataSubId = new AtomicInteger(INVALID_SUBSCRIPTION_ID);
     private final AtomicBoolean mIsSatelliteUpsellNotificationShowing = new AtomicBoolean(false);
     private final AtomicBoolean mIsWifiConnected = new AtomicBoolean(false);
+    private final AtomicReference<NetworkScan> mActiveNetworkScan = new AtomicReference<>(null);
+    private final AtomicBoolean mIsScanning = new AtomicBoolean(false);
+    private final AtomicInteger mActiveScanSubId = new AtomicInteger(INVALID_SUBSCRIPTION_ID);
     private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
 
     /** Event definitions */
@@ -109,6 +115,9 @@ public class UpsellNotificationController extends Handler {
     private static final int EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED = 9;
     private static final int EVENT_SATELLITE_UPSELL_NOTIFICATION_INIT = 10;
     private static final int EVENT_WIFI_CONNECTIVITY_CHANGED = 11;
+    private static final int EVENT_SATELLITE_UPSELL_NOTIFICATION_SHOW = 12;
+    private static final int EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED = 13;
+    private static final int EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR = 14;
 
     /** Notification constants */
     private static final int NOTIFICATION_ID = SatelliteController.NOTIFICATION_ID;
@@ -269,6 +278,23 @@ public class UpsellNotificationController extends Handler {
                 evaluateSatelliteUpsellNotification();
             }
 
+            case EVENT_SATELLITE_UPSELL_NOTIFICATION_SHOW -> {
+                int subId = msg.arg1;
+                logd("EVENT_SATELLITE_UPSELL_NOTIFICATION_SHOW: subId=" + subId);
+                displaySatelliteUpsellNotification(subId);
+            }
+
+            case EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED -> {
+                logd("EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED");
+                resetScanStates();
+            }
+
+            case EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR -> {
+                int errorCode = msg.arg1;
+                logd("EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR: errorCode=" + errorCode);
+                resetScanStates();
+            }
+
             case EVENT_SCAN_RETRY_TIMER_EXPIRED -> logd("EVENT_SCAN_RETRY_TIMER_EXPIRED");
             default -> loge("Unexpected message: " + msg.what);
         }
@@ -405,8 +431,7 @@ public class UpsellNotificationController extends Handler {
                     KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT,
                     KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_THROTTLE_HOURS_INT,
                     KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_DAILY_COUNT_INT,
-                    KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT,
-                    KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE);
+                    KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT);
 
             if (config == null || config.equals(PersistableBundle.EMPTY)) {
                 config = CarrierConfigManager.getDefaultConfig();
@@ -1031,19 +1056,113 @@ public class UpsellNotificationController extends Handler {
 
     @VisibleForTesting
     protected void startSatelliteNetworkScan(int subId) {
-        logd("startSatelliteNetworkScan: subId=" + subId + " (stub)");
-        logd("startSatelliteNetworkScan: Built scan request: "
-                + SatelliteNetworkScanHelper.buildNetworkRequestForUpsellScan(
-                        mContext, mSatelliteController, subId));
-        // TODO: Request the active network scan using TelephonyManager and
-        // handle the callback results in the next CL.
+        plogd("startSatelliteNetworkScan: subId=" + subId);
+
+        if (mIsScanning.get()) {
+            if (mActiveScanSubId.get() == subId) {
+                logd("startSatelliteNetworkScan: Scan already active for the same subId=" + subId
+                        + ". Keeping it running.");
+                return;
+            }
+            logd("startSatelliteNetworkScan: Scan active for different subId="
+                    + mActiveScanSubId.get() + ". Stopping it first for new subId=" + subId);
+            stopSatelliteNetworkScan();
+        }
+        Optional<NetworkScanRequest> requestOpt =
+                SatelliteNetworkScanHelper.buildNetworkRequestForUpsellScan(
+                        mContext, mSatelliteController, subId);
+        if (!requestOpt.isPresent()) {
+            loge("startSatelliteNetworkScan: Failed to build NetworkScanRequest");
+            return;
+        }
+        NetworkScanRequest request = requestOpt.get();
+
+        try {
+            mActiveScanSubId.set(subId);
+
+            NetworkScan scan = mTelephonyManager.createForSubscriptionId(subId)
+                    .requestNetworkScan(
+                            request,
+                            mExecutor,
+                            mNetworkScanCallback
+                    );
+            if (scan == null) {
+                loge("startSatelliteNetworkScan: requestNetworkScan returned null");
+                resetScanStates();
+            } else {
+                mActiveNetworkScan.set(scan);
+                mIsScanning.set(true);
+                logd("startSatelliteNetworkScan: Scan requested successfully");
+            }
+        } catch (Exception e) {
+            loge("startSatelliteNetworkScan: Exception requesting scan: " + e);
+            resetScanStates();
+        }
     }
 
     @VisibleForTesting
     protected void stopSatelliteNetworkScan() {
-        logd("stopSatelliteNetworkScan (stub)");
+        plogd("stopSatelliteNetworkScan");
+        NetworkScan scan = mActiveNetworkScan.getAndSet(null);
+        if (scan != null) {
+            scan.stopScan();
+        }
+        resetScanStates();
     }
 
+    private void resetScanStates() {
+        mActiveNetworkScan.set(null);
+        mIsScanning.set(false);
+        mActiveScanSubId.set(INVALID_SUBSCRIPTION_ID);
+    }
+
+    private String getPlmnFromCellInfo(CellInfo cellInfo) {
+        if (cellInfo == null) return null;
+        CellIdentity cellIdentity = cellInfo.getCellIdentity();
+        return (cellIdentity != null) ? cellIdentity.getPlmn() : null;
+    }
+
+    private final TelephonyScanManager.NetworkScanCallback mNetworkScanCallback =
+            new TelephonyScanManager.NetworkScanCallback() {
+                @Override
+                public void onResults(List<CellInfo> results) {
+                    post(() -> {
+                        logd("mNetworkScanCallback.onResults: size=" + results.size());
+                        int subId = mActiveScanSubId.get();
+                        if (subId == INVALID_SUBSCRIPTION_ID) {
+                            loge("mNetworkScanCallback.onResults: invalid subId");
+                            return;
+                        }
+
+                        List<String> purchaseCapablePlmns =
+                                mSatelliteController.getPurchaseCapablePlmns(subId);
+
+                        for (CellInfo cellInfo : results) {
+                            String plmn = getPlmnFromCellInfo(cellInfo);
+                            if (!TextUtils.isEmpty(plmn) && purchaseCapablePlmns.contains(plmn)) {
+                                plogd("mNetworkScanCallback.onResults: Found matching PLMN "
+                                        + plmn);
+                                sendMessage(obtainMessage(
+                                        EVENT_SATELLITE_UPSELL_NOTIFICATION_SHOW, subId, 0));
+                                stopSatelliteNetworkScan();
+                                return;
+                            }
+                        }
+                    });
+                }
+
+                @Override
+                public void onComplete() {
+                    sendMessage(obtainMessage(
+                            EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED));
+                }
+
+                @Override
+                public void onError(int errorCode) {
+                    sendMessage(obtainMessage(
+                            EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR, errorCode, 0));
+                }
+            };
     /**
      * Processes the expiration of the stability timer by validating eligibility and
      * triggering either an immediate cancellation of the satellite upsell notification
