@@ -182,14 +182,21 @@ public class UiccCardApplication {
                 //as it might have failed in earlier attempt.
                 if (mAppState == AppState.APPSTATE_READY) {
                     queryFdn();
-                    queryPin1State();
                 }
                 notifyPinLockedRegistrantsIfNeeded(null);
                 notifyReadyRegistrantsIfNeeded(null);
                 notifyDetectedRegistrantsIfNeeded(null);
-            } else {
-                if (mPin1State != oldPin1State)
-                    queryPin1State();
+            }
+
+            // Query PIN1 state if:
+            // 1. App state transitioned to READY (to ensure we have the latest PIN state
+            //    when app is ready)
+            // 2. Or PIN1 state itself changed (to keep our state up-to-date)
+            boolean appTransitionedToReady = (mAppState != oldAppState
+                    && mAppState == AppState.APPSTATE_READY);
+            boolean pin1StateChanged = (mPin1State != oldPin1State);
+            if (appTransitionedToReady || pin1StateChanged) {
+                queryPin1State();
             }
         }
     }

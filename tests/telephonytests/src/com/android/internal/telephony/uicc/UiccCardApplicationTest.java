@@ -21,8 +21,10 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import android.os.AsyncResult;
@@ -34,6 +36,7 @@ import android.testing.TestableLooper;
 import androidx.test.filters.SmallTest;
 
 import com.android.internal.telephony.CommandException;
+import com.android.internal.telephony.CommandsInterface;
 import com.android.internal.telephony.SimulatedCommands;
 import com.android.internal.telephony.TelephonyTest;
 
@@ -237,5 +240,70 @@ public class UiccCardApplicationTest extends TelephonyTest {
         assertEquals(IccCardApplicationStatus.AppState.APPSTATE_READY, mAppState);
         assertEquals(IccCardApplicationStatus.AppState.APPSTATE_READY,
                 mUiccCardApplication.getState());
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdatePinStateDuringAppTransition() {
+        // Initial state: APPSTATE_PIN, PINSTATE_ENABLED_NOT_VERIFIED (set in setUp)
+        // Transition to APPSTATE_SUBSCRIPTION_PERSO and PINSTATE_ENABLED_VERIFIED
+        mUiccCardAppStatus.app_state =
+                IccCardApplicationStatus.AppState.APPSTATE_SUBSCRIPTION_PERSO;
+        mUiccCardAppStatus.pin1 = IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED;
+
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+
+        // Verify queryFacilityLockForApp was called for Pin1 state query due to pin state change
+        verify(mSimulatedCommandsVerifier).queryFacilityLockForApp(
+                eq(CommandsInterface.CB_FACILITY_BA_SIM),
+                eq(""), anyInt(), eq(TAG), (Message) any());
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdatePinStateUnchangedDuringAppTransition() {
+        // App state changes to non-READY state, but PIN state remains unchanged
+        mUiccCardAppStatus.app_state =
+                IccCardApplicationStatus.AppState.APPSTATE_SUBSCRIPTION_PERSO;
+        // pin1 remains PINSTATE_ENABLED_NOT_VERIFIED (same as set up)
+
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+
+        // Verify queryFacilityLockForApp was NOT called
+        verify(mSimulatedCommandsVerifier, never()).queryFacilityLockForApp(
+                any(), any(), anyInt(), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdatePinStateChangedWithoutAppTransition() {
+        // App state remains APPSTATE_PIN, only PIN state changes
+        mUiccCardAppStatus.pin1 = IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED;
+
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+
+        // Verify queryFacilityLockForApp was called
+        verify(mSimulatedCommandsVerifier).queryFacilityLockForApp(
+                eq(CommandsInterface.CB_FACILITY_BA_SIM),
+                eq(""), anyInt(), eq(TAG), (Message) any());
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdateAppTransitionToReadyWithoutPinStateChange() {
+        // App state transitions to READY, PIN state remains unchanged
+        mUiccCardAppStatus.app_state = IccCardApplicationStatus.AppState.APPSTATE_READY;
+        // pin1 remains PINSTATE_ENABLED_NOT_VERIFIED (same as set up)
+
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+
+        // Verify queryFacilityLockForApp was called
+        verify(mSimulatedCommandsVerifier).queryFacilityLockForApp(
+                eq(CommandsInterface.CB_FACILITY_BA_SIM),
+                eq(""), anyInt(), eq(TAG), (Message) any());
     }
 }
