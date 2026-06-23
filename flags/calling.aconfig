@@ -173,6 +173,17 @@ flag {
     }
 }
 
+# OWNER=breadley TARGET=26Q4
+flag {
+    name: "map_cs_remote_hold_events"
+    namespace: "telephony"
+    description: "Map CS remote hold supplementary service notifications to standard Telecom connection events."
+    bug: "514828147"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=tgunn TARGET=26Q3
 flag {
     name: "propagate_conference_video_state_to_participants"

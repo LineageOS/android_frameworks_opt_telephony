@@ -1831,7 +1831,9 @@ public class ImsPhoneConnection extends Connection implements
      */
     public void setRemotelyHeld() {
         mIsHeldByRemote = true;
-        onConnectionEvent(android.telecom.Connection.EVENT_CALL_REMOTELY_HELD, null);
+        if (!com.android.internal.telephony.flags.Flags.mapCsRemoteHoldEvents()) {
+            onConnectionEvent(android.telecom.Connection.EVENT_CALL_REMOTELY_HELD, null);
+        }
     }
 
     /**
@@ -1839,7 +1841,9 @@ public class ImsPhoneConnection extends Connection implements
      */
     public void setRemotelyUnheld() {
         mIsHeldByRemote = false;
-        onConnectionEvent(android.telecom.Connection.EVENT_CALL_REMOTELY_UNHELD, null);
+        if (!com.android.internal.telephony.flags.Flags.mapCsRemoteHoldEvents()) {
+            onConnectionEvent(android.telecom.Connection.EVENT_CALL_REMOTELY_UNHELD, null);
+        }
     }
 
     /**
