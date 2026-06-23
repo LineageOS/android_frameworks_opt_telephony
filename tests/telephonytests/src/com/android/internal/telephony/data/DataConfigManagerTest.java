@@ -722,4 +722,30 @@ public class DataConfigManagerTest extends TelephonyTest {
         assertThat(mDataConfigManagerUT.shouldIgnoreNetworkSuggestedRetry(
                 DataFailCause.SERVICE_OPTION_NOT_SUBSCRIBED)).isFalse();
     }
+
+    @Test
+    public void testUpdateVopsConfig() {
+        mBundle.putIntArray(
+                CarrierConfigManager.Ims.KEY_IMS_PDN_ENABLED_IN_NO_VOPS_SUPPORT_INT_ARRAY,
+                new int[] { CarrierConfigManager.Ims.NETWORK_TYPE_HOME });
+        mDataConfigManagerUT.sendEmptyMessage(1/*EVENT_CARRIER_CONFIG_CHANGED*/);
+        processAllMessages();
+
+        assertThat(mDataConfigManagerUT.allowBringUpNetworkInNonVops(
+                android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_HOME)).isTrue();
+        assertThat(mDataConfigManagerUT.allowBringUpNetworkInNonVops(
+                android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING)).isFalse();
+
+        // Update with new values to test clearing
+        mBundle.putIntArray(
+                CarrierConfigManager.Ims.KEY_IMS_PDN_ENABLED_IN_NO_VOPS_SUPPORT_INT_ARRAY,
+                new int[] { CarrierConfigManager.Ims.NETWORK_TYPE_ROAMING });
+        mDataConfigManagerUT.sendEmptyMessage(1/*EVENT_CARRIER_CONFIG_CHANGED*/);
+        processAllMessages();
+
+        assertThat(mDataConfigManagerUT.allowBringUpNetworkInNonVops(
+                android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_HOME)).isFalse();
+        assertThat(mDataConfigManagerUT.allowBringUpNetworkInNonVops(
+                android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING)).isTrue();
+    }
 }
