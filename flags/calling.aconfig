@@ -212,6 +212,7 @@ flag {
     namespace: "telephony"
     description: "Restrict call forwarding USSD requests only to privileged apps"
     bug: "519776902"
+    is_exported: true
     metadata {
         purpose: PURPOSE_BUGFIX
     }
