@@ -32,10 +32,9 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
-import android.annotation.NonNull;
 import android.os.Looper;
-import android.os.Message;
 import android.os.PersistableBundle;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.TelephonyManager;
 import android.testing.AndroidTestingRunner;
@@ -51,6 +50,7 @@ import com.android.internal.telephony.subscription.SubscriptionManagerService;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -58,12 +58,12 @@ import org.mockito.Mockito;
 
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class DataSettingsManagerTest extends TelephonyTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     private static final String DATA_ROAMING_IS_USER_SETTING = "data_roaming_is_user_setting_key1";
 
     // Mocked
@@ -77,6 +77,7 @@ public class DataSettingsManagerTest extends TelephonyTest {
     public void setUp() throws Exception {
         logd("DataSettingsManagerTest +Setup!");
         super.setUp(getClass().getSimpleName());
+        doReturn(mContext).when(mContext).createDeviceProtectedStorageContext();
         mMockedDataSettingsManagerCallback = Mockito.mock(DataSettingsManagerCallback.class);
         mBundle = mContextFixture.getCarrierConfigBundle();
         mMockDataServiceManagers = List.of(
@@ -98,6 +99,7 @@ public class DataSettingsManagerTest extends TelephonyTest {
         mDataSettingsManagerUT = new DataSettingsManager(mPhone, mDataNetworkController,
                 mMockDataServiceManagerSparseArray,
                 mFeatureFlags, Looper.myLooper(), mMockedDataSettingsManagerCallback);
+        doReturn(mDataSettingsManagerUT).when(mPhone).getDataSettingsManager();
         logd("DataSettingsManagerTest -Setup!");
     }
 
@@ -450,5 +452,150 @@ public class DataSettingsManagerTest extends TelephonyTest {
         mMockDataServiceManagers.forEach(mockDataServiceManager -> {
             verify(mockDataServiceManager, times(1)).notifyUserDataEnabled(anyBoolean(), isNull());
         });
+    }
+
+    @Test
+    public void testDevicePolicyDataEnabled() {
+        mSetFlagsRule.enableFlags(
+                android.app.admin.flags.Flags.FLAG_POLICY_STREAMLINING_CELLULAR_DATA_USAGE);
+        SparseArray<DataServiceManager> dataServiceManagerSparseArray = new SparseArray<>();
+        dataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                mMockedWwanDataServiceManager);
+        dataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                mMockedWlanDataServiceManager);
+        mDataSettingsManagerUT = new DataSettingsManager(mPhone, mDataNetworkController,
+                dataServiceManagerSparseArray,
+                mFeatureFlags, Looper.myLooper(), mMockedDataSettingsManagerCallback);
+        doReturn(mDataSettingsManagerUT).when(mPhone).getDataSettingsManager();
+        android.provider.Settings.Global.putInt(mContext.getContentResolver(),
+                android.provider.Settings.Global.DEVICE_PROVISIONED, 1);
+
+        // Enable other reasons by default
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_USER, true, "");
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_POLICY, true, "");
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_CARRIER, true, "");
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_THERMAL, true, "");
+        processAllMessages();
+
+        // Verify data is enabled initially
+        assertTrue(mDataSettingsManagerUT.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
+
+        // Disable by Device Policy
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY,
+                false, "callingPackage");
+        processAllMessages();
+
+        // Verify data is disabled
+        assertFalse(mDataSettingsManagerUT.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
+
+        // Re-enable by Device Policy
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY,
+                true, "callingPackage");
+        processAllMessages();
+
+        // Verify data is enabled again
+        assertTrue(mDataSettingsManagerUT.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
+    }
+
+    @Test
+    public void testDevicePolicyDataEnabled_flagDisabled_noEffect() {
+        mSetFlagsRule.disableFlags(
+                android.app.admin.flags.Flags.FLAG_POLICY_STREAMLINING_CELLULAR_DATA_USAGE);
+
+        // Enable other reasons by default
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_USER, true, "");
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_POLICY, true, "");
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_CARRIER, true, "");
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_THERMAL, true, "");
+        processAllMessages();
+
+        // Verify data is enabled initially
+        assertTrue(mDataSettingsManagerUT.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
+
+        // Try to disable by Device Policy (should have no effect since flag is false)
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY,
+                false, "callingPackage");
+        processAllMessages();
+
+        // Verify data is STILL enabled
+        assertTrue(mDataSettingsManagerUT.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
+    }
+
+    @Test
+    public void testDevicePolicyDataEnabled_multiSim_propagationAndSync() throws Exception {
+        mSetFlagsRule.enableFlags(
+                android.app.admin.flags.Flags.FLAG_POLICY_STREAMLINING_CELLULAR_DATA_USAGE);
+        SparseArray<DataServiceManager> mockDataServiceManagerSparseArray = new SparseArray<>();
+        mockDataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                mMockedWwanDataServiceManager);
+        mockDataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                mMockedWlanDataServiceManager);
+        mDataSettingsManagerUT = new DataSettingsManager(mPhone, mDataNetworkController,
+                mockDataServiceManagerSparseArray,
+                mFeatureFlags, Looper.myLooper(), mMockedDataSettingsManagerCallback);
+        doReturn(mDataSettingsManagerUT).when(mPhone).getDataSettingsManager();
+        doReturn(0).when(mPhone).getPhoneId();
+        android.provider.Settings.Global.putInt(mContext.getContentResolver(),
+                android.provider.Settings.Global.DEVICE_PROVISIONED, 1);
+
+        // Mock 2nd phone for slot 1 (phoneId=1, subId=2)
+        Phone phone2 = Mockito.mock(Phone.class);
+        doReturn(1).when(phone2).getPhoneId();
+        doReturn(2).when(phone2).getSubId();
+        doReturn(mContext).when(phone2).getContext();
+        doReturn(mCT).when(phone2).getCallTracker();
+        doReturn(mDataNetworkController).when(phone2).getDataNetworkController();
+
+        doReturn(new SubscriptionInfoInternal.Builder().setId(2).build())
+                .when(mSubscriptionManagerService).getSubscriptionInfoInternal(2);
+
+        mPhones = new Phone[] {mPhone, phone2};
+        replaceInstance(PhoneFactory.class, "sPhones", null, mPhones);
+        DataSettingsManagerCallback mockedCallback2 =
+                Mockito.mock(DataSettingsManagerCallback.class);
+
+        DataSettingsManager dataSettingsManager2 = new DataSettingsManager(
+                phone2, mDataNetworkController, mockDataServiceManagerSparseArray,
+                mFeatureFlags, Looper.myLooper(), mockedCallback2);
+        doReturn(dataSettingsManager2).when(phone2).getDataSettingsManager();
+
+        // Verify both are enabled initially
+        assertTrue(mDataSettingsManagerUT.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
+        assertTrue(dataSettingsManager2.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
+
+        // Disable by Device Policy on slot 0
+        mDataSettingsManagerUT.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY,
+                false, "callingPackage");
+        processAllMessages();
+
+        // Verify that slot 0 is disabled AND slot 1 is automatically disabled (propagated)
+        assertFalse(mDataSettingsManagerUT.isDataEnabledForReason(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY));
+        assertFalse(dataSettingsManager2.isDataEnabledForReason(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY));
+
+        assertFalse(mDataSettingsManagerUT.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
+        assertFalse(dataSettingsManager2.isDataEnabled(
+                android.telephony.data.ApnSetting.TYPE_DEFAULT));
     }
 }

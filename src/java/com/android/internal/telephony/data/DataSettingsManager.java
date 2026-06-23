@@ -18,6 +18,7 @@ package com.android.internal.telephony.data;
 
 import android.annotation.CallbackExecutor;
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.content.ContentResolver;
 import android.content.SharedPreferences;
 import android.os.Handler;
@@ -31,7 +32,6 @@ import android.telephony.CarrierConfigManager;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.TelephonyManager.MobileDataPolicy;
-import android.telephony.TelephonyRegistryManager;
 import android.telephony.data.ApnSetting;
 import android.telephony.data.ApnSetting.ApnType;
 import android.text.TextUtils;
@@ -71,6 +71,9 @@ import java.util.stream.Collectors;
 public class DataSettingsManager extends Handler {
     /** Invalid mobile data policy **/
     private static final int INVALID_MOBILE_DATA_POLICY = -1;
+
+    private static final String PREF_NAME = "mobile_data_policy";
+    private static final String KEY_DEVICE_POLICY_DATA_ENABLED = "device_policy_data_enabled";
 
     /** Event for call state changed. */
     private static final int EVENT_CALL_STATE_CHANGED = 2;
@@ -116,6 +119,10 @@ public class DataSettingsManager extends Handler {
 
     /** Mapping of {@link TelephonyManager.DataEnabledReason} to data enabled values. */
     private final Map<Integer, Boolean> mDataEnabledSettings = new ArrayMap<>();
+
+    /** Device protected shared preferences. */
+    @Nullable
+    private SharedPreferences mDeviceProtectedSharedPreferences;
 
     /**
      * Flag indicating whether data is allowed or not for the device.
@@ -211,6 +218,10 @@ public class DataSettingsManager extends Handler {
         mDataEnabledSettings.put(TelephonyManager.DATA_ENABLED_REASON_POLICY, true);
         mDataEnabledSettings.put(TelephonyManager.DATA_ENABLED_REASON_CARRIER, true);
         mDataEnabledSettings.put(TelephonyManager.DATA_ENABLED_REASON_THERMAL, true);
+        if (android.app.admin.flags.Flags.policyStreamliningCellularDataUsage()) {
+            mDataEnabledSettings.put(TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY,
+                    getDevicePolicyDataEnabled());
+        }
 
         // Instead of calling onInitialize directly from the constructor, send the event.
         // The reason is that getImsPhone is null when we are still in the constructor here.
@@ -240,6 +251,11 @@ public class DataSettingsManager extends Handler {
                         break;
                     case TelephonyManager.DATA_ENABLED_REASON_THERMAL:
                         setThermalDataEnabled(enabled, callingPackage);
+                        break;
+                    case TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY:
+                        if (android.app.admin.flags.Flags.policyStreamliningCellularDataUsage()) {
+                            setDevicePolicyDataEnabled(enabled, callingPackage);
+                        }
                         break;
                     default:
                         log("Cannot set data enabled for reason: "
@@ -410,7 +426,7 @@ public class DataSettingsManager extends Handler {
         if (reason == TelephonyManager.DATA_ENABLED_REASON_USER) {
             return isUserDataEnabled();
         } else {
-            return mDataEnabledSettings.get(reason);
+            return mDataEnabledSettings.getOrDefault(reason, true);
         }
     }
 
@@ -514,8 +530,14 @@ public class DataSettingsManager extends Handler {
             // Check if we should temporarily enable data based on mobile data policy.
             boolean isDataEnabledOverridden = isDataEnabledOverriddenForApn(apnType);
 
+            boolean devicePolicyDataEnabled = true;
+            if (android.app.admin.flags.Flags.policyStreamliningCellularDataUsage()) {
+                devicePolicyDataEnabled = mDataEnabledSettings.getOrDefault(
+                        TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY, true);
+            }
 
             return ((userDataEnabled || isDataEnabledOverridden)
+                    && devicePolicyDataEnabled
                     && mDataEnabledSettings.get(TelephonyManager.DATA_ENABLED_REASON_POLICY)
                     && mDataEnabledSettings.get(TelephonyManager.DATA_ENABLED_REASON_CARRIER)
                     && mDataEnabledSettings.get(TelephonyManager.DATA_ENABLED_REASON_THERMAL));
@@ -611,6 +633,56 @@ public class DataSettingsManager extends Handler {
             updateDataEnabledAndNotify(TelephonyManager.DATA_ENABLED_REASON_THERMAL,
                     callingPackage, false);
         }
+    }
+
+    /**
+     * Enable or disable data by device policy.
+     * @param enabled {@code true} to enable policy data and {@code false} to disable.
+     * @param callingPackage The package that changed the data enabled state.
+     */
+    private void setDevicePolicyDataEnabled(boolean enabled, String callingPackage) {
+        if (mDataEnabledSettings.getOrDefault(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY, true) != enabled) {
+            logl("DATA_ENABLED_REASON_DEVICE_POLICY changed to " + enabled
+                    + ", callingPackage=" + callingPackage);
+            mDataEnabledSettings.put(
+                    TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY, enabled);
+            SharedPreferences sp = getDeviceProtectedSharedPreferences();
+            if (sp != null) {
+                sp.edit().putBoolean(KEY_DEVICE_POLICY_DATA_ENABLED, enabled).apply();
+            }
+            updateDataEnabledAndNotify(TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY,
+                    callingPackage, false);
+
+            // Propagate to other slots to enforce device-wide policy
+            for (Phone phone : PhoneFactory.getPhones()) {
+                if (phone != null && phone.getPhoneId() != mPhone.getPhoneId()
+                        && phone.getDataSettingsManager() != null) {
+                    phone.getDataSettingsManager().setDataEnabled(
+                            TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY,
+                            enabled, callingPackage);
+                }
+            }
+        }
+    }
+
+    @Nullable
+    private SharedPreferences getDeviceProtectedSharedPreferences() {
+        if (mDeviceProtectedSharedPreferences == null) {
+            try {
+                mDeviceProtectedSharedPreferences = mPhone.getContext()
+                        .createDeviceProtectedStorageContext()
+                        .getSharedPreferences(PREF_NAME, android.content.Context.MODE_PRIVATE);
+            } catch (Exception e) {
+                log("Failed to create device protected storage context: " + e);
+            }
+        }
+        return mDeviceProtectedSharedPreferences;
+    }
+
+    private boolean getDevicePolicyDataEnabled() {
+        SharedPreferences sp = getDeviceProtectedSharedPreferences();
+        return sp != null ? sp.getBoolean(KEY_DEVICE_POLICY_DATA_ENABLED, true) : true;
     }
 
     /**
@@ -908,6 +980,7 @@ public class DataSettingsManager extends Handler {
             case TelephonyManager.DATA_ENABLED_REASON_CARRIER -> "CARRIER";
             case TelephonyManager.DATA_ENABLED_REASON_THERMAL -> "THERMAL";
             case TelephonyManager.DATA_ENABLED_REASON_OVERRIDE -> "OVERRIDE";
+            case TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY -> "DEVICE_POLICY";
             default -> "UNKNOWN";
         };
     }
