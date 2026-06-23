@@ -855,13 +855,15 @@ public class DataConfigManager extends Handler {
      * Update the voice over PS related config from the carrier config.
      */
     private synchronized void updateVopsConfig() {
-            mShouldKeepNetworkUpInNonVops = mCarrierConfig.getBoolean(CarrierConfigManager
-                    .Ims.KEY_KEEP_PDN_UP_IN_NO_VOPS_BOOL);
-            int[] allowedNetworkTypes = mCarrierConfig.getIntArray(
-                    CarrierConfigManager.Ims.KEY_IMS_PDN_ENABLED_IN_NO_VOPS_SUPPORT_INT_ARRAY);
-            if (allowedNetworkTypes != null) {
-                Arrays.stream(allowedNetworkTypes).forEach(mEnabledVopsNetworkTypesInNonVops::add);
-            }
+        mShouldKeepNetworkUpInNonVops = mCarrierConfig.getBoolean(
+                CarrierConfigManager.Ims.KEY_KEEP_PDN_UP_IN_NO_VOPS_BOOL);
+
+        mEnabledVopsNetworkTypesInNonVops.clear();
+        int[] allowedNetworkTypes = mCarrierConfig.getIntArray(
+                CarrierConfigManager.Ims.KEY_IMS_PDN_ENABLED_IN_NO_VOPS_SUPPORT_INT_ARRAY);
+        if (allowedNetworkTypes != null) {
+            Arrays.stream(allowedNetworkTypes).forEach(mEnabledVopsNetworkTypesInNonVops::add);
+        }
     }
 
     /**
