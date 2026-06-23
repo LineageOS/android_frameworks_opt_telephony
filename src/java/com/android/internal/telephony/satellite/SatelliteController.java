@@ -4791,7 +4791,15 @@ public class SatelliteController extends Handler {
         return getCarrierPlmnList(subId);
     }
 
-    private int getCarrierRoamingNtnConnectTypeForPlmn(int subId, String plmn) {
+    /**
+     * Gets the carrier roaming non-terrestrial network (NTN) connection type for a
+     * specific PLMN.
+     *
+     * @param subId The subscription ID.
+     * @param plmn The PLMN string.
+     * @return The NTN connection type.
+     */
+    public int getCarrierRoamingNtnConnectTypeForPlmn(int subId, String plmn) {
         plogd("getCarrierRoamingNtnConnectTypeForPlmn: subId=" + subId + ", plmn=" + plmn);
         // get from configupdater
         int ntnConnectTypePerPlmnViaConfigUpdater =
@@ -4821,7 +4829,14 @@ public class SatelliteController extends Handler {
                         CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN);
     }
 
-    private int getEmergencyCallToSatelliteHandoverTypeForPlmn(int subId, String plmn) {
+    /**
+     * Gets the emergency call-to-satellite handover type for a specific PLMN.
+     *
+     * @param subId The subscription ID.
+     * @param plmn The PLMN string.
+     * @return The handover type.
+     */
+    public int getEmergencyCallToSatelliteHandoverTypeForPlmn(int subId, String plmn) {
         plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: subId=" + subId + ", plmn=" + plmn);
         // get from configupdater
         int handoverTypePerPlmnViaConfigUpdater =
@@ -5075,7 +5090,15 @@ public class SatelliteController extends Handler {
         return config.isEmergencyMessagingSupportedBySubId(subId);
     }
 
-    private boolean isSatelliteEmergencyMessagingSupportedViaCarrier(int subId) {
+    /**
+     * Checks if satellite emergency messaging is supported via the carrier for a
+     * given subscription.
+     *
+     * @param subId The subscription ID.
+     * @return {@code true} if emergency messaging is supported, {@code false}
+     *         otherwise.
+     */
+    public boolean isSatelliteEmergencyMessagingSupportedViaCarrier(int subId) {
         if (!isSatelliteSupportedViaCarrier(subId)) {
             return false;
         }
@@ -8506,7 +8529,13 @@ public class SatelliteController extends Handler {
         return mLastNotifiedNtnEligibility.get();
     }
 
-    private long getSatelliteConnectionHysteresisTimeMillis(int subId) {
+    /**
+     * Gets the satellite connection hysteresis time in milliseconds.
+     *
+     * @param subId The subscription ID.
+     * @return The hysteresis time in milliseconds.
+     */
+    public long getSatelliteConnectionHysteresisTimeMillis(int subId) {
         SatelliteConfig satelliteConfig = getSatelliteConfig();
         if (satelliteConfig != null) {
             Integer hysteresisSec = satelliteConfig.getConnectHysteresisSecBySubId(subId);
