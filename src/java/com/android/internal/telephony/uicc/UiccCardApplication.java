@@ -39,6 +39,7 @@ import com.android.telephony.Rlog;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.Objects;
 
 /**
  * @hide
@@ -69,7 +70,7 @@ public class UiccCardApplication {
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private final Object  mLock = new Object();
-    private UiccProfile   mUiccProfile; //parent
+    private final UiccProfile   mUiccProfile; //parent
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private AppState      mAppState;
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
@@ -114,7 +115,7 @@ public class UiccCardApplication {
             @NonNull IccCardApplicationStatus as, @NonNull Context c, @NonNull CommandsInterface ci,
             @NonNull FeatureFlags flags) {
         mFeatureFlags = flags;
-        mUiccProfile = uiccProfile;
+        mUiccProfile = Objects.requireNonNull(uiccProfile, "uiccProfile must not be null");
         mAppState = as.app_state;
         mAppType = as.app_type;
         mAuthContext = getAuthContext(mAppType);
@@ -700,12 +701,16 @@ public class UiccCardApplication {
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public PinState getPin1State() {
+        boolean pin1Replaced;
+        PinState pin1State;
         synchronized (mLock) {
-            if (mPin1Replaced) {
-                return mUiccProfile.getUniversalPinState();
-            }
-            return mPin1State;
+            pin1Replaced = mPin1Replaced;
+            pin1State = mPin1State;
         }
+        if (pin1Replaced) {
+            return mUiccProfile.getUniversalPinState();
+        }
+        return pin1State;
     }
 
     @UnsupportedAppUsage
