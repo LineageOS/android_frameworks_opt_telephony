@@ -1192,6 +1192,16 @@ public class ImsPhoneTest extends TelephonyTest {
 
         verify(mSubscriptionManagerService, never()).setNumberFromIms(anyInt(), anyString());
 
+        clearInvocations(mSubscriptionManagerService);
+
+        // 5. Malformed phone number (sip:@) : not set.
+        associatedUris = new Uri[] {
+                Uri.parse("sip:@")
+        };
+        mImsPhoneUT.setPhoneNumberForSourceIms(associatedUris);
+
+        verify(mSubscriptionManagerService, never()).setNumberFromIms(anyInt(), anyString());
+
         // Clean up
         mContextFixture.addCallingOrSelfPermission("");
     }
