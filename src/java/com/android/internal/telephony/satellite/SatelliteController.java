@@ -4874,7 +4874,7 @@ public class SatelliteController extends Handler {
             return result;
         }
         List<String> allCarrierPlmns = getSatellitePlmnsForCarrier(subId);
-        int carrierRoamingNtnConnectType = getCarrierRoamingNtnConnectType(subId);
+        int carrierRoamingNtnConnectType = getGlobalCarrierRoamingNtnConnectType(subId);
         if (carrierRoamingNtnConnectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL) {
             return allCarrierPlmns;
         } else if (carrierRoamingNtnConnectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID) {
@@ -4889,6 +4889,12 @@ public class SatelliteController extends Handler {
         }
         return result;
     }
+
+    private int getGlobalCarrierRoamingNtnConnectType(int subId) {
+        return getConfigForSubId(subId).getInt(
+                    KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
+    }
+
 
     /**
      *  checks if data service is allowed, to add part of list of services supported by satellite

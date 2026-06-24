@@ -102,6 +102,7 @@ import android.util.RecurrenceRule;
 import com.android.internal.R;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CarrierResolver;
+import com.android.internal.telephony.ICarrierPresetSimPinCallback;
 import com.android.internal.telephony.ISetOpportunisticDataCallback;
 import com.android.internal.telephony.ISub;
 import com.android.internal.telephony.IccCard;
@@ -165,6 +166,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -505,6 +507,9 @@ public class SubscriptionManagerService extends ISub.Stub {
 
     /** Vendor API level from system property. */
     private final int mVendorApiLevel;
+
+    /** A database of default SIM PINs. */
+    private CarrierPresetPinDatabase mCarrierPresetPinDatabase;
 
     /**
      * {@code true} if a user profile can only see the SIMs associated with it, unless it possesses
@@ -951,6 +956,8 @@ public class SubscriptionManagerService extends ISub.Stub {
                         notifySubscriptionChanged(subId);
                     }
                 });
+
+        mCarrierPresetPinDatabase = new CarrierPresetPinDatabase(mContext, dbLooper);
 
         // Broadcast sub Id on service initialized.
         broadcastSubId(TelephonyIntents.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED,
@@ -6553,6 +6560,39 @@ public class SubscriptionManagerService extends ISub.Stub {
             }
         }
         return false;
+    }
+
+    @Override
+    @EnforcePermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE)
+    public void getCarrierPresetSimPin(int subId, @NonNull ICarrierPresetSimPinCallback callback) {
+        getCarrierPresetSimPin_enforcePermission();
+        if (callback == null) {
+            return;
+        }
+        SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternal(subId);
+
+        try {
+            if (subInfo == null) {
+                callback.onResult(null);
+                return;
+            }
+        } catch (RemoteException ex) {
+            loge("RemoteException while providing carrier-preset PIN" + ex);
+            return;
+        }
+
+        mCarrierPresetPinDatabase.getPresetPin(subInfo.getCarrierId(),
+                new Consumer<String>() {
+                    @Override
+                    public void accept(String pin) {
+                        try {
+                            callback.onResult(pin);
+                        } catch (RemoteException ex) {
+                            loge("RemoteException while providing carrier-preset PIN" + ex);
+                        }
+                    }
+                });
     }
 
     private boolean hasNativeRulesPrivileges(

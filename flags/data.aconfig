@@ -109,15 +109,6 @@ flag {
     }
 }
 
-# OWNER=hongbozeng TARGET=26Q2
-flag {
-  name: "remove_tethering_condition_when_enabling_indications"
-  namespace: "telephony"
-  description: "Remove tethering condition when enabling indications"
-  bug:"455450987"
-}
-
-
 # OWNER=ysnam TARGET=26Q3
 flag {
   name: "allow_non_standalone_opportunistic_ads_policy"

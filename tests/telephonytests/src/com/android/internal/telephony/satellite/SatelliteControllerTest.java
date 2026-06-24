@@ -10366,7 +10366,37 @@ public class SatelliteControllerTest extends TelephonyTest {
         invokeCarrierConfigChanged();
         manualPlmns = mSatelliteControllerUT.getManualConnectSatellitePlmnsForCarrier(SUB_ID);
         assertTrue(manualPlmns.isEmpty());
+
+        // Case 5: Hybrid connection type with vzwAstSkyloFallback enabled and last connected
+        // to manual PLMN.
+        doReturn(true).when(mFeatureFlags).systemSelectionSpecifierEnhancement();
+        doReturn(true).when(mFeatureFlags).vzwAstSkyloFallback();
+        mCarrierConfigBundle.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+        invokeCarrierConfigChanged();
+
+        SatellitePerPlmnConfiguration registeredManualPlmnConfig =
+                new SatellitePerPlmnConfiguration();
+        registeredManualPlmnConfig.plmn = plmn5;
+        registeredManualPlmnConfig.connectType =
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL;
+        mSatelliteControllerUT.mSatellitePerPlmnConfiguration = registeredManualPlmnConfig;
+
+        manualPlmns = mSatelliteControllerUT.getManualConnectSatellitePlmnsForCarrier(SUB_ID);
+        // The framework should filter PLMNs using global HYBRID connect type, returning only
+        // manual PLMNs. plmn2 (auto) should be excluded.
+        assertEquals(4, manualPlmns.size());
+        assertTrue(manualPlmns.contains(plmn1));
+        assertFalse(manualPlmns.contains(plmn2));
+        assertTrue(manualPlmns.contains(plmn3));
+        assertTrue(manualPlmns.contains(plmn4));
+        assertTrue(manualPlmns.contains(plmn5));
+
+        // Cleanup
+        mSatelliteControllerUT.mSatellitePerPlmnConfiguration = null;
     }
+
+
 
     @Test
     public void testGetSatelliteMessageTrigger() {

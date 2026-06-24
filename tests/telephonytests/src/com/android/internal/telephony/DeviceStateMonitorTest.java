@@ -84,7 +84,6 @@ public class DeviceStateMonitorTest extends TelephonyTest {
             | IndicationFilter.REGISTRATION_FAILURE
             | IndicationFilter.BARRING_INFO;
 
-    private static final int INDICATION_FILTERS_WHEN_TETHERING_ON = INDICATION_FILTERS_ALL;
     private static final int INDICATION_FILTERS_WHEN_CHARGING = INDICATION_FILTERS_ALL;
     private static final int INDICATION_FILTERS_WHEN_SCREEN_ON = INDICATION_FILTERS_ALL;
 
@@ -134,13 +133,13 @@ public class DeviceStateMonitorTest extends TelephonyTest {
             IndicationFilter.SIGNAL_STRENGTH,             new int[] {
                 STATE_TYPE_ALWAYS_SIGNAL_STRENGTH_REPORTED, STATE_TYPE_CHARGING, STATE_TYPE_SCREEN},
             IndicationFilter.FULL_NETWORK_STATE,          new int[] {
-                STATE_TYPE_CHARGING, STATE_TYPE_SCREEN, STATE_TYPE_TETHERING},
+                STATE_TYPE_CHARGING, STATE_TYPE_SCREEN},
             IndicationFilter.DATA_CALL_DORMANCY_CHANGED,  new int[] {
-                STATE_TYPE_CHARGING, STATE_TYPE_SCREEN, STATE_TYPE_TETHERING},
+                STATE_TYPE_CHARGING, STATE_TYPE_SCREEN},
             IndicationFilter.LINK_CAPACITY_ESTIMATE,      new int[] {
-                STATE_TYPE_CHARGING, STATE_TYPE_SCREEN, STATE_TYPE_TETHERING},
+                STATE_TYPE_CHARGING, STATE_TYPE_SCREEN},
             IndicationFilter.PHYSICAL_CHANNEL_CONFIG,     new int[] {
-                STATE_TYPE_CHARGING, STATE_TYPE_SCREEN, STATE_TYPE_TETHERING}
+                STATE_TYPE_CHARGING, STATE_TYPE_SCREEN}
     );
 
     // Mocked classes
@@ -298,17 +297,14 @@ public class DeviceStateMonitorTest extends TelephonyTest {
         mContext.sendBroadcast(intent);
         processAllMessages();
 
-        verify(mSimulatedCommandsVerifier).setUnsolResponseFilter(
-                eq(INDICATION_FILTERS_WHEN_TETHERING_ON), nullable(Message.class));
+        verify(mSimulatedCommandsVerifier).sendDeviceState(eq(LOW_DATA_EXPECTED),
+                eq(false), nullable(Message.class));
 
         // Turn tethering off
         intent = new Intent(ConnectivityManager.ACTION_TETHER_STATE_CHANGED);
         intent.putExtra(ConnectivityManager.EXTRA_ACTIVE_TETHER, new ArrayList<>());
         mContext.sendBroadcast(intent);
         processAllMessages();
-
-        verify(mSimulatedCommandsVerifier).setUnsolResponseFilter(
-                eq(INDICATION_FILTERS_MINIMUM), nullable(Message.class));
 
         verify(mSimulatedCommandsVerifier).sendDeviceState(eq(LOW_DATA_EXPECTED),
                 eq(true), nullable(Message.class));
@@ -412,8 +408,11 @@ public class DeviceStateMonitorTest extends TelephonyTest {
 
         reset(mSimulatedCommandsVerifier);
 
-        // Turn tethering on, then screen on, getBarringInfo() should only be called once
+        // Turn tethering on, getBarringInfo() should not be called
         updateState(STATE_TYPE_TETHERING, STATE_ON);
+        verify(mSimulatedCommandsVerifier, never()).getBarringInfo(nullable(Message.class));
+
+        // Then screen on, getBarringInfo() should be called
         updateState(STATE_TYPE_SCREEN, STATE_ON);
         verify(mSimulatedCommandsVerifier).getBarringInfo(nullable(Message.class));
     }
