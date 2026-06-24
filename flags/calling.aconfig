@@ -229,3 +229,14 @@ flag {
         purpose: PURPOSE_FEATURE
     }
 }
+
+# OWNER=tjstuart TARGET=26Q4
+flag {
+    name: "rtt_termination_async"
+    namespace: "telephony"
+    description: "Post RTT termination to the Handler associated with this TelephonyConnection to avoid race conditions."
+    bug: "520318405"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
