@@ -35,7 +35,6 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.compat.CompatChanges;
-import android.app.privatecompute.flags.Flags;
 import android.compat.annotation.ChangeId;
 import android.compat.annotation.EnabledSince;
 import android.content.BroadcastReceiver;
@@ -3611,6 +3610,30 @@ public class SubscriptionManagerService extends ISub.Stub {
                 .map(subscriptionInfo -> conditionallyRemoveIdentifiers(subscriptionInfo,
                         callingPackage, callingFeatureId, "getSubscriptionsInGroup"))
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * Check if the subscription is part of a group that contains at least one
+     * opportunistic subscription.
+     *
+     * @param subId The subscription id.
+     * @return {@code true} if the subscription is grouped and has at least one
+     *         opportunistic sub in the group.
+     */
+    @Override
+    public boolean hasGroupedOpportunisticSubscriptions(int subId) {
+        mContext.enforceCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE,
+                "hasGroupedOpportunisticSubscriptions");
+        SubscriptionInfo subInfo = getSubscriptionInfo(subId);
+        if (subInfo == null) return false;
+        ParcelUuid groupUuid = subInfo.getGroupUuid();
+        if (groupUuid == null) return false;
+        String groupUuidString = groupUuid.toString();
+
+        return mSubscriptionDatabaseManager.getAllSubscriptions().stream()
+                .anyMatch(info -> groupUuidString.equals(info.getGroupUuid())
+                        && info.isOpportunistic());
     }
 
     /**

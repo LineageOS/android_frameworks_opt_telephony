@@ -43,8 +43,6 @@ import static com.android.internal.telephony.subscription.SubscriptionDatabaseMa
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_NATIVE_ACCESS_RULES2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_PHONE_NUMBER1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_PHONE_NUMBER2;
-import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_RCS_CONFIG1;
-import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_RCS_CONFIG2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_BARRED_PLMNS1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_DATA_PLAN_PLMNS1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SATELLITE_ENTITLEMENT_DATA_SERVICE_POLICY1;
@@ -122,7 +120,6 @@ import android.test.mock.MockContentResolver;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.util.ArraySet;
-import android.util.Base64;
 
 import com.android.internal.R;
 import com.android.internal.telephony.ContextFixture;
@@ -725,6 +722,55 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         assertThat(subInfos).containsExactlyElementsIn(
                 List.of(FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo(),
                         anotherSubInfo.toSubscriptionInfo()));
+    }
+
+    @Test
+    public void testHasGroupedOpportunisticSubscriptions() {
+        // Grant READ_PRIVILEGED_PHONE_STATE permission to allow the call to pass the check
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        // 1. Subscription not found
+        assertFalse(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(1));
+
+        // 2. Subscription is not grouped
+        SubscriptionInfoInternal sub1 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(0)
+                .setId(1)
+                .setIccId(FAKE_ICCID1)
+                .build();
+        insertSubscription(sub1);
+        assertFalse(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(1));
+
+        // 3. Subscription is grouped but no opportunistic sub in group
+        SubscriptionInfoInternal sub2 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(1)
+                .setId(2)
+                .setIccId(FAKE_ICCID2)
+                .setGroupUuid(FAKE_UUID1)
+                .build();
+        insertSubscription(sub2);
+        assertFalse(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(2));
+
+        // 4. Subscription is grouped and has opportunistic sub in group
+        SubscriptionInfoInternal sub3 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(SubscriptionManager.INVALID_SIM_SLOT_INDEX)
+                .setId(3)
+                .setIccId(FAKE_ICCID3)
+                .setGroupUuid(FAKE_UUID1)
+                .setOpportunistic(1)
+                .build();
+        insertSubscription(sub3);
+        assertTrue(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(2));
+        assertTrue(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(3));
+
+        // 5. Test permission enforcement
+        mContextFixture.removeCallingOrSelfPermission(ContextFixture.PERMISSION_ENABLE_ALL);
+        mContextFixture.removeCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        assertThrows(SecurityException.class,
+                () -> mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(2));
     }
 
     @Test

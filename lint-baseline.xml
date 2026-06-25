@@ -92,11 +92,22 @@
     <issue
         id="SimpleManualPermissionEnforcement"
         message="ISub permission check should be converted to @EnforcePermission annotation"
+        errorLine1="        mContext.enforceCallingOrSelfPermission("
+        errorLine2="        ^">
+        <location
+            file="frameworks/opt/telephony/src/java/com/android/internal/telephony/subscription/SubscriptionManagerService.java"
+            line="3626"
+            column="9"/>
+    </issue>
+
+    <issue
+        id="SimpleManualPermissionEnforcement"
+        message="ISub permission check should be converted to @EnforcePermission annotation"
         errorLine1="        mContext.enforceCallingOrSelfPermission(android.Manifest.permission.DUMP,"
         errorLine2="        ^">
         <location
             file="frameworks/opt/telephony/src/java/com/android/internal/telephony/subscription/SubscriptionManagerService.java"
-            line="4800"
+            line="6734"
             column="9"/>
     </issue>
 
