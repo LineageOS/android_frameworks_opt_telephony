@@ -1356,7 +1356,10 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                     @Override
                     public void connectionUnavailable(int reason) {
                         logi("connectionUnavailable: " + reason);
-                        if (reason == FeatureConnector.UNAVAILABLE_REASON_SERVER_UNAVAILABLE) {
+                        if (reason == FeatureConnector.UNAVAILABLE_REASON_SERVER_UNAVAILABLE
+                                || (mFeatureFlags.imsConnectionRetryAndCleanupFix()
+                                    && reason
+                                        == FeatureConnector.UNAVAILABLE_REASON_CONNECTION_ERROR)) {
                             postDelayed(mConnectorRunnable, CONNECTOR_RETRY_DELAY_MS);
                         }
                         stopListeningForCalls();
@@ -1514,11 +1517,18 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                     mPhone.getImsMmTelEmergencyRegistrationCallback().getBinder(),
                     mPhone.getSubId());
             mImsManager.removeCapabilitiesCallback(mImsCapabilityCallback);
-            try {
-                ImsManager.setImsStatsCallback(mPhone.getPhoneId(), null);
-                mImsManager.getConfigInterface().removeConfigCallback(mConfigCallback.getBinder());
-            } catch (ImsException e) {
-                Log.w(LOG_TAG, "stopListeningForCalls: unable to remove config callback.");
+            ImsManager.setImsStatsCallback(mPhone.getPhoneId(), null);
+            if (mFeatureFlags.imsConnectionRetryAndCleanupFix()) {
+                mImsManager.removeConfigCallback(mConfigCallback.getBinder());
+            } else {
+                try {
+                    ImsConfig config = mImsManager.getConfigInterface();
+                    if (config != null) {
+                        config.removeConfigCallback(mConfigCallback.getBinder());
+                    }
+                } catch (ImsException e) {
+                    log("stopListeningForCalls: " + e);
+                }
             }
             // Will release other listeners for MMTEL/ECBM/UT/MultiEndpoint Indications set in #open
             mImsManager.close();

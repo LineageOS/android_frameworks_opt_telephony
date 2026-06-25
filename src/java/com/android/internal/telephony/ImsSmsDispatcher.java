@@ -92,6 +92,7 @@ public class ImsSmsDispatcher extends SMSDispatcher {
     /** Telephony metrics instance for logging metrics event */
     private ImsManager mImsManager;
     private FeatureConnectorFactory mConnectorFactory;
+    private final @NonNull FeatureFlags mFeatureFlags;
 
     private Runnable mConnectRunnable = new Runnable() {
         @Override
@@ -365,6 +366,7 @@ public class ImsSmsDispatcher extends SMSDispatcher {
     public ImsSmsDispatcher(Phone phone, SmsDispatchersController smsDispatchersController,
             FeatureConnectorFactory factory, @NonNull FeatureFlags featureFlags) {
         super(phone, smsDispatchersController, featureFlags);
+        mFeatureFlags = featureFlags;
         mConnectorFactory = factory;
 
         mImsManagerConnector = mConnectorFactory.create(mContext, mPhone.getPhoneId(), TAG,
@@ -384,8 +386,12 @@ public class ImsSmsDispatcher extends SMSDispatcher {
                     @Override
                     public void connectionUnavailable(int reason) {
                         logd("ImsManager: connection unavailable, reason=" + reason);
-                        if (reason == FeatureConnector.UNAVAILABLE_REASON_SERVER_UNAVAILABLE) {
-                            loge("connectionUnavailable: unexpected, received server error");
+                        if (reason == FeatureConnector.UNAVAILABLE_REASON_SERVER_UNAVAILABLE
+                                || (mFeatureFlags.imsConnectionRetryAndCleanupFix()
+                                    && reason
+                                        == FeatureConnector.UNAVAILABLE_REASON_CONNECTION_ERROR)) {
+                            loge("connectionUnavailable: unexpected, "
+                                    + "received server error or connection error reason=" + reason);
                             removeCallbacks(mConnectRunnable);
                             postDelayed(mConnectRunnable, CONNECT_DELAY_MS);
                         }

@@ -83,6 +83,8 @@ import android.os.Bundle;
 import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.RemoteException;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.telecom.VideoProfile;
 import android.telephony.AccessNetworkConstants;
@@ -3304,5 +3306,54 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
                 fail("Dial should succeed when flag is disabled (old behavior)");
             }
         }
+    }
+
+    @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags
+            .FLAG_IMS_CONNECTION_RETRY_AND_CLEANUP_FIX)
+    public void testConnectionDelayOnConnectionError_FlagEnabled() throws Exception {
+        doReturn(true).when(mFeatureFlags).imsConnectionRetryAndCleanupFix();
+        reset(mMockConnector);
+        mConnectorListener.connectionUnavailable(
+                FeatureConnector.UNAVAILABLE_REASON_CONNECTION_ERROR);
+        verify(mImsManager).close();
+        verify(mMockConnector, never()).connect();
+        moveTimeForward(5000);
+        processAllMessages();
+        verify(mMockConnector).connect();
+    }
+
+    @Test
+    @DisableFlags(com.android.internal.telephony.flags.Flags
+            .FLAG_IMS_CONNECTION_RETRY_AND_CLEANUP_FIX)
+    public void testConnectionDelayOnConnectionError_FlagDisabled() throws Exception {
+        doReturn(false).when(mFeatureFlags).imsConnectionRetryAndCleanupFix();
+        reset(mMockConnector);
+        mConnectorListener.connectionUnavailable(
+                FeatureConnector.UNAVAILABLE_REASON_CONNECTION_ERROR);
+        verify(mImsManager).close();
+        moveTimeForward(5000);
+        processAllMessages();
+        verify(mMockConnector, never()).connect();
+    }
+
+    @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags
+            .FLAG_IMS_CONNECTION_RETRY_AND_CLEANUP_FIX)
+    public void testStopListeningForCalls_FlagEnabled() throws Exception {
+        doReturn(true).when(mFeatureFlags).imsConnectionRetryAndCleanupFix();
+        mConnectorListener.connectionUnavailable(FeatureConnector.UNAVAILABLE_REASON_NOT_READY);
+        verify(mImsManager).removeConfigCallback(eq(mConfigCallback.getBinder()));
+        verify(mImsConfig, never()).removeConfigCallback(any());
+    }
+
+    @Test
+    @DisableFlags(com.android.internal.telephony.flags.Flags
+            .FLAG_IMS_CONNECTION_RETRY_AND_CLEANUP_FIX)
+    public void testStopListeningForCalls_FlagDisabled() throws Exception {
+        doReturn(false).when(mFeatureFlags).imsConnectionRetryAndCleanupFix();
+        mConnectorListener.connectionUnavailable(FeatureConnector.UNAVAILABLE_REASON_NOT_READY);
+        verify(mImsConfig).removeConfigCallback(eq(mConfigCallback.getBinder()));
+        verify(mImsManager, never()).removeConfigCallback(any());
     }
 }
