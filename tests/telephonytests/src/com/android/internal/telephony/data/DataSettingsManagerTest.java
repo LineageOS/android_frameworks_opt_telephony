@@ -28,6 +28,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -597,5 +598,61 @@ public class DataSettingsManagerTest extends TelephonyTest {
                 android.telephony.data.ApnSetting.TYPE_DEFAULT));
         assertFalse(dataSettingsManager2.isDataEnabled(
                 android.telephony.data.ApnSetting.TYPE_DEFAULT));
+    }
+
+    @Test
+    public void testDevicePolicyDataEnabled_initializedFromSharedPreferences() {
+        mSetFlagsRule.enableFlags(
+                android.app.admin.flags.Flags.FLAG_POLICY_STREAMLINING_CELLULAR_DATA_USAGE);
+
+        // Set the shared preference to false before initialization
+        mContext.getSharedPreferences("mobile_data_policy", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("device_policy_data_enabled", false).commit();
+
+        SparseArray<DataServiceManager> dataServiceManagerSparseArray = new SparseArray<>();
+        dataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                mMockedWwanDataServiceManager);
+        dataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                mMockedWlanDataServiceManager);
+
+        DataSettingsManager dataSettingsManager = new DataSettingsManager(mPhone,
+                mDataNetworkController, dataServiceManagerSparseArray, mFeatureFlags,
+                Looper.myLooper(), mMockedDataSettingsManagerCallback);
+
+        // Verify that the device policy data enabled is initialized to false from SharedPreferences
+        assertFalse(dataSettingsManager.isDataEnabledForReason(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY));
+    }
+
+    @Test
+    public void testDevicePolicyDataEnabled_sharedPreferencesException() {
+        mSetFlagsRule.enableFlags(
+                android.app.admin.flags.Flags.FLAG_POLICY_STREAMLINING_CELLULAR_DATA_USAGE);
+
+        // Simulate an exception when creating device protected storage context
+        doThrow(new RuntimeException("Test Exception")).when(mContext)
+                .createDeviceProtectedStorageContext();
+
+        SparseArray<DataServiceManager> dataServiceManagerSparseArray = new SparseArray<>();
+        dataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                mMockedWwanDataServiceManager);
+        dataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                mMockedWlanDataServiceManager);
+
+        DataSettingsManager dataSettingsManager = new DataSettingsManager(mPhone,
+                mDataNetworkController, dataServiceManagerSparseArray, mFeatureFlags,
+                Looper.myLooper(), mMockedDataSettingsManagerCallback);
+
+        // Verify that it defaults to true when exception occurs during initialization
+        assertTrue(dataSettingsManager.isDataEnabledForReason(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY));
+
+        // Set to false, should not crash and should update in-memory state
+        dataSettingsManager.setDataEnabled(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY, false, "callingPackage");
+        processAllMessages();
+
+        assertFalse(dataSettingsManager.isDataEnabledForReason(
+                TelephonyManager.DATA_ENABLED_REASON_DEVICE_POLICY));
     }
 }

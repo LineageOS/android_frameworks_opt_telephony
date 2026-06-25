@@ -2240,11 +2240,10 @@ public class TelephonyRegistryTest extends TelephonyTest {
         processAllMessages();
         assertEquals(2, mTelephonyCallback.invocationCount.get());
 
-        // Notify with an empty list. This should not trigger a callback for the existing
-        // listener, but it should clear the cache.
+        // Notify with an empty list. This should trigger a callback for the existing listener.
         mTelephonyRegistry.notifyNetworkSecurityEvents(0, 1, new ArrayList<>());
         processAllMessages();
-        assertEquals(2, mTelephonyCallback.invocationCount.get());
+        assertEquals(3, mTelephonyCallback.invocationCount.get());
 
         // Unregister the first listener
         mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
