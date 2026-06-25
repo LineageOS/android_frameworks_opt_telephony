@@ -4440,6 +4440,25 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
 
             ImsPhoneConnection conn = findConnection(imsCall);
             if (conn != null) {
+                if (mFeatureFlags.dynamicDropsFgCallExtra()) {
+                    if (imsCall == mRingingCall.getImsCall()) {
+                        ImsCall activeCall = mForegroundCall.getImsCall();
+                        boolean answeringWillDisconnect = shouldDisconnectActiveCallOnAnswer(
+                                activeCall, imsCall);
+                        conn.setActiveCallDisconnectedOnAnswer(answeringWillDisconnect);
+                    } else if (imsCall == mForegroundCall.getImsCall()) {
+                        if (mRingingCall.hasConnections()) {
+                            Connection ringingConn = mRingingCall.getFirstConnection();
+                            if (ringingConn instanceof ImsPhoneConnection) {
+                                ImsCall ringingImsCall = mRingingCall.getImsCall();
+                                boolean answeringWillDisconnect =
+                                        shouldDisconnectActiveCallOnAnswer(imsCall, ringingImsCall);
+                                ((ImsPhoneConnection) ringingConn)
+                                        .setActiveCallDisconnectedOnAnswer(answeringWillDisconnect);
+                            }
+                        }
+                    }
+                }
                 if (conn.getDisconnectCause() == DisconnectCause.NOT_DISCONNECTED) {
                     if (isHandoverToWifi) {
                         removeMessages(EVENT_CHECK_FOR_WIFI_HANDOVER);

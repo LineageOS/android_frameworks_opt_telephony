@@ -240,3 +240,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=pmadapurmath TARGET=26Q4
+flag {
+    name: "dynamic_drops_fg_call_extra"
+    namespace: "telephony"
+    description: "Drops the answering drops fg call extra when a device transitions from DSDS to DSDA"
+    bug: "518006228"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
