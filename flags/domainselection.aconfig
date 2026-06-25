@@ -73,3 +73,15 @@ flag {
     description: "Controls whether to trigger a fallback to LTE for sending an emergency SMS when the device is on an NR network that supports emergency services, but does not explicitly support emergency over IMS via carrier configuration."
     bug: "464151633"
 }
+
+# OWNER=jdyou TARGET=26Q4
+flag {
+    name: "update_emergency_registration_result_with_scan_results"
+    namespace: "telephony"
+    description: "Update EmergencyRegistrationResult in EmergencyStateTracker with the latest emergency network scan results."
+    bug: "515838973"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
