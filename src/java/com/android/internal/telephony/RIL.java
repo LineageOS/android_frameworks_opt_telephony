@@ -29,6 +29,7 @@ import static com.android.internal.telephony.RILConstants.*;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.UserIdInt;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -554,14 +555,14 @@ public class RIL extends BaseCommands implements CommandsInterface {
      *
      * @param serviceName the service name we want to bind to
      */
-    public boolean setModemService(String serviceName) {
+    public boolean setModemService(String serviceName, @UserIdInt int userId) {
         boolean serviceBound = true;
 
         if (serviceName != null) {
             riljLog("Binding to MockModemService");
             mMockModem = null;
 
-            mMockModem = new MockModem(mContext, serviceName, mPhoneId);
+            mMockModem = new MockModem(mContext, serviceName, mPhoneId, userId);
 
             // Disable HIDL service
             if (mRadioProxy != null) {
