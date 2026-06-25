@@ -34,6 +34,7 @@ import static com.android.internal.telephony.emergency.EmergencyConstants.MODE_E
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -140,6 +141,7 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
 
         doReturn(TelephonyManager.SIM_STATE_READY)
                 .when(mTelephonyManagerProxy).getSimState(anyInt());
+        doReturn(true).when(mFeatureFlags).updateEmergencyRegistrationResultWithScanResults();
     }
 
     @After
@@ -4127,6 +4129,46 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
 
         verify(phone0).notifyDomainSelectionEmergencyModeExited(
                 eq(DOMAIN_SELECTION_EMERGENCY_TYPE_SMS));
+    }
+
+
+    @Test
+    @SmallTest
+    public void testUpdateEmergencyRegistrationResultWhenNotInEmergencyMode() {
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+
+        assertNull(emergencyStateTracker.getEmergencyRegistrationResult());
+
+        emergencyStateTracker.updateEmergencyRegistrationResult(E_REG_RESULT);
+
+        assertNull(emergencyStateTracker.getEmergencyRegistrationResult());
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdateEmergencyRegistrationResultWhenInEmergencyMode() {
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+        Phone testPhone = setupTestPhoneForEmergencyCall(true /* isRoaming */,
+                true /* isRadioOn */);
+        setUpAsyncResultForSetEmergencyMode(testPhone, E_REG_RESULT);
+
+        CompletableFuture<Integer> unused = emergencyStateTracker.startEmergencyCall(testPhone,
+                mTestConnection1, false);
+        processAllMessages();
+
+        assertEquals(E_REG_RESULT, emergencyStateTracker.getEmergencyRegistrationResult());
+
+        EmergencyRegistrationResult newResult = new EmergencyRegistrationResult(
+                AccessNetworkConstants.AccessNetworkType.UTRAN,
+                NetworkRegistrationInfo.REGISTRATION_STATE_HOME,
+                NetworkRegistrationInfo.DOMAIN_CS,
+                true, true, 0, 1, "001", "01", "US");
+
+        emergencyStateTracker.updateEmergencyRegistrationResult(newResult);
+
+        assertEquals(newResult, emergencyStateTracker.getEmergencyRegistrationResult());
     }
 
     private EmergencyStateTracker setupEmergencyStateTracker(

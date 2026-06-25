@@ -69,6 +69,7 @@ import com.android.internal.telephony.IWwanSelectorResultCallback;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.data.AccessNetworksManager.QualifiedNetworks;
+import com.android.internal.telephony.emergency.EmergencyStateTracker;
 
 import org.junit.After;
 import org.junit.Before;
@@ -105,6 +106,8 @@ public class DomainSelectionConnectionTest extends TelephonyTest {
         doReturn(true).when(mDomainSelectionController).selectDomain(any(), any());
         mConnectionCallback =
                 Mockito.mock(DomainSelectionConnection.DomainSelectionConnectionCallback.class);
+        doReturn(true).when(mFeatureFlags).updateEmergencyRegistrationResultWithScanResults();
+        replaceInstance(EmergencyStateTracker.class, "INSTANCE", null, mEmergencyStateTracker);
     }
 
     @After
@@ -215,6 +218,7 @@ public class DomainSelectionConnectionTest extends TelephonyTest {
         processAllMessages();
 
         verify(resultCallback).onComplete(eq(regResult));
+        verify(mEmergencyStateTracker).updateEmergencyRegistrationResult(eq(regResult));
         verify(mPhone, times(0)).cancelEmergencyNetworkScan(anyBoolean(), any());
     }
 
@@ -576,6 +580,7 @@ public class DomainSelectionConnectionTest extends TelephonyTest {
                 NetworkRegistrationInfo.REGISTRATION_STATE_UNKNOWN,
                 NetworkRegistrationInfo.DOMAIN_UNKNOWN, false, false, 0, 0, "", "", "");
         verify(resultCallback).onComplete(eq(regResult));
+        verify(mEmergencyStateTracker, times(0)).updateEmergencyRegistrationResult(any());
         verify(mPhone, times(0)).cancelEmergencyNetworkScan(anyBoolean(), any());
     }
 
@@ -1204,6 +1209,8 @@ public class DomainSelectionConnectionTest extends TelephonyTest {
         DomainSelectionConnection dsc = new DomainSelectionConnection(phone,
                 selectorType, isEmergency, controller);
         dsc.setTestMode(true);
+        dsc.setFeatureFlags(mFeatureFlags);
+
         replaceInstance(DomainSelectionConnection.class, "mLooper",
                 dsc, mTestableLooper.getLooper());
         return dsc;
