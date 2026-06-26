@@ -104,7 +104,7 @@ public class AdnRecordCache extends Handler implements IccConstants {
     private void clearUserWriters() {
         int size = mUserWriteResponse.size();
         for (int i = 0; i < size; i++) {
-            sendErrorResponse(mUserWriteResponse.valueAt(i), "AdnCace reset");
+            sendErrorResponse(mUserWriteResponse.valueAt(i), "AdnCache reset");
         }
         mUserWriteResponse.clear();
     }
@@ -267,6 +267,12 @@ public class AdnRecordCache extends Handler implements IccConstants {
      */
     public void
     requestLoadAllAdnLike (int efid, int extensionEf, Message response) {
+        if (extensionEf < 0) {
+            sendErrorResponse(response, "EF is not known ADN-like EF:0x"
+                    + Integer.toHexString(efid).toUpperCase(Locale.ROOT));
+            return;
+        }
+
         ArrayList<Message> waiters;
         ArrayList<AdnRecord> result;
 
@@ -315,20 +321,6 @@ public class AdnRecordCache extends Handler implements IccConstants {
         waiters.add(response);
 
         mAdnLikeWaiters.put(efid, waiters);
-
-
-        if (extensionEf < 0) {
-            // respond with error if not known ADN-like record
-
-            if (response != null) {
-                AsyncResult.forMessage(response).exception
-                    = new RuntimeException("EF is not known ADN-like EF:0x" +
-                        Integer.toHexString(efid).toUpperCase(Locale.ROOT));
-                response.sendToTarget();
-            }
-
-            return;
-        }
 
         new AdnRecordLoader(mFh).loadAllFromEF(efid, extensionEf,
             obtainMessage(EVENT_LOAD_ALL_ADN_LIKE_DONE, efid, 0));
