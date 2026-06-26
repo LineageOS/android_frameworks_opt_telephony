@@ -3093,6 +3093,7 @@ public class ServiceStateTrackerTest extends TelephonyTest {
 
         // wifi-calling is disable
         doReturn(false).when(mPhone).isWifiCallingEnabled();
+        mockWwanPsOutOfService();
 
         // update the spn
         sst.updateCarrierDisplayName();
@@ -3150,6 +3151,7 @@ public class ServiceStateTrackerTest extends TelephonyTest {
 
         // wifi-calling is enabled
         doReturn(true).when(mPhone).isWifiCallingEnabled();
+        mockWwanPsOutOfService();
 
         // update the spn
         sst.updateCarrierDisplayName();
@@ -3277,6 +3279,28 @@ public class ServiceStateTrackerTest extends TelephonyTest {
                 .build();
     }
 
+    private static NetworkRegistrationInfo makeNetworkRegistrationInfo(
+            int domain, int transport, int accessNetworkTech, int regState) {
+        return new NetworkRegistrationInfo.Builder()
+                .setDomain(domain)
+                .setTransportType(transport)
+                .setAccessNetworkTechnology(accessNetworkTech)
+                .setRegistrationState(regState)
+                .build();
+    }
+
+    private void mockWwanPsOutOfService() {
+        NetworkRegistrationInfo wwanOosNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                TelephonyManager.NETWORK_TYPE_UNKNOWN,
+                NetworkRegistrationInfo
+                        .REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        doReturn(wwanOosNri).when(mServiceState).getNetworkRegistrationInfo(
+                eq(NetworkRegistrationInfo.DOMAIN_PS),
+                eq(AccessNetworkConstants.TRANSPORT_TYPE_WWAN));
+    }
+
     @Test
     public void testCellIdentitySort() {
         final CellIdentityLte cellIdentityLte =
@@ -3386,6 +3410,7 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         doReturn(ServiceState.STATE_OUT_OF_SERVICE).when(mServiceState).getState();
         doReturn(TelephonyManager.NETWORK_TYPE_IWLAN).when(mServiceState).getDataNetworkType();
         doReturn(false).when(mImsPhone).isWifiCallingEnabled();
+        mockWwanPsOutOfService();
         assertEquals(ServiceState.STATE_OUT_OF_SERVICE, sst.getCombinedRegState(mServiceState));
 
         // Check emrgency
@@ -3401,6 +3426,72 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         // Check emergency
         doReturn(ServiceState.STATE_EMERGENCY_ONLY).when(mServiceState).getState();
         assertEquals(ServiceState.STATE_EMERGENCY_ONLY, sst.getCombinedRegState(mServiceState));
+    }
+
+    @Test
+    public void testGetCombinedRegState_WwanPsInService_WfcDisabled() {
+        ServiceState serviceState = new ServiceState();
+        // Voice is Out of Service (Common in 5G SA without VoNR)
+        serviceState.setVoiceRegState(ServiceState.STATE_OUT_OF_SERVICE);
+        // Overall Data is In Service
+        serviceState.setDataRegState(ServiceState.STATE_IN_SERVICE);
+
+        // Mock WFC as disabled
+        doReturn(mImsPhone).when(mPhone).getImsPhone();
+        doReturn(false).when(mImsPhone).isWifiCallingEnabled();
+
+        // Simulate device being camped on IWLAN
+        NetworkRegistrationInfo wlanNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                TelephonyManager.NETWORK_TYPE_IWLAN,
+                NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        serviceState.addNetworkRegistrationInfo(wlanNri);
+
+        // Simulate Cellular Data (WWAN) also being IN SERVICE
+        NetworkRegistrationInfo wwanNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                TelephonyManager.NETWORK_TYPE_NR,
+                NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        serviceState.addNetworkRegistrationInfo(wwanNri);
+
+        // Verify that the combined state remains IN_SERVICE because WWAN PS is active,
+        // even though WFC is disabled and Voice is OOS.
+        assertEquals(ServiceState.STATE_IN_SERVICE, sst.getCombinedRegState(serviceState));
+    }
+
+    @Test
+    public void testGetCombinedRegState_WwanPsOutOfService_WfcDisabled() {
+        ServiceState serviceState = new ServiceState();
+        // Voice is Out of Service
+        serviceState.setVoiceRegState(ServiceState.STATE_OUT_OF_SERVICE);
+        // Overall Data is In Service (Via Wi-Fi)
+        serviceState.setDataRegState(ServiceState.STATE_IN_SERVICE);
+
+        // Mock WFC as disabled
+        doReturn(mImsPhone).when(mPhone).getImsPhone();
+        doReturn(false).when(mImsPhone).isWifiCallingEnabled();
+
+        // Simulate device being camped on IWLAN
+        NetworkRegistrationInfo wlanNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                TelephonyManager.NETWORK_TYPE_IWLAN,
+                NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        serviceState.addNetworkRegistrationInfo(wlanNri);
+
+        // Simulate Cellular Data (WWAN) being OUT OF SERVICE
+        NetworkRegistrationInfo wwanNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                TelephonyManager.NETWORK_TYPE_UNKNOWN,
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        serviceState.addNetworkRegistrationInfo(wwanNri);
+
+        // Verify that the combined state falls back to OUT_OF_SERVICE because both
+        // WFC is disabled and there is no active cellular data connection to fall back on.
+        assertEquals(ServiceState.STATE_OUT_OF_SERVICE, sst.getCombinedRegState(serviceState));
     }
 
 
