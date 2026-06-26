@@ -4677,6 +4677,17 @@ public class ServiceStateTracker extends Handler {
                     log("getCombinedRegState: return STATE_IN_SERVICE for IWLAN as "
                             + "Data is in service and WFC is enabled");
                     regState = dataRegState;
+                } else {
+                    // Remain IN_SERVICE if WWAN PS is active even if WFC is
+                    // disabled or unregistered on IWLAN.
+                    NetworkRegistrationInfo wwanPsNri = ss.getNetworkRegistrationInfo(
+                            NetworkRegistrationInfo.DOMAIN_PS,
+                            AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
+                    if (wwanPsNri != null && wwanPsNri.isInService()) {
+                        log("getCombinedRegState: return STATE_IN_SERVICE for IWLAN as "
+                                + "WWAN Data (PS) is in service");
+                        regState = dataRegState;
+                    }
                 }
             } else {
                 log("getCombinedRegState: return STATE_IN_SERVICE as Data is in service");

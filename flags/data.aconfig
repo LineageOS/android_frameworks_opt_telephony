@@ -175,3 +175,14 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=nharold TARGET=26Q4
+flag {
+  name: "keep_preferred_opportunistic_sub_sticky_when_roaming"
+  namespace: "telephony"
+  description: "Keep preferred opportunistic subscription sticky when roaming."
+  bug: "521970022"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
