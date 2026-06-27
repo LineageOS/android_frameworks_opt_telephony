@@ -138,3 +138,12 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=ysnam TARGET=26Q4
+flag {
+  name: "use_ons_mainline"
+  namespace: "telephony"
+  description: "Use mainline ONS module and expose telephony APIs as SystemApi required for ONS."
+  bug: "527546578"
+  is_exported: false
+}
