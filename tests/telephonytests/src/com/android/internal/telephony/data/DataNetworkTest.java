@@ -111,6 +111,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
+
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class DataNetworkTest extends TelephonyTest {
@@ -1232,12 +1233,168 @@ public class DataNetworkTest extends TelephonyTest {
         // Now attempt to handover to IWLAN but fail it.
         mDataNetworkUT.startHandover(AccessNetworkConstants.TRANSPORT_TYPE_WLAN, null);
         processAllMessages();
-        verifyImsDataNetwork(3, List.of(AccessNetworkType.EUTRAN, AccessNetworkType.EUTRAN,
-                AccessNetworkType.EUTRAN), List.of(TelephonyManager.DATA_CONNECTING,
-                TelephonyManager.DATA_CONNECTED, TelephonyManager.DATA_CONNECTED),
-                List.of(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                AccessNetworkConstants.TRANSPORT_TYPE_WWAN), List.of(0, 0, 0));
+        verifyImsDataNetwork(
+                2,
+                List.of(AccessNetworkType.EUTRAN, AccessNetworkType.EUTRAN),
+                List.of(TelephonyManager.DATA_CONNECTING, TelephonyManager.DATA_CONNECTED),
+                List.of(
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN),
+                List.of(0, 0));
+    }
+
+    @Test
+    public void testImsDataNetwork_HandoverFailure_Suspended() throws Exception {
+        doReturn(mIwlanNetworkRegistrationInfo)
+                .when(mServiceState)
+                .getNetworkRegistrationInfo(
+                        eq(NetworkRegistrationInfo.DOMAIN_PS),
+                        eq(AccessNetworkConstants.TRANSPORT_TYPE_WLAN));
+        doReturn(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)
+                .when(mAccessNetworksManager)
+                .getPreferredTransportByNetworkCapability(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        NetworkRequestList networkRequestList = new NetworkRequestList();
+        networkRequestList.add(
+                new TelephonyNetworkRequest(
+                        new NetworkRequest.Builder()
+                                .addCapability(NetworkCapabilities.NET_CAPABILITY_IMS)
+                                .build(),
+                        mPhone,
+                        mFeatureFlags));
+
+        // Mock setupDataCall on WLAN to return slotIndex = 0, transport = WWAN (cross-SIM)
+        doAnswer(
+                        invocation -> {
+                            final Message msg = (Message) invocation.getArguments()[10];
+                            DataCallResponse response =
+                                    createDataCallResponse(
+                                            123,
+                                            DataCallResponse.LINK_STATUS_ACTIVE,
+                                            Collections.emptyList(),
+                                            null,
+                                            PreciseDataConnectionState
+                                                    .NETWORK_VALIDATION_UNSUPPORTED,
+                                            AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                                            0);
+                            msg.getData().putParcelable("data_call_response", response);
+                            msg.arg1 = DataServiceCallback.RESULT_SUCCESS;
+                            msg.sendToTarget();
+                            return null;
+                        })
+                .when(mMockedWlanDataServiceManager)
+                .setupDataCall(
+                        anyInt(),
+                        any(DataProfile.class),
+                        anyBoolean(),
+                        anyBoolean(),
+                        anyInt(),
+                        any(),
+                        anyInt(),
+                        any(),
+                        any(),
+                        anyBoolean(),
+                        any(Message.class));
+
+        mDataNetworkUT =
+                new DataNetwork(
+                        mPhone,
+                        mFeatureFlags,
+                        Looper.myLooper(),
+                        mDataServiceManagers,
+                        mImsDataProfile,
+                        networkRequestList,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                        false,
+                        DataAllowedReason.NORMAL,
+                        mDataNetworkCallback);
+        replaceInstance(
+                DataNetwork.class, "mDataCallSessionStats", mDataNetworkUT, mDataCallSessionStats);
+        processAllMessages();
+
+        verifyImsDataNetwork(
+                3,
+                List.of(AccessNetworkType.IWLAN, AccessNetworkType.IWLAN, AccessNetworkType.IWLAN),
+                List.of(
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTED),
+                List.of(
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN),
+                List.of(SubscriptionManager.INVALID_SIM_SLOT_INDEX, 0, 0));
+
+        setFailedSetupDataResponse(
+                mMockedWwanDataServiceManager,
+                DataServiceCallback.RESULT_ERROR_TEMPORARILY_UNAVAILABLE);
+
+        mDataNetworkUT.startHandover(AccessNetworkConstants.TRANSPORT_TYPE_WWAN, null);
+        processAllMessages();
+
+        // Mock WLAN registration state to OOS (to trigger suspension)
+        NetworkRegistrationInfo oosWlanNri =
+                new NetworkRegistrationInfo.Builder()
+                        .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)
+                        .setRegistrationState(
+                                NetworkRegistrationInfo
+                                        .REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING)
+                        .build();
+        doReturn(oosWlanNri)
+                .when(mServiceState)
+                .getNetworkRegistrationInfo(
+                        eq(NetworkRegistrationInfo.DOMAIN_PS),
+                        eq(AccessNetworkConstants.TRANSPORT_TYPE_WLAN));
+
+        mDataNetworkUT.obtainMessage(9 /*EVENT_SERVICE_STATE_CHANGED*/).sendToTarget();
+
+        DataCallResponse wlanUpdateResponse =
+                createDataCallResponse(
+                        123,
+                        DataCallResponse.LINK_STATUS_ACTIVE,
+                        Collections.emptyList(),
+                        null,
+                        PreciseDataConnectionState.NETWORK_VALIDATION_UNSUPPORTED,
+                        AccessNetworkConstants.TRANSPORT_TYPE_INVALID,
+                        SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        mDataNetworkUT
+                .obtainMessage(
+                        8 /*EVENT_DATA_STATE_CHANGED*/,
+                        new AsyncResult(
+                                AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                                new Pair<>(List.of(wlanUpdateResponse), true),
+                                null))
+                .sendToTarget();
+
+        processAllMessages();
+
+        verifyImsDataNetwork(
+                5,
+                List.of(
+                        AccessNetworkType.IWLAN,
+                        AccessNetworkType.IWLAN,
+                        AccessNetworkType.IWLAN,
+                        AccessNetworkType.IWLAN,
+                        AccessNetworkType.IWLAN),
+                List.of(
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTED,
+                        TelephonyManager.DATA_SUSPENDED,
+                        TelephonyManager.DATA_SUSPENDED),
+                List.of(
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN),
+                List.of(
+                        SubscriptionManager.INVALID_SIM_SLOT_INDEX,
+                        0,
+                        0,
+                        0,
+                        SubscriptionManager.INVALID_SIM_SLOT_INDEX));
     }
 
     @Test
@@ -1287,13 +1444,24 @@ public class DataNetworkTest extends TelephonyTest {
         // Now handover to IWLAN
         mDataNetworkUT.startHandover(AccessNetworkConstants.TRANSPORT_TYPE_WLAN, null);
         processAllMessages();
-        verifyImsDataNetwork(3, List.of(AccessNetworkType.EUTRAN, AccessNetworkType.EUTRAN,
-                AccessNetworkType.IWLAN), List.of(TelephonyManager.DATA_CONNECTING,
-                TelephonyManager.DATA_CONNECTED, TelephonyManager.DATA_CONNECTED),
-                List.of(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                AccessNetworkConstants.TRANSPORT_TYPE_WLAN),
-                List.of(0, 0, SubscriptionManager.INVALID_SIM_SLOT_INDEX));
+        verifyImsDataNetwork(
+                4,
+                List.of(
+                        AccessNetworkType.EUTRAN,
+                        AccessNetworkType.EUTRAN,
+                        AccessNetworkType.EUTRAN,
+                        AccessNetworkType.IWLAN),
+                List.of(
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTED,
+                        TelephonyManager.DATA_SUSPENDED,
+                        TelephonyManager.DATA_CONNECTED),
+                List.of(
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN),
+                List.of(0, 0, 0, SubscriptionManager.INVALID_SIM_SLOT_INDEX));
     }
 
     @Test

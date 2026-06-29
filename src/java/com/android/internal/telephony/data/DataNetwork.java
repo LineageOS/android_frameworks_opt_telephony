@@ -602,6 +602,17 @@ public class DataNetwork extends StateMachine {
     @RadioAccessNetworkType
     private int mLastNotifiedAccessNetwork = AccessNetworkType.UNKNOWN;
 
+    /** Last notified data state. */
+    @DataState
+    private int mLastNotifiedDataState = TelephonyManager.DATA_UNKNOWN;
+
+    /** Last notified physical network transport type. */
+    @TransportType
+    private int mLastNotifiedPhysicalTransportType = AccessNetworkConstants.TRANSPORT_TYPE_INVALID;
+
+    /** Last notified physical network slot index. */
+    private int mLastNotifiedPhysicalSlotIndex = SubscriptionManager.INVALID_SIM_SLOT_INDEX;
+
     /**
      * Data service managers for accessing {@link AccessNetworkConstants#TRANSPORT_TYPE_WWAN} and
      * {@link AccessNetworkConstants#TRANSPORT_TYPE_WLAN} data services.
@@ -1461,11 +1472,7 @@ public class DataNetwork extends StateMachine {
 
                     updateSuspendState();
                     updateNetworkCapabilities();
-                    int accessNetwork = DataUtils.networkTypeToAccessNetworkType(networkType);
-                    if (accessNetwork != AccessNetworkType.UNKNOWN
-                            && (mLastNotifiedAccessNetwork != accessNetwork)) {
-                        notifyImsDataNetwork();
-                    }
+                    notifyImsDataNetwork();
                     break;
                 }
                 case EVENT_ATTACH_NETWORK_REQUEST: {
@@ -2891,6 +2898,7 @@ public class DataNetwork extends StateMachine {
             // To update NOT_SUSPENDED capability.
             updateNetworkCapabilities();
             notifyPreciseDataConnectionState();
+            notifyImsDataNetwork();
             mDataNetworkCallback.invokeFromExecutor(() ->
                     mDataNetworkCallback.onSuspendedStateChanged(DataNetwork.this, mSuspended));
         }
@@ -3822,12 +3830,12 @@ public class DataNetwork extends StateMachine {
     /**
      * Send the IMS data network to the data service.
      *
-     * <p>
-     * Note that notify only when {@link DataState} or {@link RadioAccessNetworkType} or
+     * <p>Note that notify only when {@link DataState} or {@link RadioAccessNetworkType} or
      * mPhysicalNetworkTransportType or mPhysicalNetworkSlotIndex changes. Also, no notification
-     * when data state is {@link TelephonyManager#DATA_HANDOVER_IN_PROGRESS} or
-     * {@link TelephonyManager#DATA_SUSPENDED} or {@link TelephonyManager#DATA_UNKNOWN} since
-     * {@link android.hardware.radio.data.DataNetworkState} does not support these states.
+     * when data state is {@link TelephonyManager#DATA_HANDOVER_IN_PROGRESS} or {@link
+     * TelephonyManager#DATA_UNKNOWN} since {@link android.hardware.radio.data.DataNetworkState}
+     * does not support these states. Note that {@link TelephonyManager#DATA_SUSPENDED} is reported
+     * as {@link TelephonyManager#DATA_CONNECTED} since the HAL does not support suspended state.
      */
     private void notifyImsDataNetwork() {
         if (!mFlags.dataServiceNotifyImsDataNetwork() || !mNetworkCapabilities.hasCapability(
@@ -3836,7 +3844,6 @@ public class DataNetwork extends StateMachine {
         }
         int dataState = getState();
         if (dataState == TelephonyManager.DATA_HANDOVER_IN_PROGRESS
-                || (dataState == TelephonyManager.DATA_SUSPENDED)
                 || (dataState == TelephonyManager.DATA_UNKNOWN)) {
             return;
         }
@@ -3845,12 +3852,28 @@ public class DataNetwork extends StateMachine {
             dataNetwork = getLastKnownDataNetworkType();
         }
         int accessNetwork = DataUtils.networkTypeToAccessNetworkType(dataNetwork);
-        for (int transport : mAccessNetworksManager.getAvailableTransports()) {
-            mDataServiceManagers.get(transport).notifyImsDataNetwork(
-                    accessNetwork, dataState, mPhysicalNetworkTransportType,
-                    mPhysicalNetworkSlotIndex, null);
+
+        if (dataState == mLastNotifiedDataState
+                && accessNetwork == mLastNotifiedAccessNetwork
+                && mPhysicalNetworkTransportType == mLastNotifiedPhysicalTransportType
+                && mPhysicalNetworkSlotIndex == mLastNotifiedPhysicalSlotIndex) {
+            return;
         }
+
+        for (int transport : mAccessNetworksManager.getAvailableTransports()) {
+            mDataServiceManagers
+                    .get(transport)
+                    .notifyImsDataNetwork(
+                            accessNetwork,
+                            dataState,
+                            mPhysicalNetworkTransportType,
+                            mPhysicalNetworkSlotIndex,
+                            null);
+        }
+        mLastNotifiedDataState = dataState;
         mLastNotifiedAccessNetwork = accessNetwork;
+        mLastNotifiedPhysicalTransportType = mPhysicalNetworkTransportType;
+        mLastNotifiedPhysicalSlotIndex = mPhysicalNetworkSlotIndex;
     }
 
     /**
