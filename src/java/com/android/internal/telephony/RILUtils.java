@@ -106,10 +106,10 @@ import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SIM_TY
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SLICING_CONFIG;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SLOT_STATUS;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SMSC_ADDRESS;
+import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SUPPORTED_NETWORK_ALERT_CATEGORIES;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SYSTEM_SELECTION_CHANNELS;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_UICC_APPLICATIONS_ENABLEMENT;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_USAGE_SETTING;
-import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SUPPORTED_NETWORK_ALERT_CATEGORIES;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GSM_BROADCAST_ACTIVATION;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GSM_GET_BROADCAST_CONFIG;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GSM_SET_BROADCAST_CONFIG;
@@ -5113,6 +5113,11 @@ public class RILUtils {
             case TelephonyManager.DATA_CONNECTING ->
                     android.hardware.radio.data.DataNetworkState.CONNECTING;
             case TelephonyManager.DATA_CONNECTED ->
+                    android.hardware.radio.data.DataNetworkState.CONNECTED;
+            // HAL does not support SUSPENDED. Map it to CONNECTED to ensure that physical network
+            // properties (e.g. transport type, slot index) are still updated to the RIL during
+            // suspension.
+            case TelephonyManager.DATA_SUSPENDED ->
                     android.hardware.radio.data.DataNetworkState.CONNECTED;
             case TelephonyManager.DATA_DISCONNECTING ->
                     android.hardware.radio.data.DataNetworkState.DISCONNECTING;
