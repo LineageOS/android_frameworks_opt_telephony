@@ -98,9 +98,13 @@ public class UpsellNotificationController extends Handler {
     private final AtomicInteger mActiveDataSubId = new AtomicInteger(INVALID_SUBSCRIPTION_ID);
     private final AtomicBoolean mIsSatelliteUpsellNotificationShowing = new AtomicBoolean(false);
     private final AtomicBoolean mIsWifiConnected = new AtomicBoolean(false);
+    private static final double RETRY_BASE_DELAY_SEC = 300.0;
+    private static final double RETRY_MULTIPLICATION_FACTOR = 2.0;
+    private static final double RETRY_MAX_DELAY_SEC = 3600.0;
     private final AtomicReference<NetworkScan> mActiveNetworkScan = new AtomicReference<>(null);
     private final AtomicBoolean mIsScanning = new AtomicBoolean(false);
     private final AtomicInteger mActiveScanSubId = new AtomicInteger(INVALID_SUBSCRIPTION_ID);
+    private final AtomicInteger mScanAttemptCount = new AtomicInteger(0);
     private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
 
     /** Event definitions */
@@ -226,8 +230,18 @@ public class UpsellNotificationController extends Handler {
 
             case EVENT_ACTIVE_DATA_SUB_CHANGED -> {
                 logd("EVENT_ACTIVE_DATA_SUB_CHANGED");
-                int subId = msg.arg1;
-                mActiveDataSubId.set(subId);
+                int newSubId = msg.arg1;
+                int oldSubId = mActiveDataSubId.getAndSet(newSubId);
+                logd("EVENT_ACTIVE_DATA_SUB_CHANGED: oldSubId=" + oldSubId
+                        + ", newSubId=" + newSubId);
+
+                if (oldSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
+                        && oldSubId != newSubId) {
+                    plogd("EVENT_ACTIVE_DATA_SUB_CHANGED: DDS swapped. "
+                            + "Aborting active scan and clearing retry states for oldSubId="
+                            + oldSubId);
+                    stopSatelliteNetworkScan();
+                }
                 evaluateSatelliteUpsellNotification();
             }
 
@@ -246,31 +260,54 @@ public class UpsellNotificationController extends Handler {
             }
 
             case EVENT_ACTION_UPSELL_CLICKED -> {
-                int subId = (int) msg.obj;
-                logd("EVENT_ACTION_UPSELL_CLICKED: subId=" + subId);
-                handleUpsellClicked(subId);
+                if (msg.obj instanceof Integer) {
+                    int subId = (int) msg.obj;
+                    logd("EVENT_ACTION_UPSELL_CLICKED: subId=" + subId);
+                    handleUpsellClicked(subId);
+                } else {
+                    loge("EVENT_ACTION_UPSELL_CLICKED: Invalid or null subId object");
+                }
             }
             case EVENT_ACTION_UPSELL_DISMISSED -> {
-                int subId = (int) msg.obj;
-                logd("EVENT_ACTION_UPSELL_DISMISSED: subId=" + subId);
-                handleUpsellDismissed(subId);
+                if (msg.obj instanceof Integer) {
+                    int subId = (int) msg.obj;
+                    logd("EVENT_ACTION_UPSELL_DISMISSED: subId=" + subId);
+                    handleUpsellDismissed(subId);
+                } else {
+                    loge("EVENT_ACTION_UPSELL_DISMISSED: Invalid or null subId object");
+                }
             }
             case EVENT_ACTION_UPSELL_SUPPRESSED -> {
-                int subId = (int) msg.obj;
-                logd("EVENT_ACTION_UPSELL_SUPPRESSED: subId=" + subId);
-                handleUpsellSuppressed(subId);
+                if (msg.obj instanceof Integer) {
+                    int subId = (int) msg.obj;
+                    logd("EVENT_ACTION_UPSELL_SUPPRESSED: subId=" + subId);
+                    handleUpsellSuppressed(subId);
+                } else {
+                    loge("EVENT_ACTION_UPSELL_SUPPRESSED: Invalid or null subId object");
+                }
             }
 
             case EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED -> {
-                int subId = msg.arg1;
-                logd("EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED: subId=" + subId);
-                handleEventSatelliteUpsellOosHysteresisTimerExpired(subId);
+                if (msg.obj instanceof Integer) {
+                    int subId = (int) msg.obj;
+                    logd("EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED: subId=" + subId);
+                    handleEventSatelliteUpsellOosHysteresisTimerExpired(subId);
+                } else {
+                    loge("EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED: "
+                            + "Invalid or null subId object");
+                }
             }
 
             case EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED -> {
-                int subId = msg.arg1;
-                logd("EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED: subId=" + subId);
-                handleEventSatelliteUpsellTnRestoredStabilityTimerExpired(subId);
+                if (msg.obj instanceof Integer) {
+                    int subId = (int) msg.obj;
+                    logd("EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED: "
+                            + "subId=" + subId);
+                    handleEventSatelliteUpsellTnRestoredStabilityTimerExpired(subId);
+                } else {
+                    loge("EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED: "
+                            + "Invalid or null subId object");
+                }
             }
 
             case EVENT_WIFI_CONNECTIVITY_CHANGED -> {
@@ -286,16 +323,44 @@ public class UpsellNotificationController extends Handler {
 
             case EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED -> {
                 logd("EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED");
-                resetScanStates();
+                int subId = mActiveScanSubId.get();
+                if (subId != INVALID_SUBSCRIPTION_ID) {
+                    // If a matching PLMN is found, onResults() displays the notification and
+                    // cancels the scan. Consequently, reaching onComplete() uncanceled
+                    // implies no matches were found.
+                    handleScanFailureAndScheduleRetry(subId);
+                } else {
+                    resetScanStates();
+                }
             }
 
             case EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR -> {
                 int errorCode = msg.arg1;
-                logd("EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR: errorCode=" + errorCode);
-                resetScanStates();
+                int subId = msg.arg2;
+                logd("EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR: errorCode=" + errorCode
+                        + ", subId=" + subId);
+                if (mActiveScanSubId.get() == subId) {
+                    if (errorCode == NetworkScan.ERROR_UNSUPPORTED
+                            || errorCode == NetworkScan.ERROR_INVALID_SCAN) {
+                        plogd("Fatal scan error " + errorCode + ". Aborting retries.");
+                        stopSatelliteNetworkScan();
+                    } else {
+                        handleScanFailureAndScheduleRetry(subId);
+                    }
+                } else {
+                    resetScanStates();
+                }
             }
 
-            case EVENT_SCAN_RETRY_TIMER_EXPIRED -> logd("EVENT_SCAN_RETRY_TIMER_EXPIRED");
+            case EVENT_SCAN_RETRY_TIMER_EXPIRED -> {
+                if (msg.obj instanceof Integer) {
+                    int subId = (int) msg.obj;
+                    logd("EVENT_SCAN_RETRY_TIMER_EXPIRED: subId=" + subId);
+                    handleEventScanRetryTimerExpired(subId);
+                } else {
+                    loge("EVENT_SCAN_RETRY_TIMER_EXPIRED: Invalid or null subId object");
+                }
+            }
             default -> loge("Unexpected message: " + msg.what);
         }
     }
@@ -461,7 +526,8 @@ public class UpsellNotificationController extends Handler {
     private void startOosHysteresisTimer(int subId) {
         logd("startOosHysteresisTimer: subId=" + subId);
         // Stop the stability timer since the device is OOS or in limited service again.
-        removeMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED);
+        removeMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED,
+                Integer.valueOf(subId));
 
         // Do nothing if the notification is already showing
         if (mIsSatelliteUpsellNotificationShowing.get()) {
@@ -469,7 +535,8 @@ public class UpsellNotificationController extends Handler {
             return;
         }
         //  Do nothing if the hysteresis timer is already running.
-        if (hasMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED)) {
+        if (hasMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                Integer.valueOf(subId))) {
             logd("startOosHysteresisTimer: "
                     + "Satellite upsell notification timer is already triggered");
             return;
@@ -479,7 +546,8 @@ public class UpsellNotificationController extends Handler {
         long hysteresisMillis = getSatelliteUpsellNotificationHysteresisDurationMillis(subId);
         plogd("startOosHysteresisTimer: : " + hysteresisMillis + "ms for subId=" + subId);
         sendMessageDelayed(
-                obtainMessage(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, subId, 0),
+                obtainMessage(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(subId)),
                 hysteresisMillis);
     }
 
@@ -487,7 +555,14 @@ public class UpsellNotificationController extends Handler {
     private void startInServiceStabilityTimer(int subId) {
         logd("startInServiceStabilityTimer: subId=" + subId);
         // Cancel the OOS hysteresis timer as the terrestrial network is in service
-        removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED);
+        removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                Integer.valueOf(subId));
+
+        // Abort any active background network scan or pending retry timers immediately
+        // to save power and prevent false notification triggers when network is restored.
+        plogd("startInServiceStabilityTimer: Terrestrial network restored. "
+                + "Clearing active scan and retry states.");
+        stopSatelliteNetworkScan();
 
         // No further action is required if the notification is not currently showing.
         if (!mIsSatelliteUpsellNotificationShowing.get()) {
@@ -496,7 +571,8 @@ public class UpsellNotificationController extends Handler {
         }
 
         // Start the TN stability timer to ensure TN connection is stable
-        if (hasMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED)) {
+        if (hasMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED,
+                Integer.valueOf(subId))) {
             logd("startInServiceStabilityTimer: TN restored stability timer is already running");
             return;
         }
@@ -505,7 +581,7 @@ public class UpsellNotificationController extends Handler {
                 + tnStabilityMillis + "ms for subId=" + subId);
         sendMessageDelayed(
                 obtainMessage(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED,
-                        subId, 0), tnStabilityMillis);
+                        Integer.valueOf(subId)), tnStabilityMillis);
     }
 
     /**
@@ -980,8 +1056,10 @@ public class UpsellNotificationController extends Handler {
         plogd("evaluateSatelliteUpsellNotification: eligibilityStatus=" + eligibilityStatus);
         switch(eligibilityStatus) {
             case INELIGIBLE_AIRPLANE_MODE:
-                removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED);
-                removeMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED);
+                removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(satelliteUpsellNotificationSubId));
+                removeMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED,
+                        Integer.valueOf(satelliteUpsellNotificationSubId));
                 break;
 
             case INELIGIBLE_WIFI_ON:
@@ -999,6 +1077,11 @@ public class UpsellNotificationController extends Handler {
                 break;
 
             case ELIGIBLE:
+                if (isScanRetryPending(satelliteUpsellNotificationSubId)) {
+                    logd("evaluateSatelliteUpsellNotification: Backoff retry timer is active. "
+                            + "Ignoring eligibility transition to prevent redundant scans.");
+                    break;
+                }
                 startOosHysteresisTimer(satelliteUpsellNotificationSubId);
                 logd("evaluateSatelliteUpsellNotification: eligible");
                 break;
@@ -1023,7 +1106,7 @@ public class UpsellNotificationController extends Handler {
                 displaySatelliteUpsellNotification(subId);
             } else {
                 logd("Device is not in NTN limited service mode, triggering network scan");
-                startSatelliteNetworkScan(subId);
+                startSatelliteNetworkScan(subId, true);
             }
         }
     }
@@ -1045,6 +1128,10 @@ public class UpsellNotificationController extends Handler {
         return isEmergency;
     }
 
+    private boolean isScanRetryPending(int subId) {
+        return hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED, Integer.valueOf(subId));
+    }
+
     private Phone getPhoneForSubId(int subId) {
         for (Phone phone : PhoneFactory.getPhones()) {
             if (phone.getSubId() == subId) {
@@ -1055,8 +1142,11 @@ public class UpsellNotificationController extends Handler {
     }
 
     @VisibleForTesting
-    protected void startSatelliteNetworkScan(int subId) {
-        plogd("startSatelliteNetworkScan: subId=" + subId);
+    protected void startSatelliteNetworkScan(int subId, boolean isRetry) {
+        plogd("startSatelliteNetworkScan: subId=" + subId + ", isRetry=" + isRetry);
+        if (!isRetry) {
+            mScanAttemptCount.set(0);
+        }
 
         if (mIsScanning.get()) {
             if (mActiveScanSubId.get() == subId) {
@@ -1103,6 +1193,8 @@ public class UpsellNotificationController extends Handler {
     @VisibleForTesting
     protected void stopSatelliteNetworkScan() {
         plogd("stopSatelliteNetworkScan");
+        removeMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED);
+        mScanAttemptCount.set(0);
         NetworkScan scan = mActiveNetworkScan.getAndSet(null);
         if (scan != null) {
             scan.stopScan();
@@ -1111,6 +1203,7 @@ public class UpsellNotificationController extends Handler {
     }
 
     private void resetScanStates() {
+        plogd("resetScanStates");
         mActiveNetworkScan.set(null);
         mIsScanning.set(false);
         mActiveScanSubId.set(INVALID_SUBSCRIPTION_ID);
@@ -1159,10 +1252,59 @@ public class UpsellNotificationController extends Handler {
 
                 @Override
                 public void onError(int errorCode) {
+                    int subId = mActiveScanSubId.get();
                     sendMessage(obtainMessage(
-                            EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR, errorCode, 0));
+                            EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR, errorCode, subId));
                 }
             };
+    private static final int MAX_SCAN_ATTEMPTS = 5;
+
+    private void handleScanFailureAndScheduleRetry(int subId) {
+        int attempt = mScanAttemptCount.get();
+        plogd("handleScanFailureAndScheduleRetry: subId=" + subId + ", attemptCount=" + attempt);
+
+        if (attempt < MAX_SCAN_ATTEMPTS) {
+            long delayMillis = calculateBackoffDelayMillis(attempt);
+            plogd("Scheduling scan retry in " + delayMillis + " ms (attempt " + attempt + ")");
+
+            sendMessageDelayed(
+                    obtainMessage(EVENT_SCAN_RETRY_TIMER_EXPIRED, Integer.valueOf(subId)),
+                    delayMillis
+            );
+            mScanAttemptCount.incrementAndGet();
+        } else {
+            plogd("Max scan retry attempts reached (" + MAX_SCAN_ATTEMPTS + "). Stopping retries.");
+        }
+
+        resetScanStates();
+    }
+
+    private long calculateBackoffDelayMillis(int attemptCount) {
+        double delay = RETRY_BASE_DELAY_SEC * Math.pow(RETRY_MULTIPLICATION_FACTOR, attemptCount);
+        long delayMillis = TimeUnit.SECONDS.toMillis((long) Math.min(delay, RETRY_MAX_DELAY_SEC));
+
+        // Add a random jitter of +/- 10% to prevent multiple devices from retrying simultaneously.
+        // Capped at 30 seconds to prevent overly large randomization on long delays.
+        long maxJitterMillis = Math.min((long) (delayMillis * 0.1),
+                TimeUnit.SECONDS.toMillis(30));
+        long randomJitter = 0;
+        if (maxJitterMillis > 0) {
+            randomJitter = java.util.concurrent.ThreadLocalRandom.current()
+                    .nextLong(-maxJitterMillis, maxJitterMillis);
+        }
+
+        return delayMillis + randomJitter;
+    }
+
+    private void handleEventScanRetryTimerExpired(int subId) {
+        logd("handleEventScanRetryTimerExpired: subId=" + subId);
+        SatelliteUpsellNotificationEligibility currentStatus = getUpsellEligibilityStatus(subId);
+        if (currentStatus == SatelliteUpsellNotificationEligibility.ELIGIBLE) {
+            startSatelliteNetworkScan(subId, true);
+        } else {
+            logd("Device is no longer eligible for upsell notification. Skipping retry.");
+        }
+    }
     /**
      * Processes the expiration of the stability timer by validating eligibility and
      * triggering either an immediate cancellation of the satellite upsell notification
@@ -1180,6 +1322,7 @@ public class UpsellNotificationController extends Handler {
 
     private void cancelSatelliteUpsellNotification(int subId) {
         logd("cancelSatelliteUpsellNotification: " + subId);
+        stopSatelliteNetworkScan();
         if (mNotificationManager != null && mIsSatelliteUpsellNotificationShowing.get()) {
             mNotificationManager.cancelAsUser(NOTIFICATION_TAG, NOTIFICATION_ID, UserHandle.ALL);
         } else {
@@ -1187,6 +1330,10 @@ public class UpsellNotificationController extends Handler {
                     + mIsSatelliteUpsellNotificationShowing.get());
         }
         mIsSatelliteUpsellNotificationShowing.set(false);
+        removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                Integer.valueOf(subId));
+        removeMessages(EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED,
+                Integer.valueOf(subId));
     }
 
     private void handleUpsellClicked(int subId) {

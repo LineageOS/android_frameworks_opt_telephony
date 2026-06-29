@@ -116,7 +116,9 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     private Resources mMockResources;
 
     private static final int EVENT_SERVICE_STATE_CHANGED = 1;
+    private static final int EVENT_ACTIVE_DATA_SUB_CHANGED = 2;
     private static final int EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED = 7;
+    private static final int EVENT_SCAN_RETRY_TIMER_EXPIRED = 8;
     private static final int EVENT_SATELLITE_UPSELL_TN_RESTORED_STABILITY_TIMER_EXPIRED = 9;
     private static final String TEST_PURCHASE_APP_PACKAGE = "com.example.test.purchase_package";
 
@@ -131,22 +133,23 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         doReturn(mMockNotificationManager).when(mContext)
                 .getSystemService(Context.NOTIFICATION_SERVICE);
-        when(mContext.getSharedPreferences(anyString(), anyInt()))
-                .thenReturn(mMockSharedPreferences);
-        when(mContext.getResources()).thenReturn(mMockResources);
+        doReturn(mMockSharedPreferences).when(mContext).getSharedPreferences(anyString(), anyInt());
+        doReturn(mMockResources).when(mContext).getResources();
 
         // Mock for Notification.Builder to avoid NPE
         when(mContext.getApplicationInfo()).thenReturn(new ApplicationInfo());
         DisplayMetrics dm = new DisplayMetrics();
         dm.density = 1.0f;
-        when(mMockResources.getDisplayMetrics()).thenReturn(dm);
+        doReturn(dm).when(mMockResources).getDisplayMetrics();
 
         mMockSatelliteController = mock(SatelliteController.class);
+        doReturn(Collections.singleton(SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN))
+                .when(mMockSatelliteController).getSupportedRadioTechnologies();
 
         // when(mMockSharedPreferences.getBoolean(anyString(), eq(false)))
         //         .thenReturn(false);
-
-        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        doReturn(mTelephonyManager).when(mTelephonyManager).createForSubscriptionId(anyInt());
+        doReturn(true).when(mTelephonyManager).isRadioOn();
         replaceInstance(SatelliteController.class, "sInstance", null, mMockSatelliteController);
 
         mUpsellNotificationController = new TestUpsellNotificationController(
@@ -257,7 +260,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         // Trigger hysteresis timer expiration message which should display the notification
         mUpsellNotificationController.sendMessage(
                 mUpsellNotificationController.obtainMessage(
-                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
         processAllMessages();
 
         // Verify Package Manager was queried
@@ -289,7 +293,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         // Trigger hysteresis timer expiration message which should display the notification
         mUpsellNotificationController.sendMessage(
                 mUpsellNotificationController.obtainMessage(
-                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
         processAllMessages();
 
         Intent capturedIntent = ((TestUpsellNotificationController) mUpsellNotificationController)
@@ -319,7 +324,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         // Trigger hysteresis timer expiration message which should display the notification
         mUpsellNotificationController.sendMessage(
                 mUpsellNotificationController.obtainMessage(
-                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
         processAllMessages();
 
         // Verify Package Manager was queried
@@ -716,6 +722,25 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
             mapField.set(mUpsellNotificationController, map);
         }
         map.put(subId, config);
+    }
+
+    private void setupCarrierConfigManagerForScan(int subId, String plmn, int tech, int[] freqs)
+            throws Exception {
+        PersistableBundle carrierConfigs = new PersistableBundle();
+        PersistableBundle satelliteConfigs = new PersistableBundle();
+        PersistableBundle plmnConfig = new PersistableBundle();
+        plmnConfig.putIntArray(
+                CarrierConfigManager.KEY_SATELLITE_TECHNOLOGY_INT_ARRAY,
+                new int[]{tech});
+        if (freqs != null) {
+            plmnConfig.putIntArray(
+                    CarrierConfigManager.KEY_SATELLITE_SUPPORTED_FREQUENCIES_INT_ARRAY,
+                    freqs);
+        }
+        satelliteConfigs.putPersistableBundle(plmn, plmnConfig);
+        carrierConfigs.putPersistableBundle(
+                CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE, satelliteConfigs);
+        doReturn(carrierConfigs).when(mCarrierConfigManager).getConfigForSubId(subId);
     }
 
     private void setActiveDataSubId(int subId) throws Exception {
@@ -1195,7 +1220,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         // 2. Trigger hysteresis timer expiration
         mUpsellNotificationController.sendMessage(
                 mUpsellNotificationController.obtainMessage(
-                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
         processAllMessages();
 
         // 3. Verify that notification is displayed immediately
@@ -1222,7 +1248,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         // Trigger hysteresis timer expiration message
         mUpsellNotificationController.sendMessage(
                 mUpsellNotificationController.obtainMessage(
-                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
         processAllMessages();
 
         assertTrue(testController.mStartSatelliteNetworkScanCalled);
@@ -1287,7 +1314,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         // 2. Trigger hysteresis timer expiration
         mUpsellNotificationController.sendMessage(
                 mUpsellNotificationController.obtainMessage(
-                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED, SUB_ID, 0));
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
         processAllMessages();
 
         // Verify that scan was requested
@@ -1320,6 +1348,462 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         // Verify that scan is stopped after finding the network
         verify(mockNetworkScan).stopScan();
     }
+
+    @Test
+    public void testSatelliteNetworkScan_TnLimited_Success() throws Exception {
+        logd("testSatelliteNetworkScan_TnLimited_Success");
+
+        // 1. Setup environment and carrier config to be eligible
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID))
+                .thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        setupCarrierConfigManagerForScan(SUB_ID, "123456",
+                SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN, new int[]{1000, 2000});
+
+        // Mock getPurchaseCapablePlmns to return the PLMN
+        when(mMockSatelliteController.getPurchaseCapablePlmns(eq(SUB_ID)))
+                .thenReturn(List.of("123456"));
+
+        // Mock getSupportedSatelliteServicesForPlmn to return SMS (purchasable)
+        when(mMockSatelliteController.getSupportedSatelliteServicesForPlmn(
+                eq(SUB_ID), eq("123456")))
+                .thenReturn(List.of(NetworkRegistrationInfo.SERVICE_TYPE_SMS));
+
+        // Mock requestNetworkScan
+        ArgumentCaptor<NetworkScanRequest> scanRequestCaptor =
+                ArgumentCaptor.forClass(NetworkScanRequest.class);
+        ArgumentCaptor<NetworkScanCallback> callbackCaptor =
+                ArgumentCaptor.forClass(NetworkScanCallback.class);
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(scanRequestCaptor.capture(),
+                any(Executor.class), callbackCaptor.capture()))
+                .thenReturn(mockNetworkScan);
+
+        // Setup TN Limited state (any Phone in STATE_EMERGENCY_ONLY)
+        when(mTelephonyManager.isRadioOn()).thenReturn(true);
+        Phone mockPhone = mock(Phone.class);
+        when(mockPhone.getSubId()).thenReturn(SUB_ID);
+        when(mockPhone.getPhoneId()).thenReturn(0);
+        ServiceState ss = mock(ServiceState.class);
+        when(ss.getState()).thenReturn(ServiceState.STATE_EMERGENCY_ONLY);
+        when(ss.getDataRegistrationState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mockPhone.getServiceState()).thenReturn(ss);
+        replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[]{mockPhone});
+
+        // 2. Trigger hysteresis timer expiration
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        // Verify that scan was requested with isTnLimited = true
+        verify(mTelephonyManager).requestNetworkScan(any(), any(), any());
+
+        // 3. Inject real CellInfo results with matching partner PLMN
+        CellIdentityLte cellIdentity = new CellIdentityLte(
+                1, 1, 1, 1, new int[]{}, 0, "123", "456", "alphaLong", "alphaShort",
+                Collections.emptyList(), null);
+        CellInfoLte realCellInfo = new CellInfoLte();
+        realCellInfo.setCellIdentity(cellIdentity);
+
+        NetworkScanCallback capturedCallback = callbackCaptor.getValue();
+        assertNotNull(capturedCallback);
+
+        capturedCallback.onResults(List.of(realCellInfo));
+        processAllMessages();
+
+        // 4. Verify that notification is displayed
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                any(),
+                eq(UserHandle.ALL)
+        );
+
+        verify(mockNetworkScan).stopScan();
+    }
+
+
+
+    @Test
+    public void testScanFailure_SchedulesExponentialRetry() throws Exception {
+        logd("testScanFailure_SchedulesExponentialRetry");
+
+        // 1. Setup environment and carrier config to be eligible
+        setupEligibleState(true);
+
+        setupCarrierConfigManagerForScan(SUB_ID, "123456",
+                SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN, new int[]{1000, 2000});
+        // Mock getPurchaseCapablePlmns to return the PLMN
+        when(mMockSatelliteController.getPurchaseCapablePlmns(eq(SUB_ID)))
+                .thenReturn(List.of("123456"));
+
+        // Mock requestNetworkScan to capture callback
+        ArgumentCaptor<NetworkScanRequest> scanRequestCaptor =
+                ArgumentCaptor.forClass(NetworkScanRequest.class);
+        ArgumentCaptor<NetworkScanCallback> callbackCaptor =
+                ArgumentCaptor.forClass(NetworkScanCallback.class);
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(scanRequestCaptor.capture(),
+                any(Executor.class), callbackCaptor.capture()))
+                .thenReturn(mockNetworkScan);
+
+        // Setup OOS state
+        setupOosServiceState(SUB_ID);
+
+        // 2. Trigger hysteresis timer expiration to start first scan
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        verify(mTelephonyManager, times(1)).requestNetworkScan(any(), any(), any());
+        NetworkScanCallback capturedCallback = callbackCaptor.getValue();
+        assertNotNull(capturedCallback);
+
+        // 3. Trigger onError for first scan (attempt 0)
+        // This should schedule retry in 300s (calculateBackoffDelay(0) = 300)
+        clearInvocations(mTelephonyManager);
+        capturedCallback.onError(NetworkScan.ERROR_MODEM_ERROR);
+        processAllMessages();
+
+        // Verify that retry timer is scheduled
+        assertTrue(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+
+        // 4. Force trigger the 1st retry timer
+        mUpsellNotificationController.removeMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED);
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SCAN_RETRY_TIMER_EXPIRED, Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        // Verify second scan requested
+        verify(mTelephonyManager, times(1)).requestNetworkScan(any(), any(), any());
+
+        // Trigger onError for second scan (attempt 1)
+        // Retry in 600s (calculateBackoffDelay(1) = 600)
+        capturedCallback = callbackCaptor.getAllValues().get(
+                callbackCaptor.getAllValues().size() - 1);
+        clearInvocations(mTelephonyManager);
+        capturedCallback.onError(NetworkScan.ERROR_MODEM_ERROR);
+        processAllMessages();
+
+        assertTrue(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+
+        // Force trigger the 2nd retry timer
+        mUpsellNotificationController.removeMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED);
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SCAN_RETRY_TIMER_EXPIRED, Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        // Verify third scan requested
+        verify(mTelephonyManager, times(1)).requestNetworkScan(any(), any(), any());
+    }
+
+    @Test
+    public void testDdsSwap_CancelsActiveScanAndRetry() throws Exception {
+        logd("testDdsSwap_CancelsActiveScanAndRetry");
+        int subId1 = SUB_ID;
+        int subId2 = SUB_ID + 1;
+
+        setupEligibleState(false);
+        setActiveDataSubId(subId1);
+
+        setupCarrierConfigManagerForScan(subId1, "123456",
+                SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN, new int[]{1000, 2000});
+        when(mMockSatelliteController.getPurchaseCapablePlmns(eq(subId1)))
+                .thenReturn(List.of("123456"));
+
+        // Mock requestNetworkScan to capture callback
+        ArgumentCaptor<NetworkScanCallback> callbackCaptor =
+                ArgumentCaptor.forClass(NetworkScanCallback.class);
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(any(), any(), callbackCaptor.capture()))
+                .thenReturn(mockNetworkScan);
+
+        // Trigger hysteresis expiration to start scan
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(subId1)));
+        processAllMessages();
+
+        verify(mTelephonyManager, times(1)).requestNetworkScan(any(), any(), any());
+        NetworkScanCallback capturedCallback = callbackCaptor.getValue();
+        assertNotNull(capturedCallback);
+
+        // Trigger scan error to schedule retry timer
+        capturedCallback.onError(NetworkScan.ERROR_MODEM_ERROR);
+        processAllMessages();
+
+        assertTrue(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+
+        // Send active data sub change to subId2
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(2, subId2, 0));
+        processAllMessages();
+
+        assertFalse(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+    }
+
+    @Test
+    public void testTerrestrialNetworkRestored_CancelsScanAndRetries() throws Exception {
+        logd("testTerrestrialNetworkRestored_CancelsScanAndRetries");
+
+        // 1. Setup environment and carrier config to be eligible
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID))
+                .thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        setupCarrierConfigManagerForScan(SUB_ID, "123456",
+                SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN, new int[]{1000, 2000});
+        when(mMockSatelliteController.getPurchaseCapablePlmns(eq(SUB_ID)))
+                .thenReturn(List.of("123456"));
+
+        // Mock requestNetworkScan
+        ArgumentCaptor<NetworkScanRequest> scanRequestCaptor =
+                ArgumentCaptor.forClass(NetworkScanRequest.class);
+        ArgumentCaptor<NetworkScanCallback> callbackCaptor =
+                ArgumentCaptor.forClass(NetworkScanCallback.class);
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(scanRequestCaptor.capture(),
+                any(Executor.class), callbackCaptor.capture())).thenReturn(mockNetworkScan);
+
+        // Setup OOS state
+        setupOosServiceState(SUB_ID);
+
+        // 2. Trigger hysteresis timer expiration to start scan
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        verify(mTelephonyManager, times(1)).requestNetworkScan(any(), any(), any());
+        NetworkScanCallback capturedCallback = callbackCaptor.getValue();
+
+        // 3. Trigger onError to schedule retry
+        capturedCallback.onError(NetworkScan.ERROR_MODEM_ERROR);
+        processAllMessages();
+        assertTrue(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+
+        // 4. Mock terrestrial network restored (In Service)
+        setupInServiceState(SUB_ID);
+
+        // Call cancelSatelliteUpsellNotification (which should call stopSatelliteNetworkScan)
+        Method cancelMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "cancelSatelliteUpsellNotification", int.class);
+        cancelMethod.setAccessible(true);
+        cancelMethod.invoke(mUpsellNotificationController, SUB_ID);
+        processAllMessages();
+
+        // Verify that retry timer is cancelled
+        assertFalse(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+
+        // 5. Move time forward past delay (300s) and verify NO scan is triggered
+        clearInvocations(mTelephonyManager);
+        mTestableLooper.moveTimeForward(300000);
+        processAllMessages();
+        verify(mTelephonyManager, times(0)).requestNetworkScan(any(), any(), any());
+    }
+
+    @Test
+    public void testActiveDataSubChanged_CancelsExistingRetryTimer() throws Exception {
+        logd("testActiveDataSubChanged_CancelsExistingRetryTimer");
+
+        // 1. Setup environment and carrier config for SUB_ID
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID))
+                .thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        setupCarrierConfigManagerForScan(SUB_ID, "123456",
+                SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN, new int[]{1000, 2000});
+        when(mMockSatelliteController.getPurchaseCapablePlmns(eq(SUB_ID)))
+                .thenReturn(List.of("123456"));
+
+        // Mock requestNetworkScan
+        ArgumentCaptor<NetworkScanCallback> callbackCaptor =
+                ArgumentCaptor.forClass(NetworkScanCallback.class);
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(any(), any(), callbackCaptor.capture()))
+                .thenReturn(mockNetworkScan);
+
+        // Setup OOS state
+        setupOosServiceState(SUB_ID);
+
+        // Trigger hysteresis timer expiration to start scan
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        verify(mTelephonyManager, times(1)).requestNetworkScan(any(), any(), any());
+        NetworkScanCallback capturedCallback = callbackCaptor.getValue();
+
+        // Trigger onError to schedule retry
+        capturedCallback.onError(NetworkScan.ERROR_MODEM_ERROR);
+        processAllMessages();
+        assertTrue(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+
+        // 2. Switch Default Data SubId to SUB_ID + 1 (another SIM)
+        int otherSubId = SUB_ID + 1;
+        setActiveDataSubId(otherSubId);
+        setupCarrierConfig(SUB_ID, false);
+
+        // Send EVENT_ACTIVE_DATA_SUB_CHANGED to trigger cleanups
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_ACTIVE_DATA_SUB_CHANGED, otherSubId, 0));
+        processAllMessages();
+
+        // 3. Verify that old SUB_ID's retry timer is cancelled
+        assertFalse(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+    }
+
+    @Test
+    public void testScanCompleteWithoutMatch_SchedulesRetry() throws Exception {
+        logd("testScanCompleteWithoutMatch_SchedulesRetry");
+
+        // 1. Setup environment and carrier config for SUB_ID
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        when(mSubscriptionManager.getSubscriptionPlans(SUB_ID))
+                .thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(SUB_ID)).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        setupCarrierConfigManagerForScan(SUB_ID, "123456",
+                SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN, new int[]{1000, 2000});
+        when(mMockSatelliteController.getPurchaseCapablePlmns(eq(SUB_ID)))
+                .thenReturn(List.of("123456"));
+
+        // Mock requestNetworkScan
+        ArgumentCaptor<NetworkScanCallback> callbackCaptor =
+                ArgumentCaptor.forClass(NetworkScanCallback.class);
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(any(), any(), callbackCaptor.capture()))
+                .thenReturn(mockNetworkScan);
+
+        // Setup OOS state
+        setupOosServiceState(SUB_ID);
+
+        // Trigger hysteresis timer expiration to start scan
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        verify(mTelephonyManager, times(1)).requestNetworkScan(any(), any(), any());
+        NetworkScanCallback capturedCallback = callbackCaptor.getValue();
+        assertNotNull(capturedCallback);
+
+        // 2. Trigger onComplete without sending any matching results
+        capturedCallback.onComplete();
+        processAllMessages();
+
+        // 3. Verify retry timer is scheduled (completion without a match is treated as failure)
+        assertTrue(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
+    }
+
+    @Test
+    public void testScanFailure_MaxAttemptsReached_StopsRetries() throws Exception {
+        logd("testScanFailure_MaxAttemptsReached_StopsRetries");
+
+        // 1. Setup environment and carrier config for SUB_ID
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true, 0 /* throttleHours */,
+                5 /* maxDaily */, 20 /* maxMonthly */);
+
+        when(mSubscriptionManager.getSubscriptionPlans(anyInt()))
+                .thenReturn(Collections.emptyList());
+        SubscriptionPlan enrollablePlan = createSatelliteSubscriptionPlan(1, 2);
+        when(mSubscriptionManager.getEnrollableSubscriptionPlans(anyInt())).thenReturn(
+                Collections.singletonList(enrollablePlan));
+        when(mMockSharedPreferences.getBoolean(anyString(), eq(false))).thenReturn(false);
+
+        // Restore context safety
+        setupCarrierConfig(SUB_ID, true, 0 /* throttleHours */,
+                5 /* maxDaily */, 20 /* maxMonthly */);
+        setupCarrierConfigManagerForScan(SUB_ID, "123456",
+                SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN, new int[]{1000, 2000});
+        when(mMockSatelliteController.getPurchaseCapablePlmns(eq(SUB_ID)))
+                .thenReturn(List.of("123456"));
+
+        // Mock requestNetworkScan with Answer to capture all callbacks safely
+        List<NetworkScanCallback> activeCallbacks = new ArrayList<>();
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(any(), any(), any()))
+                .thenAnswer(invocation -> {
+                    NetworkScanCallback cb = invocation.getArgument(2);
+                    activeCallbacks.add(cb);
+                    return mockNetworkScan;
+                });
+
+        // Setup OOS state
+        setupOosServiceState(SUB_ID);
+
+        // First scan (Attempt 0)
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        // We run 6 failure loops to reach MAX_SCAN_ATTEMPTS (5)
+        for (int i = 0; i < 6; i++) {
+            // Trigger scan failure on the first captured callback to avoid
+            // calling startSatelliteNetworkScan again
+            NetworkScanCallback callback = activeCallbacks.get(0);
+            assertNotNull(callback);
+
+            callback.onError(NetworkScan.ERROR_MODEM_ERROR);
+            processAllMessages();
+
+            if (i < 5) {
+                // For attempts 0 to 4, retry should be scheduled
+                assertTrue(mUpsellNotificationController.hasMessages(
+                        EVENT_SCAN_RETRY_TIMER_EXPIRED));
+            } else {
+                // On the 6th failure (i = 5, attempt 5 finished), retry should NOT be scheduled
+                // Verify counter has reached MAX_SCAN_ATTEMPTS (5) and lock-down state is active
+                Field scanAttemptCountField = getFieldInHierarchy(
+                        UpsellNotificationController.class, "mScanAttemptCount");
+                scanAttemptCountField.setAccessible(true);
+                java.util.concurrent.atomic.AtomicInteger scanAttemptCount =
+                        (java.util.concurrent.atomic.AtomicInteger) scanAttemptCountField.get(
+                                mUpsellNotificationController);
+                assertEquals(5, scanAttemptCount.get());
+            }
+        }
+    }
+
     public static class TestUpsellNotificationController extends UpsellNotificationController {
         private Intent mLastTargetIntent = null;
         private boolean mIsDebuggable = true;
@@ -1333,10 +1817,10 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         }
 
         @Override
-        protected void startSatelliteNetworkScan(int subId) {
+        protected void startSatelliteNetworkScan(int subId, boolean isRetry) {
             mStartSatelliteNetworkScanCalled = true;
             mStartSatelliteNetworkScanSubId = subId;
-            super.startSatelliteNetworkScan(subId);
+            super.startSatelliteNetworkScan(subId, isRetry);
         }
 
         @Override
