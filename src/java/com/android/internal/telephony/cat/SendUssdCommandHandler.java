@@ -39,7 +39,6 @@ public class SendUssdCommandHandler extends Handler {
     private final int mSlotId;
     private CommandDetails mCmdDet;
     private byte mCodingScheme;
-    private String mRequest;
 
     public SendUssdCommandHandler(
             Looper looper, Handler caller, Context context, int subId, int slotId) {
@@ -60,7 +59,6 @@ public class SendUssdCommandHandler extends Handler {
     public void start(CommandDetails cmdDet, String request, byte codingScheme) {
         mCmdDet = cmdDet;
         mCodingScheme = codingScheme;
-        mRequest = request;
         CallManager callManager = CallManager.getInstance(mContext);
         callManager.registerForMmiComplete(this, MSG_ID_MMI_COMPLETE, null);
 
@@ -95,11 +93,6 @@ public class SendUssdCommandHandler extends Handler {
         MmiCode mmi = (MmiCode) ar.result;
         if (mmi.getPhone().getPhoneId() != mSlotId || mmi.isPinPukCommand()) {
             CatLog.d(this, "Ignore unrelated MMI event");
-            return;
-        }
-
-        if (mRequest == null || !mRequest.equals(mmi.getDialString())) {
-            CatLog.d(this, "Ignore unrelated USSD event");
             return;
         }
 

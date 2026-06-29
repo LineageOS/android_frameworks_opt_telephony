@@ -130,7 +130,6 @@ public class SendUssdCommandHandlerTest extends TelephonyTest {
         when(mmi.isPinPukCommand()).thenReturn(false);
         when(mmi.getState()).thenReturn(MmiCode.State.COMPLETE);
         when(mmi.getMessage()).thenReturn("response");
-        when(mmi.getDialString()).thenReturn("*100#");
 
         AsyncResult ar = new AsyncResult(null, mmi, null);
         Message msg = mHandler.obtainMessage(1 /* MSG_ID_MMI_COMPLETE */, ar);
@@ -159,7 +158,6 @@ public class SendUssdCommandHandlerTest extends TelephonyTest {
         when(mPhone.getPhoneId()).thenReturn(mSlotId);
         when(mmi.isPinPukCommand()).thenReturn(false);
         when(mmi.getState()).thenReturn(MmiCode.State.FAILED);
-        when(mmi.getDialString()).thenReturn("*100#");
 
         AsyncResult ar = new AsyncResult(null, mmi, null);
         Message msg = mHandler.obtainMessage(1 /* MSG_ID_MMI_COMPLETE */, ar);
@@ -184,7 +182,6 @@ public class SendUssdCommandHandlerTest extends TelephonyTest {
         when(mPhone.getPhoneId()).thenReturn(mSlotId);
         when(mmi.isPinPukCommand()).thenReturn(false);
         when(mmi.getState()).thenReturn(MmiCode.State.CANCELLED);
-        when(mmi.getDialString()).thenReturn("*100#");
 
         AsyncResult ar = new AsyncResult(null, mmi, null);
         Message msg = mHandler.obtainMessage(1 /* MSG_ID_MMI_COMPLETE */, ar);
@@ -209,7 +206,6 @@ public class SendUssdCommandHandlerTest extends TelephonyTest {
         when(mPhone.getPhoneId()).thenReturn(mSlotId);
         when(mmi.isPinPukCommand()).thenReturn(false);
         when(mmi.getState()).thenReturn(MmiCode.State.PENDING);
-        when(mmi.getDialString()).thenReturn("*100#");
 
         AsyncResult ar = new AsyncResult(null, mmi, null);
         Message msg = mHandler.obtainMessage(1 /* MSG_ID_MMI_COMPLETE */, ar);
@@ -251,27 +247,6 @@ public class SendUssdCommandHandlerTest extends TelephonyTest {
         when(mmi.getPhone()).thenReturn(mPhone);
         when(mPhone.getPhoneId()).thenReturn(mSlotId);
         when(mmi.isPinPukCommand()).thenReturn(true);
-
-        AsyncResult ar = new AsyncResult(null, mmi, null);
-        Message msg = mHandler.obtainMessage(1 /* MSG_ID_MMI_COMPLETE */, ar);
-        mHandler.handleMessage(msg);
-        processAllMessages();
-
-        assertNull(mSentMessage);
-    }
-
-    @Test
-    public void testHandleMmiComplete_IgnoreUnrelatedUssd() throws Exception {
-        when(mCallManager.getPhone(eq(mSubId))).thenReturn(mPhone);
-        mHandler.start(mCmdDet, "*100#", (byte) 0x0f);
-        processAllMessages();
-        mSentMessage = null;
-
-        MmiCode mmi = mock(MmiCode.class);
-        when(mmi.getPhone()).thenReturn(mPhone);
-        when(mPhone.getPhoneId()).thenReturn(mSlotId);
-        when(mmi.isPinPukCommand()).thenReturn(false);
-        when(mmi.getDialString()).thenReturn("*101#");
 
         AsyncResult ar = new AsyncResult(null, mmi, null);
         Message msg = mHandler.obtainMessage(1 /* MSG_ID_MMI_COMPLETE */, ar);
