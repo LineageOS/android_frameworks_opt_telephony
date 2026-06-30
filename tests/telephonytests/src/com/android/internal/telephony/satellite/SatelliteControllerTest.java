@@ -5082,6 +5082,217 @@ public class SatelliteControllerTest extends TelephonyTest {
         assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
     }
 
+    /**
+     * Verifies that when the global NTN connect type is AUTOMATIC, the device is not
+     * evaluated as carrier roaming NTN eligible.
+     */
+    @Test
+    public void testIsCarrierRoamingNtnEligible_Automatic_NotEligible() {
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        when(mServiceState2.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        mSatelliteControllerUT.mIsApplicationSupportsP2P = true;
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        // Use CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC (0).
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ROAMING_P2P_SMS_SUPPORTED_BOOL, true);
+        PersistableBundle carrierSupportedSatelliteServicesPerProvider = new PersistableBundle();
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00102", new int[] {2});
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00103", new int[] {1, 3});
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
+                carrierSupportedSatelliteServicesPerProvider);
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair :
+                mCarrierConfigChangedListenerList) {
+            pair.first.execute(
+                    () ->
+                            pair.second.onCarrierConfigChanged(
+                                    /*slotIndex*/ 0, /*subId*/
+                                    SUB_ID, /*carrierId*/
+                                    0, /*specificCarrierId*/
+                                    0));
+        }
+        mSatelliteControllerUT.setSatellitePhone(1);
+        mSatelliteControllerUT.setSelectedSatelliteSubId(SUB_ID);
+        mSatelliteControllerUT.isSatelliteProvisioned = true;
+        mSatelliteControllerUT.setIsSatelliteAllowedState(true);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+    }
+
+    /**
+     * Verifies that when the global NTN connect type is HYBRID, but the vzwAstSkyloFallback
+     * flag is disabled, the device is not evaluated as carrier roaming NTN eligible.
+     */
+    @Test
+    public void testIsCarrierRoamingNtnEligible_Hybrid_FlagDisabled_NotEligible() {
+        when(mFeatureFlags.vzwAstSkyloFallback()).thenReturn(false);
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        when(mServiceState2.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        mSatelliteControllerUT.mIsApplicationSupportsP2P = true;
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        // Use CARRIER_ROAMING_NTN_CONNECT_HYBRID (2).
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ROAMING_P2P_SMS_SUPPORTED_BOOL, true);
+        PersistableBundle carrierSupportedSatelliteServicesPerProvider = new PersistableBundle();
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00102", new int[] {2});
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00103", new int[] {1, 3});
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
+                carrierSupportedSatelliteServicesPerProvider);
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair :
+                mCarrierConfigChangedListenerList) {
+            pair.first.execute(
+                    () ->
+                            pair.second.onCarrierConfigChanged(
+                                    /*slotIndex*/ 0, /*subId*/
+                                    SUB_ID, /*carrierId*/
+                                    0, /*specificCarrierId*/
+                                    0));
+        }
+        mSatelliteControllerUT.setSatellitePhone(1);
+        mSatelliteControllerUT.setSelectedSatelliteSubId(SUB_ID);
+        mSatelliteControllerUT.isSatelliteProvisioned = true;
+        mSatelliteControllerUT.setIsSatelliteAllowedState(true);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+    }
+
+    /**
+     * Verifies that when the carrier roaming satellite connection hysteresis timer (Timer 1)
+     * times out, the controller triggers eligibility re-evaluation which in turn schedules the
+     * eligibility hysteresis timer (Timer 2) if the device is eligible.
+     */
+    @Test
+    public void testConnectionHysteresisTimeoutTriggersEligibility() throws Exception {
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_should_notify_availability, true);
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        when(mServiceState2.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        mSatelliteControllerUT.mIsApplicationSupportsP2P = true;
+        mSatelliteControllerUT.setIsSatelliteSupported(true);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ROAMING_P2P_SMS_SUPPORTED_BOOL, true);
+        // Setup connection hysteresis (Timer 1) = 60s
+        mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 60);
+        // Setup eligibility hysteresis (Timer 2) = 120s
+        mCarrierConfigBundle.putInt(
+                KEY_CARRIER_SUPPORTED_SATELLITE_NOTIFICATION_HYSTERESIS_SEC_INT, 120);
+
+        PersistableBundle carrierSupportedSatelliteServicesPerProvider = new PersistableBundle();
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00102", new int[]{2});
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00103", new int[]{1, 3});
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
+                carrierSupportedSatelliteServicesPerProvider);
+
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair
+                : mCarrierConfigChangedListenerList) {
+            pair.first.execute(() -> pair.second.onCarrierConfigChanged(
+                    /*slotIndex*/ 0, /*subId*/ SUB_ID, /*carrierId*/ 0, /*specificCarrierId*/ 0)
+            );
+        }
+
+        mSatelliteControllerUT.setSatellitePhone(1);
+        mSatelliteControllerUT.setSelectedSatelliteSubId(SUB_ID);
+        mSatelliteControllerUT.isSatelliteProvisioned = true;
+        mSatelliteControllerUT.setIsSatelliteAllowedState(true);
+        // Initially, the satellite modem is disabled.
+        mSatelliteControllerUT.mIsSatelliteEnabledOverride = false;
+        mSatelliteControllerUT.isSatelliteEnabledOrBeingEnabled = false;
+        processAllMessages();
+        clearInvocations(mPhone);
+        mSatelliteControllerUT.elapsedRealtime = 0;
+
+        // Verify initial state: not in satellite mode
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+
+        // 1. Simulate NTN connection
+        // Enable the satellite modem.
+        mSatelliteControllerUT.mIsSatelliteEnabledOverride = true;
+        mSatelliteControllerUT.isSatelliteEnabledOrBeingEnabled = true;
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify eligibility is true when connected
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Device is connected, so it should notify NTN Mode is true
+        assertTrue(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        verify(mPhone, times(1)).notifyCarrierRoamingNtnModeChanged(eq(true));
+        clearInvocations(mPhone);
+
+        // 2. Simulate NTN disconnection
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify eligibility is true when disconnected but within hysteresis
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Within connection hysteresis (Timer 1 running), still considered connected
+        assertTrue(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(anyBoolean());
+        clearInvocations(mPhone);
+
+        // 3. Move time forward to trigger Timer 1 timeout (60s)
+        // Disable the satellite modem, as it would be disabled after connection hysteresis timeout.
+        mSatelliteControllerUT.mIsSatelliteEnabledOverride = false;
+        mSatelliteControllerUT.isSatelliteEnabledOrBeingEnabled = false;
+        mSatelliteControllerUT.elapsedRealtime = 60 * 1000;
+        moveTimeForward(60 * 1000);
+        processAllMessages();
+
+        // Verify eligibility is still true after connection hysteresis times out
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Timer 1 timed out, so NTN Mode changes to false, and eligibility re-evaluation is triggered.
+        // Eligibility check returns true, which schedules Timer 2 (120s hysteresis).
+        // Since Timer 2 hasn't timed out, mPhone should NOT be notified of eligibility change yet.
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        verify(mPhone, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnEligibleStateChanged(anyBoolean());
+        clearInvocations(mPhone);
+
+        // 4. Move time forward to trigger Timer 2 timeout (120s)
+        mSatelliteControllerUT.elapsedRealtime = (60 + 120) * 1000;
+        moveTimeForward(120 * 1000);
+        processAllMessages();
+
+        // Verify eligibility is still true before checking notification
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Timer 2 timed out, eligibility is notified as true.
+        verify(mPhone, times(1)).notifyCarrierRoamingNtnEligibleStateChanged(eq(true));
+        verify(mMockNotificationManager, times(1))
+                .notifyAsUser(anyString(), anyInt(), any(), any());
+
+        // Clean up
+        mSatelliteControllerUT.mIsSatelliteEnabledOverride = null;
+    }
+
     @Test
     public void testOverrideCarrierRoamingNtNEligibilityChange() {
         mSatelliteControllerUT.overrideCarrierRoamingNtnEligibilityChanged(true, false);
@@ -7448,6 +7659,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         private boolean mLocationServiceEnabled = true;
 
         public SatellitePerPlmnConfiguration mSatellitePerPlmnConfiguration = null;
+        public Boolean mIsSatelliteEnabledOverride = null;
 
         public TestSatelliteController(
                 Context context, Looper looper, @NonNull FeatureFlags featureFlags) {
@@ -7459,6 +7671,14 @@ public class SatelliteControllerTest extends TelephonyTest {
         @Nullable
         public Phone getSatellitePhone() {
             return super.getSatellitePhone();
+        }
+
+        @Override
+        public boolean isSatelliteEnabled() {
+            if (mIsSatelliteEnabledOverride != null) {
+                return mIsSatelliteEnabledOverride;
+            }
+            return super.isSatelliteEnabled();
         }
 
         @Override
