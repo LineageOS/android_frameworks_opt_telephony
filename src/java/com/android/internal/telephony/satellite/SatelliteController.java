@@ -123,7 +123,6 @@ import android.os.Registrant;
 import android.os.RegistrantList;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
-import android.os.ServiceSpecificException;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
@@ -2143,6 +2142,7 @@ public class SatelliteController extends Handler {
                     plogd("EVENT_EVALUATE_SATELLITE_ATTACH_RESTRICTION_CHANGE_DONE: "
                             + "satelliteAttachEnabledForCarrier=" + enableSatellite);
                     mIsSatelliteAttachEnabledForCarrierArrayPerSub.put(subId, enableSatellite);
+                    evaluateCarrierRoamingNtnEligibilityChange();
                 } else {
                     mIsSatelliteAttachEnabledForCarrierArrayPerSub.remove(subId);
                 }
@@ -2273,6 +2273,13 @@ public class SatelliteController extends Handler {
                 Phone phone = PhoneFactory.getPhone(phoneId);
                 resetCarrierRoamingSatelliteModeParams(phone.getSubId());
                 updateLastNotifiedNtnModeAndNotify(phone);
+                // Trigger eligibility re-evaluation immediately after NTN mode notification
+                // if the carrier's global connect type is eligible.
+                int globalConnectType = getConfigForSubId(phone.getSubId()).getInt(
+                    KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
+                if (isManualOrHybridNtnConnectType(globalConnectType)) {
+                    evaluateCarrierRoamingNtnEligibilityChange();
+                }
                 break;
             }
 
@@ -4098,6 +4105,18 @@ public class SatelliteController extends Handler {
     }
 
     /**
+     * Check if the satellite communication is restricted by user for the carrier.
+     *
+     * @param subId Subscription ID.
+     * @return {@code true} if restricted by user, {@code false} otherwise.
+     */
+    public boolean isRestrictedByUser(int subId) {
+        Set<Integer> restrictions = getAttachRestrictionReasonsForCarrier(subId);
+        plogd("isRestrictedByUser: subId=" + subId + ", restrictions=" + restrictions);
+        return restrictions.contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER);
+    }
+
+    /**
      * Request to get the signal strength of the satellite connection.
      *
      * @param result Result receiver to get the error code of the request and the current signal
@@ -4910,6 +4929,17 @@ public class SatelliteController extends Handler {
                     KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
     }
 
+    /**
+     * Checks if the given NTN connect type is manual or hybrid (guarded by flag).
+     *
+     * @param connectType The NTN connect type.
+     * @return {@code true} if manual or hybrid, {@code false} otherwise.
+     */
+    private boolean isManualOrHybridNtnConnectType(int connectType) {
+        return (connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL)
+                || (mFeatureFlags.vzwAstSkyloFallback()
+                        && connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+    }
 
     /**
      *  checks if data service is allowed, to add part of list of services supported by satellite
@@ -7732,9 +7762,7 @@ public class SatelliteController extends Handler {
         try {
             mSubscriptionManagerService.setSubscriptionProperty(subId,
                     SATELLITE_ATTACH_ENABLED_FOR_CARRIER,
-                    mSatelliteAttachRestrictionForCarrierArray.get(subId)
-                            .contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER)
-                            ? "0" : "1");
+                    isRestrictedByUser(subId) ? "0" : "1");
         } catch (IllegalArgumentException | SecurityException ex) {
             ploge("persistSatelliteAttachEnabledForCarrierSetting, ex=" + ex);
             return false;
@@ -8410,6 +8438,7 @@ public class SatelliteController extends Handler {
     }
 
     private void evaluateCarrierRoamingNtnEligibilityChange() {
+        plogd("evaluateCarrierRoamingNtnEligibilityChange: start");
         registerForSatelliteCommunicationAccessStateChanged();
 
         if (isSatelliteEnabledOrBeingEnabled()) {
@@ -10328,6 +10357,12 @@ public class SatelliteController extends Handler {
             return false;
         }
 
+        if (isRestrictedByUser(subId)) {
+            plogd("isCarrierRoamingNtnEligible[phoneId=" + phone.getPhoneId()
+                    + "]: USER restriction is present");
+            return false;
+        }
+
         int[] services = getSupportedServicesOnCarrierRoamingNtn(subId);
         if (!ArrayUtils.contains(services, NetworkRegistrationInfo.SERVICE_TYPE_SMS)) {
             plogd("isCarrierRoamingNtnEligible[phoneId=" + phone.getPhoneId()
@@ -10335,17 +10370,20 @@ public class SatelliteController extends Handler {
             return false;
         }
 
-        int connectType = getCarrierRoamingNtnConnectType(subId);
-        if (connectType != CARRIER_ROAMING_NTN_CONNECT_MANUAL
-                && (mFeatureFlags.vzwAstSkyloFallback()
-                        && connectType != CARRIER_ROAMING_NTN_CONNECT_HYBRID)) {
+        // Retrieve global carrier NTN connection type (always available).
+        int globalConnectType = getConfigForSubId(subId).getInt(
+                    KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
+
+        // A connection is eligible if the global connect type is
+        // MANUAL or HYBRID (guarded by flag).
+        if (!isManualOrHybridNtnConnectType(globalConnectType)) {
             plogd(
                     "isCarrierRoamingNtnEligible[phoneId="
                             + phone.getPhoneId()
                             + "]: not manual "
                             + " nor hybrid connect."
-                            + " connectType = "
-                            + connectType);
+                            + " globalConnectType = "
+                            + globalConnectType);
             return false;
         }
 
