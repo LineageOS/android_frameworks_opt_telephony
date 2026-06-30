@@ -2143,6 +2143,7 @@ public class SatelliteController extends Handler {
                     plogd("EVENT_EVALUATE_SATELLITE_ATTACH_RESTRICTION_CHANGE_DONE: "
                             + "satelliteAttachEnabledForCarrier=" + enableSatellite);
                     mIsSatelliteAttachEnabledForCarrierArrayPerSub.put(subId, enableSatellite);
+                    evaluateCarrierRoamingNtnEligibilityChange();
                 } else {
                     mIsSatelliteAttachEnabledForCarrierArrayPerSub.remove(subId);
                 }
@@ -4095,6 +4096,18 @@ public class SatelliteController extends Handler {
             return new HashSet<>();
         }
         return new HashSet<>(resultSet);
+    }
+
+    /**
+     * Check if the satellite communication is restricted by user for the carrier.
+     *
+     * @param subId Subscription ID.
+     * @return {@code true} if restricted by user, {@code false} otherwise.
+     */
+    public boolean isRestrictedByUser(int subId) {
+        Set<Integer> restrictions = getAttachRestrictionReasonsForCarrier(subId);
+        plogd("isRestrictedByUser: subId=" + subId + ", restrictions=" + restrictions);
+        return restrictions.contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER);
     }
 
     /**
@@ -7732,9 +7745,7 @@ public class SatelliteController extends Handler {
         try {
             mSubscriptionManagerService.setSubscriptionProperty(subId,
                     SATELLITE_ATTACH_ENABLED_FOR_CARRIER,
-                    mSatelliteAttachRestrictionForCarrierArray.get(subId)
-                            .contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER)
-                            ? "0" : "1");
+                    isRestrictedByUser(subId) ? "0" : "1");
         } catch (IllegalArgumentException | SecurityException ex) {
             ploge("persistSatelliteAttachEnabledForCarrierSetting, ex=" + ex);
             return false;
@@ -8410,6 +8421,7 @@ public class SatelliteController extends Handler {
     }
 
     private void evaluateCarrierRoamingNtnEligibilityChange() {
+        plogd("evaluateCarrierRoamingNtnEligibilityChange: start");
         registerForSatelliteCommunicationAccessStateChanged();
 
         if (isSatelliteEnabledOrBeingEnabled()) {
@@ -10325,6 +10337,12 @@ public class SatelliteController extends Handler {
                     "isCarrierRoamingNtnEligible[phoneId="
                             + phone.getPhoneId()
                             + "]: subscription is not provisioned to use satellite.");
+            return false;
+        }
+
+        if (isRestrictedByUser(subId)) {
+            plogd("isCarrierRoamingNtnEligible[phoneId=" + phone.getPhoneId()
+                    + "]: USER restriction is present");
             return false;
         }
 
