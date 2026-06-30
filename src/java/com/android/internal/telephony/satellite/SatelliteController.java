@@ -123,7 +123,6 @@ import android.os.Registrant;
 import android.os.RegistrantList;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
-import android.os.ServiceSpecificException;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
@@ -2273,6 +2272,13 @@ public class SatelliteController extends Handler {
                 Phone phone = PhoneFactory.getPhone(phoneId);
                 resetCarrierRoamingSatelliteModeParams(phone.getSubId());
                 updateLastNotifiedNtnModeAndNotify(phone);
+                // Trigger eligibility re-evaluation immediately after NTN mode notification
+                // if the carrier's global connect type is eligible.
+                int globalConnectType = getConfigForSubId(phone.getSubId()).getInt(
+                    KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
+                if (isManualOrHybridNtnConnectType(globalConnectType)) {
+                    evaluateCarrierRoamingNtnEligibilityChange();
+                }
                 break;
             }
 
@@ -4910,6 +4916,17 @@ public class SatelliteController extends Handler {
                     KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
     }
 
+    /**
+     * Checks if the given NTN connect type is manual or hybrid (guarded by flag).
+     *
+     * @param connectType The NTN connect type.
+     * @return {@code true} if manual or hybrid, {@code false} otherwise.
+     */
+    private boolean isManualOrHybridNtnConnectType(int connectType) {
+        return (connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL)
+                || (mFeatureFlags.vzwAstSkyloFallback()
+                        && connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+    }
 
     /**
      *  checks if data service is allowed, to add part of list of services supported by satellite
@@ -10335,17 +10352,20 @@ public class SatelliteController extends Handler {
             return false;
         }
 
-        int connectType = getCarrierRoamingNtnConnectType(subId);
-        if (connectType != CARRIER_ROAMING_NTN_CONNECT_MANUAL
-                && (mFeatureFlags.vzwAstSkyloFallback()
-                        && connectType != CARRIER_ROAMING_NTN_CONNECT_HYBRID)) {
+        // Retrieve global carrier NTN connection type (always available).
+        int globalConnectType = getConfigForSubId(subId).getInt(
+                    KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
+
+        // A connection is eligible if the global connect type is
+        // MANUAL or HYBRID (guarded by flag).
+        if (!isManualOrHybridNtnConnectType(globalConnectType)) {
             plogd(
                     "isCarrierRoamingNtnEligible[phoneId="
                             + phone.getPhoneId()
                             + "]: not manual "
                             + " nor hybrid connect."
-                            + " connectType = "
-                            + connectType);
+                            + " globalConnectType = "
+                            + globalConnectType);
             return false;
         }
 
