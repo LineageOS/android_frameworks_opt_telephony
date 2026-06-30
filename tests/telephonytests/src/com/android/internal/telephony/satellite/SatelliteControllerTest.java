@@ -710,6 +710,8 @@ public class SatelliteControllerTest extends TelephonyTest {
                 new int[0]);
         mContextFixture.putBooleanResource(
                 R.bool.config_support_disable_satellite_while_enable_in_progress, true);
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_enabled_reason_user_default, true);
         doReturn(ACTIVE_SUB_IDS).when(mMockSubscriptionManagerService).getActiveSubIdList(true);
 
         mCarrierConfigBundle = mContextFixture.getCarrierConfigBundle();
@@ -3620,6 +3622,76 @@ public class SatelliteControllerTest extends TelephonyTest {
         assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
         verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(eq(false));
         verify(mPhone2, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+    }
+
+    @Test
+    public void testCarrierEnabledSatelliteConnectionHysteresisTime_BypassedWhenRestricted() throws Exception {
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 1 * 60);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+
+        // Mock SATELLITE_ATTACH_ENABLED_FOR_CARRIER to be enabled initially ("1")
+        doReturn("").when(mContext).getOpPackageName();
+        doReturn("").when(mContext).getAttributionTag();
+        doReturn("1").when(mMockSubscriptionManagerService).getSubscriptionProperty(anyInt(),
+                eq(SubscriptionManager.SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+
+        invokeCarrierConfigChanged();
+        processAllMessages();
+
+        mSatelliteControllerUT.elapsedRealtime = 0;
+
+        // 1. Connect Phone to Satellite
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify in satellite mode
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+
+        // 2. Disconnect Phone from Satellite
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify that it is STILL in satellite mode because of 1-minute hysteresis
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+
+        // 3. Add non-user restriction (e.g. GEOLOCATION) -> should NOT bypass hysteresis
+        mIIntegerConsumerResults.clear();
+        mIIntegerConsumerSemaphore.drainPermits();
+        setUpResponseForRequestSetSatelliteEnabledForCarrier(false, SATELLITE_RESULT_SUCCESS);
+        doReturn(true).when(mMockSatelliteModemInterface).isSatelliteServiceSupported();
+        mSatelliteControllerUT.addAttachRestrictionForCarrier(SUB_ID,
+                SATELLITE_COMMUNICATION_RESTRICTION_REASON_GEOLOCATION, mIIntegerConsumer);
+        processAllMessages();
+        assertTrue(waitForIIntegerConsumerResult(1));
+
+        // Verify that it is STILL in satellite mode (hysteresis applies to non-user restrictions)
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+
+        // 4. User restricts satellite (toggles off) -> add user restriction
+        mIIntegerConsumerResults.clear();
+        mIIntegerConsumerSemaphore.drainPermits();
+
+        // Mock getSubscriptionProperty to return "0" (disabled)
+        doReturn("0").when(mMockSubscriptionManagerService).getSubscriptionProperty(anyInt(),
+                eq(SubscriptionManager.SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+
+        mSatelliteControllerUT.addAttachRestrictionForCarrier(SUB_ID,
+                SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER, mIIntegerConsumer);
+        processAllMessages();
+        assertTrue(waitForIIntegerConsumerResult(1));
+
+        // Verify that it is NOT in satellite mode anymore (bypassed because of user restriction)
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
     }
 
     @Test
