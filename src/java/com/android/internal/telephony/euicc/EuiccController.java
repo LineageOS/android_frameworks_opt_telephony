@@ -2025,8 +2025,7 @@ public class EuiccController extends IEuiccController.Stub {
     public boolean checkCarrierPrivilegeInMetadata(
             DownloadableSubscription subscription, String callingPackage) {
         if (isPrivilegedFromUiccAccessRules(subscription, callingPackage)) return true;
-        return mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal()
-                && isPrivilegedFromCarrierIdentifier(subscription, callingPackage);
+        return isPrivilegedFromCarrierIdentifier(subscription, callingPackage);
     }
 
     // Check for privileges from BF76 metadata
