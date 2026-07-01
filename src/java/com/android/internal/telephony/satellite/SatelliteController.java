@@ -5259,9 +5259,12 @@ public class SatelliteController extends Handler {
         }
 
         if (getWwanIsInService(serviceState)
-                || serviceState.getState() == ServiceState.STATE_POWER_OFF) {
+                || serviceState.getState() == ServiceState.STATE_POWER_OFF
+                || !isSatelliteAttachEnabledForCarrierByUser(subId)) {
             logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
-                    + ", serviceState=" + serviceState.getState());
+                    + ", serviceState=" + serviceState.getState()
+                    + ", isSatelliteAttachEnabledForCarrierByUser="
+                    + isSatelliteAttachEnabledForCarrierByUser(subId));
             // Device is connected to terrestrial network which has coverage or radio is turned off
             resetCarrierRoamingSatelliteModeParams(subId);
             return false;

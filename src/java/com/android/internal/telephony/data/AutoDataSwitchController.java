@@ -1578,11 +1578,6 @@ public class AutoDataSwitchController extends Handler {
      * - Primary profile doesn't override carrier config to enable the feature
      */
     private boolean shouldExcludeOpportunisticForSwitch() {
-        if (!sFeatureFlags.macroBasedOpportunisticNetworks()) {
-            log("OPPT switch excluded: feature flag is disabled!");
-            return true;
-        }
-
         if (getOpptSwitchPolicyForPrimaryPhone() == OPP_AUTO_DATA_SWITCH_POLICY_DISABLED) {
             log("OPPT switch excluded: primary phone doesn't enable the feature!");
             return true;
