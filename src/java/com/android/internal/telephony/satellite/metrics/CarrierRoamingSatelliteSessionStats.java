@@ -80,6 +80,13 @@ public class CarrierRoamingSatelliteSessionStats {
     private static final String TAG = CarrierRoamingSatelliteSessionStats.class.getSimpleName();
     private static final SparseArray<CarrierRoamingSatelliteSessionStats>
             sCarrierRoamingSatelliteSessionStats = new SparseArray<>();
+    private static final NetworkRequest SATELLITE_NETWORK_REQUEST =
+            new NetworkRequest.Builder()
+                    .addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                    .build();
+
     @NonNull private final SubscriptionManagerService mSubscriptionManagerService;
     private int mCarrierId;
     private boolean mIsNtnRoamingInHomeCountry;
@@ -153,6 +160,7 @@ public class CarrierRoamingSatelliteSessionStats {
     private DataStallIntentReceiver mDataStallIntentReceiver;
     private TelephonyListenerImpl mTelephonyListener;
     private ConnectivityManager mConnectivityManager;
+    private HandlerThread mSatelliteNetworkHandlerThread;
     private NetworkCapabilities mNetworkcapabilities;
     @NonNull private FeatureFlags mFeatureFlags;
     String[] mSatelliteAppsPackageNameArray = null;
@@ -179,34 +187,35 @@ public class CarrierRoamingSatelliteSessionStats {
     private int mCountOfEmergencyDialerButtonDisplayed;
     private int mCountOfSatelliteNotificationDisplayed;
 
-    private final ConnectivityManager.NetworkCallback mNetworkCallback =
-            new ConnectivityManager.NetworkCallback() {
-                @Override
-                public void onAvailable(Network network) {
-                    logd("On Available: " + network);
-                    if (network != null) {
-                        if (mConnectivityManager != null) {
-                            mNetworkcapabilities =
-                                    mConnectivityManager.getNetworkCapabilities(network);
-                            if (mNetworkcapabilities != null
-                                    && mNetworkcapabilities.hasTransport(
-                                    NetworkCapabilities.TRANSPORT_SATELLITE)
-                                    && mNetworkcapabilities.hasCapability(
-                                    NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                                logd("found satellite data connection");
-                                startDataConnectionTracker();
-                            }
-                        }
+    private ConnectivityManager.NetworkCallback mNetworkCallback = null;
+
+    private class SatelliteNetworkCallback extends ConnectivityManager.NetworkCallback {
+        @Override
+        public void onAvailable(Network network) {
+            logd("On Available: " + network);
+            if (network != null) {
+                if (mConnectivityManager != null) {
+                    mNetworkcapabilities =
+                            mConnectivityManager.getNetworkCapabilities(network);
+                    if (mNetworkcapabilities != null
+                            && mNetworkcapabilities.hasTransport(
+                            NetworkCapabilities.TRANSPORT_SATELLITE)
+                            && mNetworkcapabilities.hasCapability(
+                            NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                        logd("found satellite data connection");
+                        startDataConnectionTracker();
                     }
                 }
+            }
+        }
 
-                @Override
-                public void onCapabilitiesChanged(Network network,
-                        NetworkCapabilities networkCapabilities) {
-                    logd("onCapabilitiesChanged: " + network);
-                    mNetworkcapabilities = networkCapabilities;
-                }
-            };
+        @Override
+        public void onCapabilitiesChanged(Network network,
+                NetworkCapabilities networkCapabilities) {
+            logd("onCapabilitiesChanged: " + network);
+            mNetworkcapabilities = networkCapabilities;
+        }
+    }
 
     public class DataStallIntentReceiver extends BroadcastReceiver {
         @Override
@@ -465,24 +474,38 @@ public class CarrierRoamingSatelliteSessionStats {
     }
 
     private void registerForSatelliteDataNetworkCallback() {
-        NetworkRequest.Builder builder = new NetworkRequest.Builder();
-        builder.addTransportType(NetworkCapabilities.TRANSPORT_SATELLITE);
-        builder.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_BANDWIDTH_CONSTRAINED);
-        builder.removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED);
-        mConnectivityManager = (ConnectivityManager) mPhone.getContext()
-                .getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (mConnectivityManager != null) {
-            logd("register for best matching");
-            HandlerThread satelliteNetworkHandlerThread = new HandlerThread(
-                    "SatelliteNetworkCallbackThread");
-            satelliteNetworkHandlerThread.start(); // Start the thread
-            Handler satelliteNetworkHandler =
-                    new Handler(satelliteNetworkHandlerThread.getLooper());
-            mConnectivityManager.registerBestMatchingNetworkCallback(
-                    builder.build(), mNetworkCallback, satelliteNetworkHandler);
-        } else {
-            loge("network callback not registered");
+        mConnectivityManager =
+                (ConnectivityManager)
+                        mPhone.getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (mConnectivityManager == null) {
+            loge("network callback not registered: ConnectivityManager is null");
+            return;
         }
+
+        if (mNetworkCallback != null) {
+            Log.wtf(TAG, "registerForSatelliteDataNetworkCallback: Callback already registered.");
+            try {
+                mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
+            } catch (IllegalArgumentException e) {
+                logd("Callback was already unregistered: " + e);
+            }
+            mNetworkCallback = null;
+        }
+
+        if (mSatelliteNetworkHandlerThread != null) {
+            Log.wtf(TAG, "mSatelliteNetworkHandlerThread was not null on session start");
+            mSatelliteNetworkHandlerThread.quitSafely();
+            mSatelliteNetworkHandlerThread = null;
+        }
+
+        logd("register for best matching");
+        mSatelliteNetworkHandlerThread = new HandlerThread("SatelliteNetworkCallbackThread");
+        mSatelliteNetworkHandlerThread.start();
+        Handler satelliteNetworkHandler =
+                new Handler(mSatelliteNetworkHandlerThread.getLooper());
+        mNetworkCallback = new SatelliteNetworkCallback();
+        mConnectivityManager.registerBestMatchingNetworkCallback(
+                SATELLITE_NETWORK_REQUEST, mNetworkCallback, satelliteNetworkHandler);
     }
 
     private void startDataConnectionTracker() {
@@ -564,12 +587,19 @@ public class CarrierRoamingSatelliteSessionStats {
 
     private void deregisterSatelliteDataNetworkCallback() {
         logd("unregister callbacks");
-        // Session End can be received before onLost() at network callback. So stop the
-        // listener and data stall intent receiver tracking if running
         stopDataConnectionTracker();
-        if (mConnectivityManager != null) {
-            mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
-            mConnectivityManager = null;
+        if (mConnectivityManager != null && mNetworkCallback != null) {
+            try {
+                mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
+            } catch (IllegalArgumentException e) {
+                loge("Failed to unregister: " + e);
+            }
+        }
+        mNetworkCallback = null;
+        mConnectivityManager = null;
+        if (mSatelliteNetworkHandlerThread != null) {
+            mSatelliteNetworkHandlerThread.quitSafely();
+            mSatelliteNetworkHandlerThread = null;
         }
     }
 

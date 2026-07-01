@@ -25,8 +25,8 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -74,6 +74,10 @@ public final class CellBroadcastConfigTrackerTest extends TelephonyTest {
         mPhone = new GsmCdmaPhone(mContext, mSpyCi, mNotifier, true, 0,
             PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory, (c, p) -> mImsManager,
                 mFeatureFlags);
+        if (mPhone.mCellBroadcastConfigTracker != null) {
+            mPhone.mCellBroadcastConfigTracker.quitNow();
+            mPhone.mCellBroadcastConfigTracker = null;
+        }
         mTracker = CellBroadcastConfigTracker.make(mPhone, mPhone, true);
         mPhone.mCellBroadcastConfigTracker = mTracker;
         processAllMessages();
@@ -81,8 +85,15 @@ public final class CellBroadcastConfigTrackerTest extends TelephonyTest {
 
     @After
     public void tearDown() throws Exception {
-        mPhone.removeCallbacksAndMessages(null);
-        mPhone = null;
+        if (mTracker != null) {
+            mTracker.quitNow();
+            mTracker = null;
+        }
+        if (mPhone != null) {
+            mPhone.removeCallbacksAndMessages(null);
+            mPhone.dispose();
+            mPhone = null;
+        }
         super.tearDown();
     }
 

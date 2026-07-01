@@ -145,6 +145,7 @@ import com.android.internal.telephony.uicc.UiccSlot;
 import com.android.internal.telephony.util.WorkerThread;
 import com.android.server.pm.permission.LegacyPermissionManagerService;
 
+import org.junit.After;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -988,7 +989,8 @@ public abstract class TelephonyTest {
         }
     }
 
-    protected void tearDown() throws Exception {
+    @After
+    public void tearDown() throws Exception {
         // Clear all remaining messages
         if (!mTestableLoopers.isEmpty()) {
             for (TestableLooper looper : mTestableLoopers) {
