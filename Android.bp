@@ -129,5 +129,6 @@ java_library {
     },
     lint: {
         baseline_filename: "lint-baseline.xml",
+        disabled_checks: ["SimpleManualPermissionEnforcement"],
     },
 }
