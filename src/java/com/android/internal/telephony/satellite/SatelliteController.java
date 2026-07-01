@@ -4811,6 +4811,14 @@ public class SatelliteController extends Handler {
     }
 
     /**
+     * @return The list of all known satellite PLMNs.
+     */
+    @NonNull
+    public List<String> getAllSatellitePlmns() {
+        return new ArrayList<>(getAllPlmnSet());
+    }
+
+    /**
      * Gets the carrier roaming non-terrestrial network (NTN) connection type for a
      * specific PLMN.
      *
@@ -6552,12 +6560,15 @@ public class SatelliteController extends Handler {
     }
 
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    @NonNull
     public Set<String> getAllPlmnSet() {
         Set<String> allPlmnSetFromSubInfo = new HashSet<>();
         int[] activeSubIdArray = mSubscriptionManagerService.getActiveSubIdList(true);
         for (int activeSubId : activeSubIdArray) {
             allPlmnSetFromSubInfo.addAll(getCarrierPlmnList(activeSubId));
             allPlmnSetFromSubInfo.addAll(getBarredPlmnList(activeSubId));
+            allPlmnSetFromSubInfo.addAll(getEmergencyPlmnList(activeSubId));
+            allPlmnSetFromSubInfo.addAll(getDisasterPlmnList(activeSubId));
         }
         allPlmnSetFromSubInfo.addAll(mSatellitePlmnListFromOverlayConfig);
         allPlmnSetFromSubInfo.addAll(getDeviceSatellitePlmnListFromConfigUpdater());
@@ -6585,11 +6596,13 @@ public class SatelliteController extends Handler {
      * @param subId The subscription ID to retrieve the satellite PLMNs for.
      * @return A list of satellite PLMNs for the given subscription ID.
      */
+    @NonNull
     public List<String> getCarrierPlmnList(int subId) {
         return mMergedPlmnListPerCarrier.computeIfAbsent(
                 subId, k -> new ArrayList<>()).stream().toList();
     }
 
+    @NonNull
     private List<String> getBarredPlmnList(int subId) {
         return mEntitlementBarredPlmnListPerCarrier.computeIfAbsent(
                 subId, k -> new ArrayList<>()).stream().toList();
@@ -6620,6 +6633,7 @@ public class SatelliteController extends Handler {
         }
     }
 
+    @NonNull
     private Set<String> getCarrierRoamingNtnAllSatellitePlmnSetFromStorage() {
         synchronized (mCarrierRoamingNtnAllSatellitePlmnSetLock) {
             if (mCarrierRoamingNtnAllSatellitePlmnSet != null) {

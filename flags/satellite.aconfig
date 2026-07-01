@@ -310,6 +310,7 @@ flag {
   namespace: "telephony"
   description: "This flag controls the changes for the new satellite APIs in 26Q4"
   bug: "493057859"
+  is_exported: true
   metadata {
     purpose: PURPOSE_FEATURE
   }
