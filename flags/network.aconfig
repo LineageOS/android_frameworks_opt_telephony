@@ -40,10 +40,10 @@ flag {
     }
 }
 
-# OWNER=nharold TARGET=26Q3
+# OWNER=nharold TARGET=26Q4
 flag {
     name: "request_signal_strength"
-    is_exported: false
+    is_exported: true
     namespace: "telephony"
     description: "Allows a caller to request an update to signal strength"
     bug: "462757459"
