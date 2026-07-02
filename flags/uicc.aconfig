@@ -139,3 +139,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=gargakash TARGET=26Q4
+flag {
+    name: "use_pin_state_for_get_icc_lock_enabled"
+    namespace: "telephony"
+    description: "Use getPin1State() instead of mIccLockEnabled for getIccLockEnabled() to avoid out-of-sync state."
+    bug: "527983871"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
