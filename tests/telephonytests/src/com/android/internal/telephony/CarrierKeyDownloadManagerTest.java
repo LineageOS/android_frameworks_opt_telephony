@@ -22,6 +22,7 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -59,7 +60,7 @@ import java.util.GregorianCalendar;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
-public class CarrierKeyDownloadMgrTest extends TelephonyTest {
+public class CarrierKeyDownloadManagerTest extends TelephonyTest {
 
     private static final String LOG_TAG = "CarrierKeyDownloadManager";
 
@@ -93,7 +94,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
 
     @Before
     public void setUp() throws Exception {
-        logd("CarrierActionAgentTest +Setup!");
+        logd("CarrierKeyDownloadManagerTest +Setup!");
         super.setUp(getClass().getSimpleName());
         mBundle = mContextFixture.getCarrierConfigBundle();
         when(mCarrierConfigManager.getConfigForSubId(anyInt(), any())).thenReturn(mBundle);
@@ -111,7 +112,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
         Network network = Mockito.mock(Network.class);
         when(mConnectivityManager.getActiveNetwork()).thenReturn(network);
         processAllMessages();
-        logd("CarrierActionAgentTest -Setup!");
+        logd("CarrierKeyDownloadManagerTest -Setup!");
     }
 
     @After
@@ -171,7 +172,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
     }
 
     /**
-     * Checks if the json is parse correctly.
+     * Checks if the json is parsed correctly.
      * Verify that setCarrierInfoForImsiEncryption is called with the right params
      **/
     @Test
@@ -192,8 +193,8 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
     }
 
     /**
-     * Checks if the json is parse correctly.
-     * Same as testParseJason, except that the test looks for the "public-key" field.
+     * Checks if the json is parsed correctly.
+     * Same as testParseJson, except that the test looks for the "public-key" field.
      **/
     @Test
     @SmallTest
@@ -239,7 +240,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
     }
 
     /**
-     * Checks if the json is parse correctly.
+     * Checks if the json is parsed correctly.
      * Since the json is bad, we want to verify that savePublicKey is not called.
      **/
     @Test
@@ -271,7 +272,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
 
     /**
      * Checks if the download is valid.
-     * returns false since the mnc/mcc is in-valid.
+     * returns false since the mnc/mcc is invalid.
      **/
     @Test
     @SmallTest
@@ -291,7 +292,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
         mCarrierKeyDM.mDownloadId = currentDownloadId + 1;
         assertFalse(mCarrierKeyDM.isValidDownload(currentMccMnc, currentDownloadId, carrierId));
 
-        // mccmnc and downloadID matches but carrierId don't matches
+        // mccmnc and downloadID match but carrierId doesn't match
         mCarrierKeyDM.mDownloadId = currentDownloadId;
         mCarrierKeyDM.mCarrierId = carrierId + 1;
         assertFalse(mCarrierKeyDM.isValidDownload(currentMccMnc, currentDownloadId, carrierId));
@@ -299,7 +300,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
 
     /**
      * Tests if the key is enabled.
-     * tests for all bit-mask value.
+     * tests for all bit-mask values.
      **/
     @Test
     @SmallTest
@@ -536,12 +537,33 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
     }
 
     /**
-     * Checks if certificate string cleaning is working correctly
+     * Checks if certificate string cleaning is working correctly.
      */
     @Test
     @SmallTest
     public void testCleanCertString() {
         assertEquals(CarrierKeyDownloadManager
                 .cleanCertString("Comments before" + CERT + "Comments after"), CERT);
+    }
+
+    /**
+     * Checks that deeply nested JSON does not cause StackOverflowError when parsed.
+     */
+    @Test
+    @SmallTest
+    public void testParseJsonAndPersistKey_deeplyNestedJson() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 2000; i++) {
+            sb.append("{\"a\":");
+        }
+        sb.append("1");
+        for (int i = 0; i < 2000; i++) {
+            sb.append("}");
+        }
+        String deeplyNestedJson = sb.toString();
+
+        boolean success = mCarrierKeyDM.parseJsonAndPersistKey(deeplyNestedJson, "310260", 1);
+        assertFalse(success);
+        verify(mPhone, never()).setCarrierInfoForImsiEncryption(any(), anyBoolean());
     }
 }

@@ -496,32 +496,36 @@ public class CarrierKeyDownloadManager extends Handler {
         if (cursor == null) {
             return;
         }
-        if (cursor.moveToFirst()) {
-            int columnIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
-            if (DownloadManager.STATUS_SUCCESSFUL == cursor.getInt(columnIndex)) {
-                try {
-                    jsonStr = convertToString(mDownloadManager, carrierKeyDownloadIdentifier);
-                    if (TextUtils.isEmpty(jsonStr)) {
-                        logd("fallback to no gzip");
-                        jsonStr = convertToStringNoGZip(mDownloadManager,
-                                carrierKeyDownloadIdentifier);
+        try {
+            if (cursor.moveToFirst()) {
+                int columnIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                if (DownloadManager.STATUS_SUCCESSFUL == cursor.getInt(columnIndex)) {
+                    try {
+                        jsonStr = convertToString(mDownloadManager, carrierKeyDownloadIdentifier);
+                        if (TextUtils.isEmpty(jsonStr)) {
+                            logd("fallback to no gzip");
+                            jsonStr = convertToStringNoGZip(mDownloadManager,
+                                    carrierKeyDownloadIdentifier);
+                        }
+                        if (parseJsonAndPersistKey(jsonStr, mccMnc, carrierId)) {
+                            logd("Completed downloading keys");
+                        }
+                    } catch (Throwable e) {
+                        loge("Error in download: " + carrierKeyDownloadIdentifier
+                                + ". " + e, e);
+                    } finally {
+                        mDownloadManager.remove(carrierKeyDownloadIdentifier);
                     }
-                    parseJsonAndPersistKey(jsonStr, mccMnc, carrierId);
-                    logd("Completed downloading keys");
-                } catch (Exception e) {
-                    loge( "Error in download:" + carrierKeyDownloadIdentifier
-                            + ". " + e);
-                } finally {
-                    mDownloadManager.remove(carrierKeyDownloadIdentifier);
+                } else {
+                    loge("Download Failed reason = " + cursor.getInt(columnIndex)
+                            + "Failed Status reason" + cursor.getInt(
+                            cursor.getColumnIndex(DownloadManager.COLUMN_REASON)));
+                    printDeviceLockStatus();
                 }
-            } else {
-                loge("Download Failed reason = " + cursor.getInt(columnIndex)
-                        + "Failed Status reason" + cursor.getInt(
-                        cursor.getColumnIndex(DownloadManager.COLUMN_REASON)));
-                printDeviceLockStatus();
             }
+        } finally {
+            cursor.close();
         }
-        cursor.close();
     }
 
     /**
@@ -619,13 +623,15 @@ public class CarrierKeyDownloadManager extends Handler {
      *                        } ]
      * @param jsonStr the json string.
      * @param mccMnc contains the mcc, mnc.
+     * @param carrierId the carrier identifier.
+     * @return boolean true if keys were parsed and persisted successfully, false otherwise.
      */
     @VisibleForTesting
-    public void parseJsonAndPersistKey(String jsonStr, String mccMnc, int carrierId) {
+    public boolean parseJsonAndPersistKey(String jsonStr, String mccMnc, int carrierId) {
         if (TextUtils.isEmpty(jsonStr) || TextUtils.isEmpty(mccMnc)
                 || carrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
-            loge( "jsonStr or mcc, mnc: is empty or carrierId is UNKNOWN_CARRIER_ID");
-            return;
+            loge("jsonStr or mcc, mnc: is empty or carrierId is UNKNOWN_CARRIER_ID");
+            return false;
         }
         try {
             String mcc = mccMnc.substring(0, 3);
@@ -662,11 +668,13 @@ public class CarrierKeyDownloadManager extends Handler {
                 }
                 savePublicKey(keyInfo.first, type, identifier, keyInfo.second, mcc, mnc, carrierId);
             }
+            return true;
         } catch (final JSONException e) {
-            loge( "Json parsing error: " + e.getMessage());
-        } catch (final Exception e) {
-            loge( "Exception getting certificate: " + e);
+            loge("Json parsing error: " + e.getMessage());
+        } catch (final Throwable e) {
+            loge("Error or exception getting certificate: " + e, e);
         }
+        return false;
     }
 
     /**
@@ -865,6 +873,11 @@ public class CarrierKeyDownloadManager extends Handler {
     private void loge(String logStr) {
         String TAG = LOG_TAG + " [" + mPhone.getPhoneId() + "]";
         Log.e(TAG, logStr);
+    }
+
+    private void loge(String logStr, Throwable e) {
+        String TAG = LOG_TAG + " [" + mPhone.getPhoneId() + "]";
+        Log.e(TAG, logStr, e);
     }
 
     private void logd(String logStr) {
