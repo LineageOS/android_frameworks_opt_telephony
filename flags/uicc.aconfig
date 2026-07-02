@@ -109,13 +109,6 @@ flag {
     bug:"343796688"
 }
 
-# OWNER=nharold TARGET=26Q3
-flag {
-    name: "downloadable_subscription_include_carrier_identifier_internal"
-    namespace: "telephony"
-    description: "Add the CarrierIdentifier to the DownloadableSubscription"
-    bug:"477378293"
-}
 
 # OWNER=arunvoddu TARGET=26Q3
 flag {
@@ -137,4 +130,13 @@ flag {
     metadata {
         purpose: PURPOSE_BUGFIX
     }
+}
+
+# OWNER=nharold TARGET=26Q4
+flag {
+    name: "downloadable_subscription_include_carrier_identifier"
+    is_exported: true
+    namespace: "telephony"
+    description: "Add the CarrierIdentifier to the DownloadableSubscription API"
+    bug:"477378293"
 }

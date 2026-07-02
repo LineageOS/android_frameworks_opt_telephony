@@ -77,8 +77,6 @@ import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.RadioConfig;
 import com.android.internal.telephony.data.DataNetworkController.NetworkRequestList;
 import com.android.internal.telephony.data.DataSettingsManager.DataSettingsManagerCallback;
-import com.android.internal.telephony.domainselection.DomainSelectionResolver;
-import com.android.internal.telephony.emergency.EmergencyStateTracker;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.imsphone.ImsPhone;
 import com.android.internal.telephony.nano.TelephonyProto.TelephonyEvent;
@@ -1023,18 +1021,6 @@ public class PhoneSwitcher extends Handler {
         return false;
     }
 
-    private boolean isInEmergencyMode() {
-        if (isInEmergencyCallbackMode()) return true;
-        if (DomainSelectionResolver.getInstance().isDomainSelectionSupported()) {
-            // If there is an active call, we are not in the restricted "emergency mode"
-            // that prevents DDS switching. This allows Auto Data Switch to function
-            // during the call.
-            return EmergencyStateTracker.getInstance().isInEmergencyMode()
-                    && !isAnyVoiceCallActiveOnDevice();
-        }
-        return false;
-    }
-
     /**
      * Called when receiving a network request.
      *
@@ -1387,10 +1373,6 @@ public class PhoneSwitcher extends Handler {
             mPreferredDataPhoneId = mEmergencyOverride.mPhoneId;
             mLastSwitchPreferredDataReason = DataSwitch.Reason.DATA_SWITCH_REASON_UNKNOWN;
         } else {
-             if (isInEmergencyMode()) {
-                logl("updatePreferredDataPhoneId: in emergency mode, skip switching data");
-                return;
-            }
             if (isAnyVoiceCallActiveOnDevice()) {
                 int imsRegTech = mImsRegTechProvider.get(mContext, mPhoneIdInVoiceCall);
                 if (imsRegTech != REGISTRATION_TECH_IWLAN) {
