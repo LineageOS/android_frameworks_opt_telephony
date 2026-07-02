@@ -207,7 +207,7 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
             installedPackages.add(pkg);
         }
         when(mUserManager.getUsers()).thenReturn(new ArrayList<>(users));
-        when(mPackageManager.getInstalledPackagesAsUser(eq(PM_FLAGS), eq(SYSTEM.getIdentifier())))
+        when(mPackageManager.getInstalledPackagesAsUser(eq(PM_FLAGS), anyInt()))
                 .thenReturn(installedPackages);
     }
 
