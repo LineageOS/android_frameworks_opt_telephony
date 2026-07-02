@@ -16,6 +16,7 @@
 package com.android.internal.telephony.uicc;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -27,6 +28,7 @@ import static org.mockito.Mockito.mock;
 import android.content.pm.Signature;
 import android.os.AsyncResult;
 import android.os.Message;
+import android.telephony.TelephonyManager;
 import android.telephony.UiccAccessRule;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
@@ -807,6 +809,69 @@ public class UiccCarrierPrivilegeRulesTest extends TelephonyTest {
         assertTrue(mUiccCarrierPrivilegeRules.hasCarrierPrivilegeRules());
         assertEquals(1, mUiccCarrierPrivilegeRules.getPackageNames().size());
         assertEquals("com.google.android.apps.myapp",
+                mUiccCarrierPrivilegeRules.getPackageNames().get(0));
+        Signature signature = new Signature("abcd92cbb156b280fa4e1429a6eceeb6e5c1bfe4");
+        assertEquals(0, mUiccCarrierPrivilegeRules.getCarrierPrivilegeStatus(signature,
+                mUiccCarrierPrivilegeRules.getPackageNames().get(0)));
+    }
+
+    @Test
+    @SmallTest
+    public void testParseRule_InvalidRuleType() {
+        // E2 value starts with E4 (invalid, must be E1 or E3)
+        final String hexString =
+                "FF4045E243E435C114ABCD92CBB156B280FA4E1429A6ECEEB6E5C1BFE4CA1D636F6D2E676F6F676"
+                        + "C652E616E64726F69642E617070732E6D79617070E30ADB080000000000000001";
+
+        testHelper(hexString);
+
+        // Should not crash and should set state to error loading rules
+        assertFalse(mUiccCarrierPrivilegeRules.hasCarrierPrivilegeRules());
+        assertTrue(mUiccCarrierPrivilegeRules.areCarrierPriviligeRulesLoaded());
+        assertEquals(TelephonyManager.CARRIER_PRIVILEGE_STATUS_ERROR_LOADING_RULES,
+                mUiccCarrierPrivilegeRules.getCarrierPrivilegeStatus(
+                        new Signature("abcd92cbb156b280fa4e1429a6eceeb6e5c1bfe4"),
+                        "com.example.myapp"));
+    }
+
+    @Test
+    @SmallTest
+    public void testParseRule_MissingCertificateHash() {
+        // E2 value contains only E3 (AR-DO), missing E1 (REF-DO) which has the cert hash
+        final String hexString = "FF400EE20CE30ADB080000000000000001";
+
+        testHelper(hexString);
+
+        // Should not crash and should not load any rules
+        assertFalse(mUiccCarrierPrivilegeRules.hasCarrierPrivilegeRules());
+    }
+
+    @Test
+    @SmallTest
+    public void testParseRule_MultipleRulesWithOneMissingCertHash() {
+        // Rule 1: E2 value contains only E3 (AR-DO), missing E1 (REF-DO) which has the cert hash
+        // Rule 2: Normal valid rule for com.example.myapp
+        /*
+         * FF40 47
+         *   E2 0C
+         *      E3 0A DB 08 0000000000000001
+         *   E2 37
+         *      E1 29
+         *         C1 14 ABCD92CBB156B280FA4E1429A6ECEEB6E5C1BFE4
+         *         CA 11 636F6D2E6578616D706C652E6D79617070 (com.example.myapp)
+         *      E3 0A
+         *         DB 08 0000000000000001
+         */
+        final String hexString =
+                "FF4047E20CE30ADB080000000000000001E237E129C114ABCD92CBB156B280FA4E1429A6ECEEB6"
+                        + "E5C1BFE4CA11636F6D2E6578616D706C652E6D79617070E30ADB080000000000000001";
+
+        testHelper(hexString);
+
+        // Malformed Rule 1 is skipped, valid Rule 2 is successfully loaded
+        assertTrue(mUiccCarrierPrivilegeRules.hasCarrierPrivilegeRules());
+        assertEquals(2, mUiccCarrierPrivilegeRules.getPackageNames().size());
+        assertEquals("com.example.myapp",
                 mUiccCarrierPrivilegeRules.getPackageNames().get(0));
         Signature signature = new Signature("abcd92cbb156b280fa4e1429a6eceeb6e5c1bfe4");
         assertEquals(0, mUiccCarrierPrivilegeRules.getCarrierPrivilegeStatus(signature,

@@ -672,10 +672,14 @@ public class UiccCarrierPrivilegeRules extends Handler {
                 }
                 TLV permDo = new TLV(TAG_PERM_AR_DO); //DB
                 permDo.parse(remain, true);
-            } else  {
+            } else {
                 // Spec requires it must be either TAG_REF_DO or TAG_AR_DO.
-                throw new RuntimeException("Invalid Rule type");
+                throw new IllegalArgumentException("Invalid Rule type");
             }
+        }
+
+        if (certificateHash == null) {
+            return null;
         }
 
         UiccAccessRule accessRule = new UiccAccessRule(
