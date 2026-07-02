@@ -1396,9 +1396,7 @@ public class ImsPhoneConnection extends Connection implements
                 maybeInjectIsUsingVideoRingbackExtras(mExtras);
             }
 
-            if (android.telecom.flags.Flags.isUsingUnidirectionalVideoService()) {
-                maybeInjectIsUsingUnidirectionalVideoServiceExtras(mExtras);
-            }
+            maybeInjectIsUsingUnidirectionalVideoServiceExtras(mExtras);
 
             if (android.telecom.flags.Flags.isUsingCrs()) {
                 maybeInjectVideoCustomizedRingingSignalCallExtras(mExtras);
