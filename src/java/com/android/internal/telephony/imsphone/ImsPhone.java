@@ -2783,7 +2783,7 @@ public class ImsPhone extends ImsPhoneBase {
                         loge("setPhoneNumberForSourceIms: PhoneNumberManager return error "
                                 + result.getErrorCode());
                     }
-                } catch (IllegalArgumentException e) {
+                } catch (RuntimeException e) {
                     loge("setPhoneNumberForSourceIms: failed to parse phone number, " + e);
                 }
             } else {

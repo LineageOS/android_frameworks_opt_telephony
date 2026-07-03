@@ -54,8 +54,6 @@ import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.ProxyController;
-import com.android.internal.telephony.SMSDispatcher;
-import com.android.internal.telephony.SmsConstants;
 import com.android.internal.telephony.SmsController;
 import com.android.internal.telephony.SmsDispatchersController;
 import com.android.internal.telephony.flags.FeatureFlags;
@@ -137,7 +135,7 @@ public class CatService extends Handler implements AppInterface {
     private boolean mSupportStkSmsTpMrHandling = false;
 
     @UnsupportedAppUsage
-    private UiccController mUiccController;
+    private volatile UiccController mUiccController;
     private CardState mCardState = CardState.CARDSTATE_ABSENT;
 
     // Service constants.
@@ -352,6 +350,7 @@ public class CatService extends Handler implements AppInterface {
     @UnsupportedAppUsage
     @Override
     public void dispose() {
+        UiccController uiccController = null;
         synchronized (sInstanceLock) {
             CatLog.d(this, "Disposing CatService object");
             mIccRecords.unregisterForRecordsLoaded(this);
@@ -373,7 +372,11 @@ public class CatService extends Handler implements AppInterface {
 
             mCmdIf.unregisterForIccRefresh(this);
             if (mUiccController != null) {
-                mUiccController.unregisterForIccChanged(this);
+                if (mFeatureFlags.catServiceCoarseLockDeadlockFix()) {
+                    uiccController = mUiccController;
+                } else {
+                    mUiccController.unregisterForIccChanged(this);
+                }
                 mUiccController = null;
             }
             if (mMsgDecoder != null) {
@@ -388,6 +391,10 @@ public class CatService extends Handler implements AppInterface {
                     CatLog.d(this, "error: invaild slot id: " + mSlotId);
                 }
             }
+        }
+        if (uiccController != null) {
+            CatLog.d(this, "unregisterForIccChanged outside lock");
+            uiccController.unregisterForIccChanged(this);
         }
     }
 
@@ -1535,12 +1542,13 @@ public class CatService extends Handler implements AppInterface {
     }
 
     void updateIccAvailability() {
-        if (null == mUiccController) {
+        UiccController uiccController = mUiccController;
+        if (uiccController == null) {
             return;
         }
 
         CardState newState = CardState.CARDSTATE_ABSENT;
-        UiccCard newCard = mUiccController.getUiccCard(mSlotId);
+        UiccCard newCard = uiccController.getUiccCard(mSlotId);
         if (newCard != null) {
             newState = newCard.getCardState();
         }
