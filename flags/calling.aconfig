@@ -262,3 +262,14 @@ flag {
         purpose: PURPOSE_FEATURE
     }
 }
+
+# OWNER=donaldahn TARGET=27Q1
+flag {
+    name: "defer_emergency_dial_when_hold_pending"
+    namespace: "telephony"
+    description: "Defer emergency call dial when an active call is pending hold, and add 3s safety timeout"
+    bug: "530734848"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}

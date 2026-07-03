@@ -151,6 +151,7 @@ import com.android.internal.telephony.domainselection.DomainSelectionResolver;
 import com.android.internal.telephony.emergency.EmergencyNumberTracker;
 import com.android.internal.telephony.emergency.EmergencyStateTracker;
 import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.gsm.SuppServiceNotification;
 import com.android.internal.telephony.imsphone.ImsPhone.ImsDialArgs;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
@@ -681,8 +682,10 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private static final int EVENT_CONNECTION_SETUP_FAILURE = 34;
     private static final int EVENT_NEW_ACTIVE_CALL_STARTED = 35;
     private static final int EVENT_PROVISIONING_CHANGED = 36;
+    private static final int EVENT_EMERGENCY_HOLD_TIMEOUT = 37;
 
     private static final int TIMEOUT_HANGUP_PENDINGMO = 500;
+    private static final int TIMEOUT_EMERGENCY_HOLD_MS = 3000; // ms
 
     private static final int HANDOVER_TO_WIFI_TIMEOUT_MS = 60000; // ms
 
@@ -693,7 +696,8 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private static final int DELAY_STACKING_PROVISIONING_CHANGES_MILLIS = 50; //ms
 
     // Following values are for mHoldSwitchingState
-    private enum HoldSwapState {
+    @VisibleForTesting
+    public enum HoldSwapState {
         // Not in the middle of a hold/swap operation
         INACTIVE,
         // Pending a single call getting held
@@ -767,8 +771,9 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
 
     private final AtomicInteger mDefaultDialerUid = new AtomicInteger(NetworkStats.UID_ALL);
 
+    @VisibleForTesting
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    private ImsPhoneConnection mPendingMO;
+    public ImsPhoneConnection mPendingMO;
     private int mClirMode = CommandsInterface.CLIR_DEFAULT;
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private Object mSyncHold = new Object();
@@ -823,7 +828,8 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
     private final SrvccStartedCallback mSrvccStartedCallback = new SrvccStartedCallback();
     // Tracks the state of our background/foreground calls while a call hold/swap operation is
     // in progress. Values listed above.
-    private HoldSwapState mHoldSwitchingState = HoldSwapState.INACTIVE;
+    @VisibleForTesting
+    public HoldSwapState mHoldSwitchingState = HoldSwapState.INACTIVE;
     private MediaThreshold mMediaThreshold;
     private SparseBooleanArray mImsCapability = new SparseBooleanArray();
 
@@ -1700,6 +1706,14 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
             mPendingCallVideoState = videoState;
             mPendingIntentExtras = dialArgs.intentExtras;
             holdActiveCallForPendingMo();
+        } else if (Flags.deferEmergencyDialWhenHoldPending()
+                && dialArgs.isEmergency
+                && mHoldSwitchingState == HoldSwapState.HOLDING_TO_DIAL_OUTGOING) {
+            holdBeforeDial = true;
+            mPendingCallVideoState = videoState;
+            mPendingIntentExtras = dialArgs.intentExtras;
+            log("prepareForDialing: emergency call hold pending, starting 3s timer");
+            sendEmptyMessageDelayed(EVENT_EMERGENCY_HOLD_TIMEOUT, TIMEOUT_EMERGENCY_HOLD_MS);
         }
 
         ImsPhoneCall.State fgState = ImsPhoneCall.State.IDLE;
@@ -3644,6 +3658,9 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      */
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private void dialPendingMO() {
+        if (Flags.deferEmergencyDialWhenHoldPending()) {
+            removeMessages(EVENT_EMERGENCY_HOLD_TIMEOUT);
+        }
         boolean isPhoneInEcmMode = isPhoneInEcbMode();
         boolean isEmergencyNumber = mPendingMO.isEmergency();
         if ((!isPhoneInEcmMode) || (isPhoneInEcmMode && isEmergencyNumber)) {
@@ -4129,7 +4146,10 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                     // hold. If mPendingMO is null, then we need to check if the foreground call is
                     // an emergency call also; it's possible that onCallInitiating is already called
                     // to process the pending MO call.
-                    mBackgroundCall.getImsCall().terminate(ImsReasonInfo.CODE_UNSPECIFIED);
+                    if (mBackgroundCall.getState().isAlive()
+                            && mBackgroundCall.getImsCall() != null) {
+                        mBackgroundCall.getImsCall().terminate(ImsReasonInfo.CODE_UNSPECIFIED);
+                    }
                     if (imsCall != mCallExpectedToResume) {
                         mCallExpectedToResume = null;
                     }
@@ -5032,6 +5052,32 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
             case EVENT_DIAL_PENDINGMO:
                 dialInternal(mPendingMO, mClirMode, mPendingCallVideoState, mPendingIntentExtras);
                 mPendingIntentExtras = null;
+                break;
+
+            case EVENT_EMERGENCY_HOLD_TIMEOUT:
+                if (Flags.deferEmergencyDialWhenHoldPending()) {
+                    if (mPendingMO != null && mPendingMO.isEmergencyCall()) {
+                        log("Emergency hold timed out after " + TIMEOUT_EMERGENCY_HOLD_MS
+                                + "ms. Force disconnecting non-emergency calls "
+                                + "for emergency call.");
+                        new ArrayList<>(getConnections()).stream()
+                                .filter(Objects::nonNull)
+                                .filter(c -> !c.isEmergencyCall())
+                                .forEach(c -> {
+                                    try {
+                                        c.hangup();
+                                    } catch (CallStateException e) {
+                                        loge("Failed to hang up connection on emergency "
+                                                + "hold timeout: " + e);
+                                    }
+                                });
+                        if (getConnections().stream()
+                                .filter(Objects::nonNull)
+                                .noneMatch(c -> !c.isEmergencyCall())) {
+                            dialPendingMO();
+                        }
+                    }
+                }
                 break;
 
             case EVENT_EXIT_ECBM_BEFORE_PENDINGMO:
