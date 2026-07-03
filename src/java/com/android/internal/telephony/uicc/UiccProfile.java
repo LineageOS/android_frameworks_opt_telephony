@@ -359,6 +359,7 @@ public class UiccProfile extends IccCard {
         if (mUiccCard instanceof EuiccCard) {
             ((EuiccCard) mUiccCard).unregisterForEidReady(mHandler);
         }
+        CatService catServiceToDispose = null;
         synchronized (mLock) {
             unregisterAllAppEvents();
             unregisterCurrAppEvents();
@@ -384,7 +385,11 @@ public class UiccProfile extends IccCard {
                         mCarrierConfigChangeListener);
             }
 
-            if (mCatService != null) mCatService.dispose();
+            if (mFlags.catServiceCoarseLockDeadlockFix()) {
+                catServiceToDispose = mCatService;
+            } else {
+                if (mCatService != null) mCatService.dispose();
+            }
             for (UiccCardApplication app : mUiccApplications) {
                 if (app != null) {
                     app.dispose();
@@ -397,6 +402,9 @@ public class UiccProfile extends IccCard {
             mContext.getContentResolver().unregisterContentObserver(
                     mProvisionCompleteContentObserver);
             mDisposed = true;
+        }
+        if (catServiceToDispose != null) {
+            catServiceToDispose.dispose();
         }
     }
 
@@ -1135,6 +1143,7 @@ public class UiccProfile extends IccCard {
      * Update the UiccProfile.
      */
     public void update(Context c, CommandsInterface ci, IccCardStatus ics) {
+        CatService catServiceToDispose = null;
         synchronized (mLock) {
             mUniversalPinState = ics.mUniversalPinState;
             mGsmUmtsSubscriptionAppIndex = ics.mGsmUmtsSubscriptionAppIndex;
@@ -1166,7 +1175,7 @@ public class UiccProfile extends IccCard {
                 }
             }
 
-            createAndUpdateCatServiceLocked();
+            catServiceToDispose = createAndUpdateCatServiceAndGetObsoleteLocked();
 
             // Reload the carrier privilege rules if necessary.
             log("Before privilege rules: " + mCarrierPrivilegeRules + " : " + ics.mCardState);
@@ -1187,9 +1196,13 @@ public class UiccProfile extends IccCard {
             }
             updateIccAvailability(true);
         }
+        if (catServiceToDispose != null) {
+            catServiceToDispose.dispose();
+        }
     }
 
-    private void createAndUpdateCatServiceLocked() {
+    private CatService createAndUpdateCatServiceAndGetObsoleteLocked() {
+        CatService catServiceToDispose = null;
         if (mUiccApplications.length > 0 && mUiccApplications[0] != null) {
             // Initialize or Reinitialize CatService
             if (mCatService == null) {
@@ -1199,10 +1212,15 @@ public class UiccProfile extends IccCard {
             }
         } else {
             if (mCatService != null) {
-                mCatService.dispose();
+                if (mFlags.catServiceCoarseLockDeadlockFix()) {
+                    catServiceToDispose = mCatService;
+                } else {
+                    mCatService.dispose();
+                }
             }
             mCatService = null;
         }
+        return catServiceToDispose;
     }
 
     @Override
@@ -1558,6 +1576,8 @@ public class UiccProfile extends IccCard {
      */
     @VisibleForTesting
     public boolean resetAppWithAid(String aid, boolean reset) {
+        CatService catServiceToDispose = null;
+        boolean result = false;
         synchronized (mLock) {
             boolean changed = false;
             boolean isIsimRefresh = false;
@@ -1591,13 +1611,21 @@ public class UiccProfile extends IccCard {
                 }
                 // CatService shall be disposed only when a card level reset happens.
                 if (mCatService != null) {
-                    mCatService.dispose();
+                    if (mFlags.catServiceCoarseLockDeadlockFix()) {
+                        catServiceToDispose = mCatService;
+                    } else {
+                        mCatService.dispose();
+                    }
                     mCatService = null;
                     changed = true;
                 }
             }
-            return changed && !isIsimRefresh;
+            result = changed && !isIsimRefresh;
         }
+        if (catServiceToDispose != null) {
+            catServiceToDispose.dispose();
+        }
+        return result;
     }
 
     /**
