@@ -85,6 +85,8 @@ import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
 import android.telephony.data.ApnSetting;
 import android.telephony.satellite.NtnSignalStrength;
+import android.telephony.satellite.SatelliteEntitlementStatus;
+import android.telephony.satellite.SatelliteManager;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.text.TextUtils;
@@ -148,6 +150,9 @@ public class TelephonyRegistryTest extends TelephonyTest {
     private boolean mCarrierRoamingNtnMode;
     public boolean mIsPurchaseModeActive;
     public int mPurchaseModeState;
+    public boolean mSatelliteEntitlementStatus;
+    public int mSatelliteEntitlementDataMode;
+    public int mSatelliteEntitlementVoiceStatus;
     private boolean mCarrierRoamingNtnEligible;
     private int[] mCarrierRoamingNtnAvailableServices;
     private NtnSignalStrength mCarrierRoamingNtnSignalStrength;
@@ -242,7 +247,8 @@ public class TelephonyRegistryTest extends TelephonyTest {
                     TelephonyCallback.CallAttributesListener,
                     TelephonyCallback.DomainSelectionEmergencyModeListener,
                     TelephonyCallback.NetworkSecurityEventsListener,
-                    TelephonyCallback.SatellitePurchaseModeListener {
+                    TelephonyCallback.SatellitePurchaseModeListener,
+                    TelephonyCallback.SatelliteEntitlementStatusListener {
         // This class isn't mockable to get invocation counts because the IBinder is null and
         // crashes the TelephonyRegistry. Make a cheesy verify(times()) alternative.
         public AtomicInteger invocationCount = new AtomicInteger(0);
@@ -345,6 +351,15 @@ public class TelephonyRegistryTest extends TelephonyTest {
             invocationCount.incrementAndGet();
             mIsPurchaseModeActive = isEnabled;
             mPurchaseModeState = purchaseModeState;
+        }
+
+        @Override
+        public void onSatelliteEntitlementStatusUpdated(int subId,
+                SatelliteEntitlementStatus status) {
+            invocationCount.incrementAndGet();
+            mSatelliteEntitlementStatus = status.isEnabled();
+            mSatelliteEntitlementDataMode = status.getDataMode();
+            mSatelliteEntitlementVoiceStatus = status.getVoiceStatus();
         }
 
         @Override
@@ -1947,6 +1962,31 @@ public class TelephonyRegistryTest extends TelephonyTest {
         processAllMessages();
         assertTrue(mIsPurchaseModeActive);
         assertEquals(SATELLITE_PURCHASE_MODE_STATE_ACTIVE, mPurchaseModeState);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_SATELLITE_UPSELL_26Q4)
+    public void testNotifySatelliteEntitlementStatusUpdated() {
+        int subId = INVALID_SUBSCRIPTION_ID;
+        doReturn(mMockSubInfo).when(mSubscriptionManager).getActiveSubscriptionInfo(anyInt());
+        doReturn(0/*slotIndex*/).when(mMockSubInfo).getSimSlotIndex();
+        int[] events = {TelephonyCallback.EVENT_SATELLITE_ENTITLEMENT_STATUS_CHANGED};
+
+        mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
+                mContext.getAttributionTag(), mTelephonyCallback.callback, events, true);
+
+        mTelephonyRegistry.notifySatelliteEntitlementStatusUpdated(subId,
+                new SatelliteEntitlementStatus.Builder()
+                        .setEnabled(true)
+                        .setDataMode(SatelliteManager.SATELLITE_DATA_SUPPORT_UNCONSTRAINED)
+                        .setVoiceStatus(SatelliteManager.SATELLITE_VOICE_SUPPORT_CONSTRAINED)
+                        .build());
+        processAllMessages();
+        assertTrue(mSatelliteEntitlementStatus);
+        assertEquals(SatelliteManager.SATELLITE_DATA_SUPPORT_UNCONSTRAINED,
+                mSatelliteEntitlementDataMode);
+        assertEquals(SatelliteManager.SATELLITE_VOICE_SUPPORT_CONSTRAINED,
+                mSatelliteEntitlementVoiceStatus);
     }
 
     @Test

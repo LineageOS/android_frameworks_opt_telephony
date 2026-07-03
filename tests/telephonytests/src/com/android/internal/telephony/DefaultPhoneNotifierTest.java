@@ -46,6 +46,8 @@ import android.telephony.SecurityAlgorithmUpdate;
 import android.telephony.SignalStrength;
 import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsCallProfile;
+import android.telephony.satellite.SatelliteEntitlementStatus;
+import android.telephony.satellite.SatelliteManager;
 import android.util.ArraySet;
 
 import androidx.test.filters.SmallTest;
@@ -451,6 +453,20 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
                 SATELLITE_PURCHASE_MODE_STATE_ACTIVE);
         verify(mTelephonyRegistryManager).notifySatellitePurchaseModeChanged(
                 eq(subId), eq(true), eq(SATELLITE_PURCHASE_MODE_STATE_ACTIVE));
+    }
+
+    @Test
+    @SmallTest
+    public void testNotifySatelliteEntitlementStatusUpdated() {
+        int subId = mPhone.getSubId();
+        SatelliteEntitlementStatus status = new SatelliteEntitlementStatus.Builder()
+                .setEnabled(true)
+                .setDataMode(SatelliteManager.SATELLITE_DATA_SUPPORT_UNCONSTRAINED)
+                .setVoiceStatus(SatelliteManager.SATELLITE_VOICE_SUPPORT_CONSTRAINED)
+                .build();
+        mDefaultPhoneNotifierUT.notifySatelliteEntitlementStatusUpdated(mPhone, status);
+        verify(mTelephonyRegistryManager).notifySatelliteEntitlementStatusUpdated(
+                eq(subId), eq(status));
     }
 
     @Test
