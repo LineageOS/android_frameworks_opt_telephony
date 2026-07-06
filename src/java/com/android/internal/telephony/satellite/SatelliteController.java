@@ -157,6 +157,7 @@ import android.telephony.satellite.SatelliteAccessConfiguration;
 import android.telephony.satellite.SatelliteCapabilities;
 import android.telephony.satellite.SatelliteCommunicationAccessStateCallback;
 import android.telephony.satellite.SatelliteDatagram;
+import android.telephony.satellite.SatelliteEntitlementStatus;
 import android.telephony.satellite.SatelliteManager;
 import android.telephony.satellite.SatelliteModemEnableRequestAttributes;
 import android.telephony.satellite.SatelliteSubscriberInfo;
@@ -5639,6 +5640,18 @@ public class SatelliteController extends Handler {
         } else {
             addAttachRestrictionForCarrier(subId,
                     SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
+        }
+
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            Phone phone = SatelliteServiceUtils.getPhone(subId);
+            if (phone != null) {
+                phone.notifySatelliteEntitlementStatusUpdated(
+                        new SatelliteEntitlementStatus.Builder()
+                                .setEnabled(entitlementEnabled)
+                                .setDataMode(getSatelliteDataSupportMode(subId))
+                                .setVoiceStatus(getSatelliteVoiceServicePolicyForPlmn(subId, ""))
+                                .build());
+            }
         }
     }
 
@@ -11788,7 +11801,7 @@ public class SatelliteController extends Handler {
      * @param subId current subscription id
      * @param plmn current registered plmn information
      *
-     * @return Supported modes {@link CarrierConfigManager.SATELLITE_DATA_SUPPORT_MODE}
+     * @return Supported modes {@link SatelliteManager#SatelliteVoiceSupportMode}
      */
     public int getSatelliteVoiceServicePolicyForPlmn(int subId, String plmn) {
         if (plmn != null) {
@@ -11801,9 +11814,7 @@ public class SatelliteController extends Handler {
                 return voiceServicePolicy.get(plmn);
             }
         }
-        // TODO (Replace below code with related enum value, when voice service policy support mode
-        // is added)
-        return 0; // Restricted
+        return SatelliteManager.SATELLITE_VOICE_SUPPORT_RESTRICTED;
     }
 
     /**

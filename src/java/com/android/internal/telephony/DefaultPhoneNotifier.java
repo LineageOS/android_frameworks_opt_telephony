@@ -47,6 +47,7 @@ import android.telephony.ims.ImsCallSession;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.MediaQualityStatus;
 import android.telephony.satellite.NtnSignalStrength;
+import android.telephony.satellite.SatelliteEntitlementStatus;
 
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.telephony.Rlog;
@@ -360,6 +361,13 @@ public class DefaultPhoneNotifier implements PhoneNotifier {
             @TelephonyManager.SatellitePurchaseModeState int purchaseModeState) {
         mTelephonyRegistryMgr.notifySatellitePurchaseModeChanged(
                 sender.getSubId(), isEnabled, purchaseModeState);
+    }
+
+    @Override
+    public void notifySatelliteEntitlementStatusUpdated(Phone sender,
+            SatelliteEntitlementStatus status) {
+        mTelephonyRegistryMgr.notifySatelliteEntitlementStatusUpdated(
+                sender.getSubId(), status);
     }
 
     @Override

@@ -22,7 +22,6 @@ import static android.telephony.ims.ImsService.CAPABILITY_SUPPORTS_SIMULTANEOUS_
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
-import android.app.BroadcastOptions;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.ComponentName;
 import android.content.Context;
@@ -82,6 +81,7 @@ import android.telephony.ims.RegistrationManager;
 import android.telephony.ims.feature.MmTelFeature;
 import android.telephony.ims.stub.ImsRegistrationImplBase;
 import android.telephony.satellite.NtnSignalStrength;
+import android.telephony.satellite.SatelliteEntitlementStatus;
 import android.text.TextUtils;
 import android.util.LocalLog;
 import android.util.Log;
@@ -5232,6 +5232,16 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         logd("notifySatellitePurchaseModeChanged inEnabled:" + isEnabled
                 + " purchaseModeState:" + purchaseModeState);
         mNotifier.notifySatellitePurchaseModeChanged(this, isEnabled, purchaseModeState);
+    }
+
+    /**
+     * Notify satellite entitlement status updated.
+     *
+     * @param status Satellite entitlement status.
+     */
+    public void notifySatelliteEntitlementStatusUpdated(SatelliteEntitlementStatus status) {
+        logd("notifySatelliteEntitlementStatusUpdated status:" + status);
+        mNotifier.notifySatelliteEntitlementStatusUpdated(this, status);
     }
 
     /**
