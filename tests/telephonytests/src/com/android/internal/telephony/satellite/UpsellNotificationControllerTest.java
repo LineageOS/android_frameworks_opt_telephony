@@ -145,9 +145,6 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         mMockSatelliteController = mock(SatelliteController.class);
         doReturn(Collections.singleton(SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN))
                 .when(mMockSatelliteController).getSupportedRadioTechnologies();
-
-        // when(mMockSharedPreferences.getBoolean(anyString(), eq(false)))
-        //         .thenReturn(false);
         doReturn(mTelephonyManager).when(mTelephonyManager).createForSubscriptionId(anyInt());
         doReturn(true).when(mTelephonyManager).isRadioOn();
         replaceInstance(SatelliteController.class, "sInstance", null, mMockSatelliteController);
@@ -1431,8 +1428,6 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         verify(mockNetworkScan).stopScan();
     }
 
-
-
     @Test
     public void testScanFailure_SchedulesExponentialRetry() throws Exception {
         logd("testScanFailure_SchedulesExponentialRetry");
@@ -1670,14 +1665,12 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         // 2. Switch Default Data SubId to SUB_ID + 1 (another SIM)
         int otherSubId = SUB_ID + 1;
-        setActiveDataSubId(otherSubId);
-        setupCarrierConfig(SUB_ID, false);
-
         // Send EVENT_ACTIVE_DATA_SUB_CHANGED to trigger cleanups
         mUpsellNotificationController.sendMessage(
                 mUpsellNotificationController.obtainMessage(
                         EVENT_ACTIVE_DATA_SUB_CHANGED, otherSubId, 0));
         processAllMessages();
+        setActiveDataSubId(otherSubId);
 
         // 3. Verify that old SUB_ID's retry timer is cancelled
         assertFalse(mUpsellNotificationController.hasMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED));
@@ -1778,30 +1771,95 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         // We run 6 failure loops to reach MAX_SCAN_ATTEMPTS (5)
         for (int i = 0; i < 6; i++) {
-            // Trigger scan failure on the first captured callback to avoid
-            // calling startSatelliteNetworkScan again
-            NetworkScanCallback callback = activeCallbacks.get(0);
+            NetworkScanCallback callback = activeCallbacks.get(i);
             assertNotNull(callback);
 
             callback.onError(NetworkScan.ERROR_MODEM_ERROR);
             processAllMessages();
 
+            // For attempts 0 to 5 (i = 0 to 4), retry should be scheduled next
             if (i < 5) {
-                // For attempts 0 to 4, retry should be scheduled
                 assertTrue(mUpsellNotificationController.hasMessages(
-                        EVENT_SCAN_RETRY_TIMER_EXPIRED));
-            } else {
-                // On the 6th failure (i = 5, attempt 5 finished), retry should NOT be scheduled
-                // Verify counter has reached MAX_SCAN_ATTEMPTS (5) and lock-down state is active
-                Field scanAttemptCountField = getFieldInHierarchy(
-                        UpsellNotificationController.class, "mScanAttemptCount");
-                scanAttemptCountField.setAccessible(true);
-                java.util.concurrent.atomic.AtomicInteger scanAttemptCount =
-                        (java.util.concurrent.atomic.AtomicInteger) scanAttemptCountField.get(
-                                mUpsellNotificationController);
-                assertEquals(5, scanAttemptCount.get());
+                        EVENT_SCAN_RETRY_TIMER_EXPIRED, Integer.valueOf(SUB_ID)));
+                mTestableLooper.moveTimeForward(36000000); // 10 hours
+                processAllMessages();
             }
         }
+
+        // Verify counter has reached MAX_SCAN_ATTEMPTS (5)
+        Field scanAttemptCountField = getFieldInHierarchy(
+                UpsellNotificationController.class, "mScanAttemptCount");
+        scanAttemptCountField.setAccessible(true);
+        java.util.concurrent.atomic.AtomicInteger scanAttemptCount =
+                (java.util.concurrent.atomic.AtomicInteger) scanAttemptCountField.get(
+                        mUpsellNotificationController);
+        assertEquals(5, scanAttemptCount.get());
+
+        // On the 6th failure, retry should NOT be scheduled
+        assertFalse(mUpsellNotificationController.hasMessages(
+                EVENT_SCAN_RETRY_TIMER_EXPIRED, Integer.valueOf(SUB_ID)));
+    }
+
+    private Object getActiveScanCallback() throws Exception {
+        Field field = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mActiveNetworkScanCallback");
+        field.setAccessible(true);
+        return ((java.util.concurrent.atomic.AtomicReference<?>)
+                field.get(mUpsellNotificationController)).get();
+    }
+
+    @Test
+    public void testStaleScanCallbackResults_AreIgnoredAfterCancellation() throws Exception {
+        logd("testStaleScanCallbackResults_AreIgnoredAfterCancellation");
+        int subId = SUB_ID;
+
+        setupEligibleState(false);
+        setupCarrierConfigManagerForScan(subId, "123456",
+                SatelliteManager.NT_RADIO_TECHNOLOGY_NB_IOT_NTN, new int[]{1000, 2000});
+        when(mMockSatelliteController.getPurchaseCapablePlmns(eq(subId)))
+                .thenReturn(List.of("123456"));
+        ArgumentCaptor<NetworkScanCallback> callbackCaptor =
+                ArgumentCaptor.forClass(NetworkScanCallback.class);
+        NetworkScan mockNetworkScan = mock(NetworkScan.class);
+        when(mTelephonyManager.requestNetworkScan(any(), any(), callbackCaptor.capture()))
+                .thenReturn(mockNetworkScan);
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(subId)));
+        processAllMessages();
+        Object callback = getActiveScanCallback();
+        assertNotNull(callback);
+
+        Method isCanceledMethod = callback.getClass().getDeclaredMethod("isCanceled");
+        isCanceledMethod.setAccessible(true);
+        assertFalse((boolean) isCanceledMethod.invoke(callback));
+
+        java.lang.reflect.Method stopScanMethod = UpsellNotificationController.class
+                .getDeclaredMethod("stopSatelliteNetworkScan");
+        stopScanMethod.setAccessible(true);
+        stopScanMethod.invoke(mUpsellNotificationController);
+        assertTrue((boolean) isCanceledMethod.invoke(callback));
+
+        CellIdentityLte cellIdentity = new CellIdentityLte(
+                1, 1, 1, 1, new int[]{}, 0, "123", "456", "alphaLong", "alphaShort",
+                Collections.emptyList(), null);
+        CellInfoLte realCellInfo = new CellInfoLte();
+        realCellInfo.setCellIdentity(cellIdentity);
+
+        clearInvocations(mMockNotificationManager);
+
+        Method onResultsMethod = callback.getClass().getDeclaredMethod("onResults", List.class);
+        onResultsMethod.setAccessible(true);
+        onResultsMethod.invoke(callback, List.of(realCellInfo));
+        processAllMessages();
+
+        verify(mMockNotificationManager, times(0)).notifyAsUser(
+                eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                any(),
+                eq(UserHandle.ALL)
+        );
     }
 
     public static class TestUpsellNotificationController extends UpsellNotificationController {

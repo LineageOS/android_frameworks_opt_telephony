@@ -106,6 +106,8 @@ public class UpsellNotificationController extends Handler {
     private final AtomicInteger mActiveScanSubId = new AtomicInteger(INVALID_SUBSCRIPTION_ID);
     private final AtomicInteger mScanAttemptCount = new AtomicInteger(0);
     private ConnectivityManager.NetworkCallback mWifiNetworkCallback;
+    private final AtomicReference<SatelliteNetworkScanCallback> mActiveNetworkScanCallback =
+            new AtomicReference<>(null);
 
     /** Event definitions */
     private static final int EVENT_SERVICE_STATE_CHANGED = 1;
@@ -323,14 +325,15 @@ public class UpsellNotificationController extends Handler {
 
             case EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED -> {
                 logd("EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED");
-                int subId = mActiveScanSubId.get();
-                if (subId != INVALID_SUBSCRIPTION_ID) {
+                int subId = msg.arg1;
+                if (mActiveScanSubId.get() == subId) {
                     // If a matching PLMN is found, onResults() displays the notification and
                     // cancels the scan. Consequently, reaching onComplete() uncanceled
                     // implies no matches were found.
                     handleScanFailureAndScheduleRetry(subId);
                 } else {
-                    resetScanStates();
+                    logd("Stale scan completed event ignored for subId=" + subId
+                            + ", currentActiveSubId=" + mActiveScanSubId.get());
                 }
             }
 
@@ -348,7 +351,8 @@ public class UpsellNotificationController extends Handler {
                         handleScanFailureAndScheduleRetry(subId);
                     }
                 } else {
-                    resetScanStates();
+                    logd("Stale scan error event ignored for subId=" + subId
+                            + ", currentActiveSubId=" + mActiveScanSubId.get());
                 }
             }
 
@@ -1169,12 +1173,15 @@ public class UpsellNotificationController extends Handler {
 
         try {
             mActiveScanSubId.set(subId);
+            SatelliteNetworkScanCallback satelliteNetworkScanCallback =
+                    new SatelliteNetworkScanCallback(subId);
+            mActiveNetworkScanCallback.set(satelliteNetworkScanCallback);
 
             NetworkScan scan = mTelephonyManager.createForSubscriptionId(subId)
                     .requestNetworkScan(
                             request,
                             mExecutor,
-                            mNetworkScanCallback
+                            satelliteNetworkScanCallback
                     );
             if (scan == null) {
                 loge("startSatelliteNetworkScan: requestNetworkScan returned null");
@@ -1195,9 +1202,15 @@ public class UpsellNotificationController extends Handler {
         plogd("stopSatelliteNetworkScan");
         removeMessages(EVENT_SCAN_RETRY_TIMER_EXPIRED);
         mScanAttemptCount.set(0);
+
         NetworkScan scan = mActiveNetworkScan.getAndSet(null);
         if (scan != null) {
             scan.stopScan();
+        }
+        SatelliteNetworkScanCallback satelliteNetworkScanCallback =
+                mActiveNetworkScanCallback.getAndSet(null);
+        if (satelliteNetworkScanCallback != null) {
+            satelliteNetworkScanCallback.cancel();
         }
         resetScanStates();
     }
@@ -1215,48 +1228,62 @@ public class UpsellNotificationController extends Handler {
         return (cellIdentity != null) ? cellIdentity.getPlmn() : null;
     }
 
-    private final TelephonyScanManager.NetworkScanCallback mNetworkScanCallback =
-            new TelephonyScanManager.NetworkScanCallback() {
-                @Override
-                public void onResults(List<CellInfo> results) {
-                    post(() -> {
-                        logd("mNetworkScanCallback.onResults: size=" + results.size());
-                        int subId = mActiveScanSubId.get();
-                        if (subId == INVALID_SUBSCRIPTION_ID) {
-                            loge("mNetworkScanCallback.onResults: invalid subId");
-                            return;
-                        }
+    private class SatelliteNetworkScanCallback extends TelephonyScanManager.NetworkScanCallback {
+        private final int mSubId;
+        private final AtomicBoolean mIsCanceled = new AtomicBoolean(false);
 
-                        List<String> purchaseCapablePlmns =
-                                mSatelliteController.getPurchaseCapablePlmns(subId);
+        SatelliteNetworkScanCallback(int subId) {
+            mSubId = subId;
+        }
 
-                        for (CellInfo cellInfo : results) {
-                            String plmn = getPlmnFromCellInfo(cellInfo);
-                            if (!TextUtils.isEmpty(plmn) && purchaseCapablePlmns.contains(plmn)) {
-                                plogd("mNetworkScanCallback.onResults: Found matching PLMN "
-                                        + plmn);
-                                sendMessage(obtainMessage(
-                                        EVENT_SATELLITE_UPSELL_NOTIFICATION_SHOW, subId, 0));
-                                stopSatelliteNetworkScan();
-                                return;
-                            }
-                        }
-                    });
+        public void cancel() {
+            mIsCanceled.set(true);
+        }
+
+        @VisibleForTesting
+        public boolean isCanceled() {
+            return mIsCanceled.get();
+        }
+
+        @Override
+        public void onResults(List<CellInfo> results) {
+            post(() -> {
+                if (mIsCanceled.get()) {
+                    logd("onResults: Scan is canceled. Ignoring results for subId=" + mSubId);
+                    return;
                 }
 
-                @Override
-                public void onComplete() {
-                    sendMessage(obtainMessage(
-                            EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED));
-                }
+                logd("mNetworkScanCallback.onResults: size=" + results.size()
+                        + ", subId=" + mSubId);
+                List<String> allowedPlmns = mSatelliteController.getPurchaseCapablePlmns(mSubId);
 
-                @Override
-                public void onError(int errorCode) {
-                    int subId = mActiveScanSubId.get();
-                    sendMessage(obtainMessage(
-                            EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR, errorCode, subId));
+                for (CellInfo cellInfo : results) {
+                    String plmn = getPlmnFromCellInfo(cellInfo);
+                    if (!TextUtils.isEmpty(plmn) && allowedPlmns.contains(plmn)) {
+                        plogd("onResults: Found matching PLMN " + plmn + " for subId=" + mSubId);
+                        sendMessage(obtainMessage(
+                                EVENT_SATELLITE_UPSELL_NOTIFICATION_SHOW, mSubId, 0));
+                        stopSatelliteNetworkScan();
+                        return;
+                    }
                 }
-            };
+            });
+        }
+
+        @Override
+        public void onComplete() {
+            if (mIsCanceled.get()) return;
+            sendMessage(obtainMessage(
+                    EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_COMPLETED, mSubId, 0));
+        }
+
+        @Override
+        public void onError(int errorCode) {
+            if (mIsCanceled.get()) return;
+            sendMessage(obtainMessage(
+                    EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR, errorCode, mSubId));
+        }
+    }
     private static final int MAX_SCAN_ATTEMPTS = 5;
 
     private void handleScanFailureAndScheduleRetry(int subId) {
