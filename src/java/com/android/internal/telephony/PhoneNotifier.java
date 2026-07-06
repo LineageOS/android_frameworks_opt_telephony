@@ -44,6 +44,7 @@ import android.telephony.emergency.EmergencyNumber;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.MediaQualityStatus;
 import android.telephony.satellite.NtnSignalStrength;
+import android.telephony.satellite.SatelliteEntitlementStatus;
 
 import java.util.List;
 import java.util.Set;
@@ -183,6 +184,9 @@ public interface PhoneNotifier {
     /** Notify satellite purchase mode changed. */
     void notifySatellitePurchaseModeChanged(Phone sender, boolean inProgress,
             @TelephonyManager.SatellitePurchaseModeState int purchaseModeState);
+
+    /** Notify satellite entitlement status updated. */
+    void notifySatelliteEntitlementStatusUpdated(Phone sender, SatelliteEntitlementStatus status);
 
     /** Notify of a cellular identifier disclosure change. */
     void notifyCellularIdentifierDisclosedChanged(Phone sender,

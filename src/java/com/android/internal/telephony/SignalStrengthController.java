@@ -289,6 +289,12 @@ public class SignalStrengthController extends Handler {
 
             case EVENT_ON_DEVICE_IDLE_STATE_CHANGED: {
                 updateReportingCriteria();
+                // Rationale: Poll signal strength upon waking from Doze mode to update signal
+                // bars. msg.obj is false when exiting Doze.
+                // We intentionally only poll on wake, rather than on sleep, to conserve battery
+                if (Flags.pollSignalStrengthOnWake() && Boolean.FALSE.equals(msg.obj)) {
+                    getSignalStrengthFromCi();
+                }
                 break;
             }
 

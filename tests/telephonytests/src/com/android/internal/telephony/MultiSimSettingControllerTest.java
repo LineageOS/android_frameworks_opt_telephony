@@ -1069,4 +1069,28 @@ public class MultiSimSettingControllerTest extends TelephonyTest {
         verify(mContext, never()).sendBroadcast(any());
     }
 
+
+    @Test
+    public void testPreferenceRestoration() throws Exception {
+        // Mock that defaults are currently invalid
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
+                .getDefaultDataSubId();
+
+        // Set user preferences in global settings
+        Settings.Global.putInt(mContext.getContentResolver(),
+                "user_preferred_data_sub", 2);
+
+        // Mock active sub list to contain sub 1
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        processAllMessages();
+
+        // Trigger settings restoration by recovering sub 2 (simulating the bug fix scenario)
+        clearInvocations(mSubscriptionManagerService);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        // Verify that default data is restored to sub 2
+        verify(mSubscriptionManagerService).setDefaultDataSubId(2);
+    }
 }
