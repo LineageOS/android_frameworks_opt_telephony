@@ -35,15 +35,6 @@ flag {
     is_exported: true
 }
 
-
-#OWNER=jaesikkong TARGET=26Q2
-flag {
-    name: "emergency_over_nr_requires_vonr_enabled"
-    namespace: "telephony"
-    description: "This flag specifies whether emergency call over NR requires VoNR setting enabled."
-    bug:"461166509"
-}
-
 #OWNER=hwangoo TARGET=26Q3
 flag {
     name: "disconnect_other_domain_calls_on_emergency_redial"
