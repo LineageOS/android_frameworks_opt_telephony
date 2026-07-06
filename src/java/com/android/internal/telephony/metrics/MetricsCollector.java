@@ -1178,8 +1178,12 @@ public class MetricsCollector implements StatsManager.StatsPullAtomCallback {
 
     /** Registers a pulled atom ID {@code atomId}. */
     private void registerAtom(int atomId) {
-        mStatsManager.setPullAtomCallback(atomId, /* metadata= */ null,
-                ConcurrentUtils.DIRECT_EXECUTOR, this);
+        try {
+            mStatsManager.setPullAtomCallback(atomId, /* metadata= */ null,
+                    ConcurrentUtils.DIRECT_EXECUTOR, this);
+        } catch (RuntimeException e) {
+            Rlog.e(TAG, "Failed to register pull atom callback for atom " + atomId, e);
+        }
     }
 
     private static StatsEvent buildStatsEvent(CellularDataServiceSwitch serviceSwitch) {
