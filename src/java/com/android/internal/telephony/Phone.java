@@ -5193,7 +5193,12 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     public void notifyCarrierRoamingNtnEligibleStateChanged(boolean eligible) {
         logd("notifyCarrierRoamingNtnEligibleStateChanged eligible:" + eligible);
         mNotifier.notifyCarrierRoamingNtnEligibleStateChanged(this, eligible);
-        ControllerMetricsStats.getInstance().reportP2PSmsEligibilityNotificationsCount(eligible);
+        ControllerMetricsStats controllerMetricsStats = ControllerMetricsStats.getInstance();
+        if (controllerMetricsStats == null) {
+            loge("notifyCarrierRoamingNtnEligibleStateChanged: controllerMetricsStats is null");
+            return;
+        }
+        controllerMetricsStats.reportP2PSmsEligibilityNotificationsCount(eligible);
     }
 
     /**

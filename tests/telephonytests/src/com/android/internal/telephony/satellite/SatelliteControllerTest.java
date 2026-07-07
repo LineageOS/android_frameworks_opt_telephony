@@ -126,6 +126,7 @@ import static org.mockito.ArgumentMatchers.intThat;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -165,6 +166,7 @@ import android.os.OutcomeReceiver;
 import android.os.PersistableBundle;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
+import android.os.RegistrantList;
 import android.os.WorkSource;
 import android.platform.test.annotations.RequiresFlagsDisabled;
 import android.platform.test.annotations.RequiresFlagsEnabled;
@@ -214,6 +216,7 @@ import com.android.internal.telephony.IIntegerConsumer;
 import com.android.internal.telephony.IVoidConsumer;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneFactory;
+import com.android.internal.telephony.TelephonyCountryDetector;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.configupdate.ConfigProviderAdaptor;
 import com.android.internal.telephony.configupdate.TelephonyConfigUpdateInstallReceiver;
@@ -313,6 +316,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     private SubscriptionInfo testSubscriptionInfo2;
 
     @Mock private TestSatelliteController mMockSatelliteController;
+    @Mock private TelephonyCountryDetector mMockCountryDetector;
     @Mock private DatagramControllerTest.TestDatagramController mMockDatagramController;
     @Mock private SatelliteModemInterface mMockSatelliteModemInterface;
     @Mock private SatelliteSessionController mMockSatelliteSessionController;
@@ -6869,12 +6873,11 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     private void setComponentName() {
-        when(mSatelliteControllerUT.getStringFromOverlayConfigTest(
-                R.string.config_satellite_gateway_service_package))
-                .thenReturn("com.example.package");
-        when(mSatelliteControllerUT.getStringFromOverlayConfigTest(
-                R.string.config_satellite_carrier_roaming_esos_provisioned_class))
-                .thenReturn("com.example.class");
+        Resources mockResources = mContext.getResources();
+        doReturn("com.example.app").when(mockResources).getString(
+                eq(R.string.config_satellite_gateway_service_package));
+        doReturn("com.example.class").when(mockResources).getString(
+                eq(R.string.config_satellite_carrier_roaming_esos_provisioned_class));
     }
 
     private int getKeyPriority(SubscriptionInfo subscriptionInfo) {
@@ -9441,9 +9444,9 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // config_verizon_satellite_enabled_tagids is not configured whereas
         // satellite_access_config_file is configured
-        mContextFixture.putResource(
-                com.android.internal.R.string.satellite_access_config_file,
-                "test_satellite_access_config_file");
+        Resources mockResources = mContext.getResources();
+        doReturn("test_satellite_access_config_file").when(mockResources).getString(
+                eq(com.android.internal.R.string.satellite_access_config_file));
         assertFalse(mSatelliteControllerUT.isSatelliteAvailableAtCurrentLocation(
                 esosSubscriptionInfo));
 
@@ -10995,5 +10998,32 @@ public class SatelliteControllerTest extends TelephonyTest {
         doTestUserRestrictionFlow(CARRIER_ROAMING_NTN_CONNECT_MANUAL);
     }
 
+    @Test
+    public void testConstructor_earlyWifiCallback() throws Exception {
+        logd("testConstructor_earlyWifiCallback");
+        // Reset singletons to simulate fresh start where metrics are not initialized
+        replaceInstance(TelephonyCountryDetector.class, "sInstance", null, mMockCountryDetector);
+        replaceInstance(ControllerMetricsStats.class, "sInstance", null, null);
+        replaceInstance(ProvisionMetricsStats.class, "sInstance", null, null);
+        replaceInstance(SessionMetricsStats.class, "sInstance", null, null);
+        replaceInstance(CarrierRoamingSatelliteControllerStats.class, "sInstance", null, null);
 
+        // We need mPhone to call real method for notifyCarrierRoamingNtnEligibleStateChanged
+        // to verify it uses ControllerMetricsStats correctly.
+        doCallRealMethod().when(mPhone).notifyCarrierRoamingNtnEligibleStateChanged(anyBoolean());
+        // Initialize mNotifier on mPhone to avoid NPE in notifyCarrierRoamingNtnEligibleStateChanged
+        replaceInstance(Phone.class, "mNotifier", mPhone, mNotifier);
+
+        // Mock TelephonyCountryDetector to trigger callback synchronously upon registration
+        doAnswer(invocation -> {
+            Handler h = invocation.getArgument(0);
+            int what = invocation.getArgument(1);
+            // Send message immediately
+            Message msg = h.obtainMessage(what, new AsyncResult(null, true, null));
+            h.handleMessage(msg);
+            return null;
+        }).when(mMockCountryDetector).registerForWifiConnectivityStateChanged(any(), anyInt(), any());
+
+        new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
+    }
 }

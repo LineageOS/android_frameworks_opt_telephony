@@ -16,12 +16,27 @@
 package com.android.internal.telephony;
 
 import static junit.framework.Assert.fail;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 
+import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
+import android.content.pm.PackageManager.NameNotFoundException;
 import android.provider.Telephony.Sms.Intents;
 import android.telephony.SmsMessage;
 
 import com.android.internal.telephony.uicc.IccUtils;
+
+import org.mockito.Mockito;
+
+import java.util.ArrayList;
+import java.util.List;
 
 import org.junit.After;
 import org.junit.Before;
@@ -94,6 +109,60 @@ public class AppSmsManagerTest extends TelephonyTest {
                     + "createAppSpecificSmsTokenWithPackageInfo");
         } catch (NullPointerException expected) {
             // Pass
+        }
+    }
+
+
+    @Test
+    public void testCreateAppSpecificSmsTokenWithPackageInfo_success() {
+        String callingPackage = "com.example.app";
+        PendingIntent intent = PendingIntent.getBroadcast(mContext, 0,
+                new Intent("TEST_ACTION"), PendingIntent.FLAG_IMMUTABLE);
+
+        // Mock PackageInfo with signatures
+        PackageInfo packageInfo = new PackageInfo();
+        packageInfo.packageName = callingPackage;
+        Signature signature = new Signature("1234567890abcdef");
+        packageInfo.signatures = new Signature[]{signature};
+
+        try {
+            doReturn(packageInfo).when(mPackageManager).getPackageInfo(eq(callingPackage), anyInt());
+
+            // Mock getInstalledPackages to return our package
+            List<PackageInfo> installedPackages = new ArrayList<>();
+            installedPackages.add(packageInfo);
+            doReturn(installedPackages).when(mPackageManager).getInstalledPackages(anyInt());
+
+            String token = mAppSmsManagerUT.createAppSpecificSmsTokenWithPackageInfo(
+                    1 /* subId */, callingPackage, "prefix", intent);
+
+            assertNotNull(token);
+        } catch (Exception e) {
+            fail("Test failed: " + e);
+        }
+    }
+
+    @Test
+    public void testCreateAppSpecificSmsTokenWithPackageInfo_packageNotFound() {
+        String callingPackage = "com.example.app";
+        PendingIntent intent = PendingIntent.getBroadcast(mContext, 0,
+                new Intent("TEST_ACTION"), PendingIntent.FLAG_IMMUTABLE);
+
+        try {
+            // Mock getPackageInfo to throw NameNotFoundException
+            doThrow(new NameNotFoundException()).when(mPackageManager)
+                    .getPackageInfo(eq(callingPackage), anyInt());
+
+            // Mock getInstalledPackages to return empty list (or at least not containing our package)
+            doReturn(new ArrayList<PackageInfo>()).when(mPackageManager).getInstalledPackages(anyInt());
+
+            String token = mAppSmsManagerUT.createAppSpecificSmsTokenWithPackageInfo(
+                    1 /* subId */, callingPackage, "prefix", intent);
+
+            // Should return null, but not throw NPE
+            assertNull(token);
+        } catch (Exception e) {
+            fail("Test failed: " + e);
         }
     }
 }

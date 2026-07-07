@@ -126,7 +126,8 @@ public class AppSmsManager {
         appOps.checkPackage(Binder.getCallingUid(), callingPackageName);
 
         // Generate a token to store the request under.
-        String token = PackageBasedTokenUtil.generateToken(mContext, callingPackageName);
+        String token = PackageBasedTokenUtil.generateToken(mContext, callingPackageName,
+                Binder.getCallingUserHandle());
         if (token != null) {
             synchronized (mLock) {
                 // Only allow one request in flight from a package.
@@ -138,6 +139,8 @@ public class AppSmsManager {
                         callingPackageName, intent, token, prefixes, subId, true);
                 addRequestLocked(info);
             }
+        } else {
+            Log.e(LOG_TAG, "Failed to create app-specific SMS token for " + callingPackageName);
         }
         return token;
     }

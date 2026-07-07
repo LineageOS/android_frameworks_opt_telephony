@@ -1094,6 +1094,13 @@ public class SatelliteController extends Handler {
         mPersistentLogger = SatelliteServiceUtils.getPersistentLogger(context);
         mContext = context;
         mFeatureFlags = featureFlags;
+
+        mControllerMetricsStats = ControllerMetricsStats.make(mContext);
+        mProvisionMetricsStats = ProvisionMetricsStats.getOrCreateInstance();
+        mSessionMetricsStats = SessionMetricsStats.getInstance();
+        mCarrierRoamingSatelliteControllerStats =
+                CarrierRoamingSatelliteControllerStats.getOrCreateInstance();
+
         Phone phone = SatelliteServiceUtils.getPhone();
         setSatellitePhone(phone);
         mCi = phone.mCi;
@@ -1111,13 +1118,6 @@ public class SatelliteController extends Handler {
         // which is used to manage interactions with PointingUI app.
         mPointingAppController = PointingAppController.make(mContext, mFeatureFlags);
 
-        // Create the SatelliteControllerMetrics to report controller metrics
-        // should be called before making DatagramController
-        mControllerMetricsStats = ControllerMetricsStats.make(mContext);
-        mProvisionMetricsStats = ProvisionMetricsStats.getOrCreateInstance();
-        mSessionMetricsStats = SessionMetricsStats.getInstance();
-        mCarrierRoamingSatelliteControllerStats =
-                CarrierRoamingSatelliteControllerStats.getOrCreateInstance();
         mSubscriptionManagerService = SubscriptionManagerService.getInstance();
 
         // Create the DatagramController singleton,
@@ -1202,15 +1202,17 @@ public class SatelliteController extends Handler {
 
         loadSatelliteSharedPreferences();
         if (mSharedPreferences != null) {
-            try {
-                setNtnSmsSupportedByMessagesAppCache(mSharedPreferences.getBoolean(
-                        NTN_SMS_SUPPORTED_BY_MESSAGES_APP_KEY, false));
-                setCarrierRoamingNtnAllSatellitePlmnSet(mSharedPreferences.getStringSet(
-                        CARRIER_ROAMING_NTN_ALL_SATELLITE_PLMN_SET_KEY, new HashSet<>()));
-            } catch (Exception ex) {
-                plogd("SatelliteController constructor: "
-                        + "cannot get default shared preferences. e" + ex);
-            }
+            post(() -> {
+                try {
+                    setNtnSmsSupportedByMessagesAppCache(mSharedPreferences.getBoolean(
+                            NTN_SMS_SUPPORTED_BY_MESSAGES_APP_KEY, false));
+                    setCarrierRoamingNtnAllSatellitePlmnSet(mSharedPreferences.getStringSet(
+                            CARRIER_ROAMING_NTN_ALL_SATELLITE_PLMN_SET_KEY, new HashSet<>()));
+                } catch (Exception ex) {
+                    plogd("SatelliteController constructor: "
+                            + "cannot get default shared preferences. e" + ex);
+                }
+            });
         }
 
         mWaitTimeForSatelliteEnablingResponse.set(

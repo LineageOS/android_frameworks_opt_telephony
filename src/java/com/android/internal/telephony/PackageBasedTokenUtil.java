@@ -24,6 +24,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.PackageManager.NameNotFoundException;
 import android.content.pm.Signature;
 import android.os.UserHandle;
+import android.text.TextUtils;
 import android.util.Base64;
 import android.util.Log;
 
@@ -46,8 +47,25 @@ public class PackageBasedTokenUtil {
      * Generate token and check collision with other packages.
      */
     public static String generateToken(Context context, String packageName) {
-        PackageManager packageManager = context.getPackageManager();
+        return generateToken(context, packageName, context.getUser());
+    }
+
+    /**
+     * Generate token for a specific user and check collision with other packages for that user.
+     */
+    public static String generateToken(Context context, String packageName, UserHandle userHandle) {
+        // if packageName is empty, return null.
+        if (TextUtils.isEmpty(packageName)) {
+            Log.e(TAG, "packageName is empty. Cannot generate token.");
+            return null;
+        }
+        Context userContext = context.createContextAsUser(userHandle, 0);
+        PackageManager packageManager = userContext.getPackageManager();
         String token = generatePackageBasedToken(packageManager, packageName);
+        if (token == null) {
+            Log.e(TAG, "Failed to generate token for " + packageName);
+            return null;
+        }
 
         // Check for token confliction
         List<PackageInfo> packages =
@@ -60,6 +78,9 @@ public class PackageBasedTokenUtil {
             }
 
             String otherToken = generatePackageBasedToken(packageManager, otherPackageName);
+            if (otherToken == null) {
+                continue;
+            }
             if (token.equals(otherToken)) {
                 Log.e(TAG, "token collides with other installed app.");
                 token = null;
