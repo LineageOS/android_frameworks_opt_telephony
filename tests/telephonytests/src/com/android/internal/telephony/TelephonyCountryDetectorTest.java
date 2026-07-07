@@ -62,7 +62,6 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -142,6 +141,10 @@ public class TelephonyCountryDetectorTest extends TelephonyTest {
 
     @After
     public void tearDown() throws Exception {
+        if (mLooper != null) {
+            mLooper.quit();
+            mLooper = null;
+        }
         super.tearDown();
         Log.d(TAG, "tearDown");
     }

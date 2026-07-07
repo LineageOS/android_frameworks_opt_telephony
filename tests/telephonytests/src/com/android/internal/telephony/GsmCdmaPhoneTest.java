@@ -26,9 +26,9 @@ import static com.android.internal.telephony.Phone.EVENT_SET_NULL_CIPHER_AND_INT
 import static com.android.internal.telephony.Phone.EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE;
 import static com.android.internal.telephony.Phone.EVENT_SRVCC_STATE_CHANGED;
 import static com.android.internal.telephony.Phone.EVENT_UICC_APPS_ENABLEMENT_STATUS_CHANGED;
-import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
 import static com.android.internal.telephony.SimulatedCommands.FAKE_IMEI;
 import static com.android.internal.telephony.SimulatedCommands.FAKE_IMEISV;
+import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -199,8 +199,11 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
     @After
     public void tearDown() throws Exception {
-        mPhoneUT.removeCallbacksAndMessages(null);
-        mPhoneUT = null;
+        if (mPhoneUT != null) {
+            mPhoneUT.removeCallbacksAndMessages(null);
+            mPhoneUT.dispose();
+            mPhoneUT = null;
+        }
         try {
             DeviceConfig.setProperties(mPreTestProperties);
         } catch (DeviceConfig.BadConfigException e) {
