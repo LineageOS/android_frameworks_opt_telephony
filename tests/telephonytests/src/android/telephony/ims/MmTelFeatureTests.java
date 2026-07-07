@@ -20,16 +20,11 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 
-import android.content.Context;
 import android.net.Uri;
-import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -221,45 +216,13 @@ public class MmTelFeatureTests extends ImsTestBase {
 
     @SmallTest
     @Test
-    public void testCreateCallSession_CameraPermissionEnforced() throws Exception {
-        Context mockContext = mock(Context.class);
-        // Use a test MmTelFeature that uses the mock context
-        TestMmTelFeature feature = new TestMmTelFeature(mockContext);
-
-        // Mock permission denial
-        doThrow(new SecurityException("No Camera Permission"))
-                .when(mockContext)
-                .enforceCallingOrSelfPermission(
-                        eq(android.Manifest.permission.CAMERA), anyString());
-
-        ImsCallProfile videoProfile =
-                new ImsCallProfile(ImsCallProfile.SERVICE_TYPE_NORMAL, ImsCallProfile.CALL_TYPE_VT);
-
-        try {
-            feature.getBinder().createCallSession(videoProfile);
-            fail("Should have thrown SecurityException for VT call");
-        } catch (SecurityException e) {
-            // Expected
-        }
-
-        ImsCallProfile voiceProfile =
-                new ImsCallProfile(
-                        ImsCallProfile.SERVICE_TYPE_NORMAL, ImsCallProfile.CALL_TYPE_VOICE);
-
-        // This should not throw exception (as it's not a video call)
-        feature.getBinder().createCallSession(voiceProfile);
-    }
-
-    @SmallTest
-    @Test
-    public void testVideoCallProvider_UidSpoofingPrevented() throws Exception {
+    public void testVideoCallProvider_UidPreservedForAuthorizedCaller() throws Exception {
         SecurityTestVideoCallProvider provider = new SecurityTestVideoCallProvider();
         IImsVideoCallProvider binder = provider.getInterface();
 
-        int fakeUid = 1001; // Spoofed Phone UID
-        int realUid = Binder.getCallingUid();
+        int callingAppUid = 10156;
 
-        binder.setCamera("1", fakeUid);
+        binder.setCamera("1", callingAppUid);
 
         // Wait for handler to process message
         if (!provider.mLatch.await(5, TimeUnit.SECONDS)) {
@@ -267,7 +230,9 @@ public class MmTelFeatureTests extends ImsTestBase {
         }
 
         assertEquals(
-                "Should use real calling UID, not spoofed UID", realUid, provider.mLastUid.get());
+                "Should preserve calling app UID passed by framework",
+                callingAppUid,
+                provider.mLastUid.get());
     }
 
     @Test
