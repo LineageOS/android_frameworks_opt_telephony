@@ -17,17 +17,16 @@
 package com.android.internal.telephony.satellite;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.content.Context;
-import android.content.Intent;
-import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.telephony.ServiceState;
 import android.testing.AndroidTestingRunner;
@@ -66,6 +65,7 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
     @Mock private BatteryManager mMockBatteryManager;
 
     private TestCarrierRoamingSatelliteSessionStats mCarrierRoamingSatelliteSessionStats;
+    private TestableLooper mBackgroundLooper;
 
     @Before
     public void setUp() throws Exception {
@@ -82,10 +82,16 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
         doReturn(mMockServiceState).when(mMockPhone).getServiceState();
 
         mCarrierRoamingSatelliteSessionStats = new TestCarrierRoamingSatelliteSessionStats(SUB_ID);
+        mBackgroundLooper =
+                new TestableLooper(com.android.internal.os.BackgroundThread.get().getLooper());
     }
 
     @After
     public void tearDown() throws Exception {
+        if (mBackgroundLooper != null) {
+            mBackgroundLooper.destroy();
+            mBackgroundLooper = null;
+        }
         CarrierRoamingSatelliteSessionStats.clearInstancesForTest();
         super.tearDown();
     }
@@ -93,21 +99,11 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
     @Test
     public void testAccumulatedScreenOnTime() {
         doReturn(true).when(mMockFeatureFlags).satelliteMetricsEnhancement();
-        doReturn(new int[]{SUB_ID}).when(mSubscriptionManagerService).getActiveSubIdList(
-                anyBoolean());
+        doReturn(new int[] {SUB_ID})
+                .when(mSubscriptionManagerService)
+                .getActiveSubIdList(anyBoolean());
         mCarrierRoamingSatelliteSessionStats.increaseElapsedTime(1_000L);
-        mCarrierRoamingSatelliteSessionStats.onSessionStart(
-                CARRIER_ID,
-                mMockPhone,
-                new int[] {},
-                0,
-                Collections.emptyList(),
-                0,
-                0,
-                "12345",
-                mMockFeatureFlags,
-                true /* isScreenOn */,
-                true /* isWiFiConnected */);
+        startSession();
 
         // Advance time by 5 seconds
         mCarrierRoamingSatelliteSessionStats.increaseElapsedTime(5_000L);
@@ -137,13 +133,12 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
     @Test
     public void testWifiConnectivityState() {
         doReturn(true).when(mMockFeatureFlags).satelliteMetricsEnhancement();
-        doReturn(new int[]{SUB_ID}).when(mSubscriptionManagerService).getActiveSubIdList(
-                anyBoolean());
+        doReturn(new int[] {SUB_ID})
+                .when(mSubscriptionManagerService)
+                .getActiveSubIdList(anyBoolean());
 
         // Test scenario 1:  WiFi was disconnected when session start.
-        mCarrierRoamingSatelliteSessionStats.onSessionStart(CARRIER_ID, mMockPhone, new int[]{}, 0,
-                Collections.emptyList(), 0, 0, "12345", mMockFeatureFlags, true /* isScreenOn */,
-                false /* isWiFiConnected */);
+        startSession(true /* isScreenOn */, false /* isWiFiConnected */);
 
         // WiFi was connected.
         boolean expectedWifiConnectedStatus = true;
@@ -161,9 +156,7 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
 
         // Test scenario 2: WiFi was disconnected when session start.
         clearInvocations(mMockSatelliteStats);
-        mCarrierRoamingSatelliteSessionStats.onSessionStart(CARRIER_ID, mMockPhone, new int[]{}, 0,
-                Collections.emptyList(), 0, 0, "12345", mMockFeatureFlags, true /* isScreenOn */,
-                false /* isWiFiConnected */);
+        startSession(true /* isScreenOn */, false /* isWiFiConnected */);
 
         // WiFi was connected.
         expectedWifiConnectedStatus = true;
@@ -183,9 +176,7 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
 
         // Test scenario 3: WiFi was connected when session start.
         clearInvocations(mMockSatelliteStats);
-        mCarrierRoamingSatelliteSessionStats.onSessionStart(CARRIER_ID, mMockPhone, new int[]{}, 0,
-                Collections.emptyList(), 0, 0, "12345", mMockFeatureFlags, true /* isScreenOn */,
-                false /* isWiFiConnected */);
+        startSession(true /* isScreenOn */, false /* isWiFiConnected */);
 
         // WiFi was disconnected.
         expectedWifiConnectedStatus = false;
@@ -204,30 +195,22 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
     @Test
     public void testBatteryMetrics() {
         doReturn(true).when(mMockFeatureFlags).satelliteMetricsEnhancement();
-        doReturn(new int[]{SUB_ID}).when(mSubscriptionManagerService).getActiveSubIdList(
-                anyBoolean());
+        doReturn(new int[] {SUB_ID})
+                .when(mSubscriptionManagerService)
+                .getActiveSubIdList(anyBoolean());
 
         // Start state
         int startBatteryLevel = 80;
         long startEnergyCounter = 12345L;
-        doReturn(startBatteryLevel).when(mMockBatteryManager)
+        doReturn(startBatteryLevel)
+                .when(mMockBatteryManager)
                 .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-        doReturn(startEnergyCounter).when(mMockBatteryManager)
+        doReturn(startEnergyCounter)
+                .when(mMockBatteryManager)
                 .getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER);
         doReturn(false).when(mMockBatteryManager).isCharging();
 
-        mCarrierRoamingSatelliteSessionStats.onSessionStart(
-                CARRIER_ID,
-                mMockPhone,
-                new int[]{},
-                0,
-                Collections.emptyList(),
-                0,
-                0,
-                "12345",
-                mMockFeatureFlags,
-                true /* isScreenOn */,
-                false);
+        startSession(true /* isScreenOn */, false /* isWiFiConnected */);
 
         // Simulate charging event during session
         mCarrierRoamingSatelliteSessionStats.setWasChargingDuringSession();
@@ -235,9 +218,11 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
         // End state
         int endBatteryLevel = 70;
         long endEnergyCounter = 10000L;
-        doReturn(endBatteryLevel).when(mMockBatteryManager)
+        doReturn(endBatteryLevel)
+                .when(mMockBatteryManager)
                 .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-        doReturn(endEnergyCounter).when(mMockBatteryManager)
+        doReturn(endEnergyCounter)
+                .when(mMockBatteryManager)
                 .getLongProperty(BatteryManager.BATTERY_PROPERTY_ENERGY_COUNTER);
 
         mCarrierRoamingSatelliteSessionStats.onSessionEnd(SUB_ID, Collections.emptyList());
@@ -256,21 +241,11 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
     @Test
     public void testBatteryMetrics_EnhancementDisabled() {
         doReturn(false).when(mMockFeatureFlags).satelliteMetricsEnhancement();
-        doReturn(new int[]{SUB_ID}).when(mSubscriptionManagerService).getActiveSubIdList(
-                anyBoolean());
+        doReturn(new int[] {SUB_ID})
+                .when(mSubscriptionManagerService)
+                .getActiveSubIdList(anyBoolean());
 
-        mCarrierRoamingSatelliteSessionStats.onSessionStart(
-                CARRIER_ID,
-                mMockPhone,
-                new int[] {},
-                0,
-                Collections.emptyList(),
-                0,
-                0,
-                "12345",
-                mMockFeatureFlags,
-                true /* isScreenOn */,
-                false);
+        startSession(true /* isScreenOn */, false /* isWiFiConnected */);
 
         mCarrierRoamingSatelliteSessionStats.onSessionEnd(SUB_ID, Collections.emptyList());
 
@@ -287,8 +262,9 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
     @Test
     public void testRxTxDataUsageMapping() {
         doReturn(true).when(mMockFeatureFlags).satelliteDataMetricsEnhancement();
-        doReturn(new int[]{SUB_ID}).when(mSubscriptionManagerService).getActiveSubIdList(
-                anyBoolean());
+        doReturn(new int[] {SUB_ID})
+                .when(mSubscriptionManagerService)
+                .getActiveSubIdList(anyBoolean());
 
         // Baseline: Session start usage
         mCarrierRoamingSatelliteSessionStats.setMockDataUsage(1000L, 500L); // Rx=1000, Tx=500
@@ -297,9 +273,7 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
         mCarrierRoamingSatelliteSessionStats.setMockPerAppDataUsage("app.A", 200L, 100L);
         mCarrierRoamingSatelliteSessionStats.setMockPerAppDataUsage("app.B", 50L, 50L);
 
-        mCarrierRoamingSatelliteSessionStats.onSessionStart(
-                CARRIER_ID, mMockPhone, new int[] {}, 0, satelliteApps, 0, 0, "12345",
-                mMockFeatureFlags, true, true);
+        startSession(satelliteApps);
 
         // Simulation: Data usage increases during session
         // Session Total: Rx +500 (1500 total), Tx +300 (800 total)
@@ -333,6 +307,101 @@ public class CarrierRoamingSatelliteSessionStatsTest extends TelephonyTest {
         assertEquals("app.B", params.getSatelliteSupportedApps()[1]);
         assertEquals(10L, params.getPerAppRxDataBytes()[1]);
         assertEquals(40L, params.getPerAppTxDataBytes()[1]);
+    }
+
+    @Test
+    public void testIsRegisteredAndThreading() throws Exception {
+        doReturn(new int[] {SUB_ID})
+                .when(mSubscriptionManagerService)
+                .getActiveSubIdList(anyBoolean());
+        assertFalse(mCarrierRoamingSatelliteSessionStats.isRegistered());
+
+        startSession();
+
+        // Before BackgroundThread runs the task, isRegistered() should be false
+        assertFalse(mCarrierRoamingSatelliteSessionStats.isRegistered());
+
+        // Process messages on BackgroundThread
+        mBackgroundLooper.processAllMessages();
+
+        // After BackgroundThread runs the task, isRegistered() should be true
+        assertTrue(mCarrierRoamingSatelliteSessionStats.isRegistered());
+        verify(mConnectivityManager, times(1))
+                .registerBestMatchingNetworkCallback(any(), any(), any());
+
+        // End session and deregister
+        mCarrierRoamingSatelliteSessionStats.onSessionEnd(SUB_ID, Collections.emptyList());
+
+        // Before BackgroundThread runs the deregistration task, isRegistered() should still be true
+        assertTrue(mCarrierRoamingSatelliteSessionStats.isRegistered());
+
+        // Process messages on BackgroundThread
+        mBackgroundLooper.processAllMessages();
+
+        // After BackgroundThread runs the deregistration task, isRegistered() should be false
+        assertFalse(mCarrierRoamingSatelliteSessionStats.isRegistered());
+        verify(mConnectivityManager, times(1))
+                .unregisterNetworkCallback(
+                        any(android.net.ConnectivityManager.NetworkCallback.class));
+    }
+
+    @Test
+    public void testRapidSessionsBeforeHandlerProcessing() throws Exception {
+        doReturn(new int[] {SUB_ID})
+                .when(mSubscriptionManagerService)
+                .getActiveSubIdList(anyBoolean());
+
+        // Start and end Session 1 consecutively before processing BackgroundThread
+        startSession();
+        mCarrierRoamingSatelliteSessionStats.onSessionEnd(SUB_ID, Collections.emptyList());
+
+        // Start and end Session 2 consecutively before processing BackgroundThread
+        startSession();
+        mCarrierRoamingSatelliteSessionStats.onSessionEnd(SUB_ID, Collections.emptyList());
+
+        // Both sessions started and ended synchronously on the caller thread, so metrics reported
+        // twice
+        verify(mMockSatelliteStats, times(2)).onCarrierRoamingSatelliteSessionMetrics(any());
+
+        // Process all queued registration and deregistration runnables on BackgroundThread
+        mBackgroundLooper.processAllMessages();
+
+        // Exactly two registrations and two deregistrations executed sequentially on
+        // BackgroundThread
+        verify(mConnectivityManager, times(2))
+                .registerBestMatchingNetworkCallback(any(), any(), any());
+        verify(mConnectivityManager, times(2))
+                .unregisterNetworkCallback(
+                        any(android.net.ConnectivityManager.NetworkCallback.class));
+        assertFalse(mCarrierRoamingSatelliteSessionStats.isRegistered());
+    }
+
+    private void startSession() {
+        startSession(true /* isScreenOn */, true /* isWiFiConnected */, Collections.emptyList());
+    }
+
+    private void startSession(boolean isScreenOn, boolean isWiFiConnected) {
+        startSession(isScreenOn, isWiFiConnected, Collections.emptyList());
+    }
+
+    private void startSession(List<String> satelliteApps) {
+        startSession(true /* isScreenOn */, true /* isWiFiConnected */, satelliteApps);
+    }
+
+    private void startSession(
+            boolean isScreenOn, boolean isWiFiConnected, List<String> satelliteApps) {
+        mCarrierRoamingSatelliteSessionStats.onSessionStart(
+                CARRIER_ID,
+                mMockPhone,
+                new int[] {},
+                0,
+                satelliteApps,
+                0,
+                0,
+                "12345",
+                mMockFeatureFlags,
+                isScreenOn,
+                isWiFiConnected);
     }
 
     private static class TestCarrierRoamingSatelliteSessionStats

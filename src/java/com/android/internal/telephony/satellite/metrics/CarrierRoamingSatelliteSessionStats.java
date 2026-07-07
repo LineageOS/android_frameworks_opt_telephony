@@ -37,7 +37,6 @@ import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.SystemClock;
 import android.telephony.CellInfo;
 import android.telephony.CellSignalStrength;
@@ -54,7 +53,9 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.util.SparseArray;
 
+import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.os.BackgroundThread;
 import com.android.internal.telephony.MccTable;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.flags.FeatureFlags;
@@ -156,16 +157,21 @@ public class CarrierRoamingSatelliteSessionStats {
     private int mMaxUplinkBandwidthKbps = 0;
     private int mMaxDownlinkBandwidthKbps = 0;
     private int mMinDownlinkBandwidthKbps = Integer.MAX_VALUE;
-    private final Executor mExecutor = Runnable::run;
+    private final Executor mExecutor = BackgroundThread.getExecutor();
+    private final Handler mHandler = new Handler(BackgroundThread.get().getLooper());
     private DataStallIntentReceiver mDataStallIntentReceiver;
     private TelephonyListenerImpl mTelephonyListener;
+    private final Object mLock = new Object();
+
+    @GuardedBy("mLock")
+    private boolean mIsRegistered = false;
+
     private ConnectivityManager mConnectivityManager;
-    private HandlerThread mSatelliteNetworkHandlerThread;
     private NetworkCapabilities mNetworkcapabilities;
     @NonNull private FeatureFlags mFeatureFlags;
     String[] mSatelliteAppsPackageNameArray = null;
-    private long[] mPerAppSatelliteDataConsumedBytesArray = new long[]{0L};
-    private long[] mPerAppRxDataConsumedBytesArray = new long[]{0L};
+    private long[] mPerAppSatelliteDataConsumedBytesArray = new long[] {0L};
+    private long[] mPerAppRxDataConsumedBytesArray = new long[] {0L};
     private long[] mPerAppTxDataConsumedBytesArray = new long[]{0L};
     private static final int MAX_SATELLITE_TOP_APPS_TRACKED = 5;
     private static final int INVALID_BATTERY_PROPERTY_CAPACITY = -1;
@@ -194,24 +200,29 @@ public class CarrierRoamingSatelliteSessionStats {
         public void onAvailable(Network network) {
             logd("On Available: " + network);
             if (network != null) {
-                if (mConnectivityManager != null) {
-                    mNetworkcapabilities =
-                            mConnectivityManager.getNetworkCapabilities(network);
-                    if (mNetworkcapabilities != null
-                            && mNetworkcapabilities.hasTransport(
-                            NetworkCapabilities.TRANSPORT_SATELLITE)
-                            && mNetworkcapabilities.hasCapability(
-                            NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                        logd("found satellite data connection");
-                        startDataConnectionTracker();
+                mNetworkcapabilities = mConnectivityManager.getNetworkCapabilities(network);
+                if (mNetworkcapabilities != null
+                        && mNetworkcapabilities.hasTransport(
+                                NetworkCapabilities.TRANSPORT_SATELLITE)
+                        && mNetworkcapabilities.hasCapability(
+                                NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    logd("found satellite data connection");
+                    // technically safe to read unlocked, but only read locked for consistency
+                    synchronized (mLock) {
+                        // Ensure that the callback instance receiving the event is the current
+                        // active instance. A delayed callback from a previous session could be
+                        // executed after a new session has started.
+                        if (mIsRegistered && mNetworkCallback == this) {
+                            startDataConnectionTracker();
+                        }
                     }
                 }
             }
         }
 
         @Override
-        public void onCapabilitiesChanged(Network network,
-                NetworkCapabilities networkCapabilities) {
+        public void onCapabilitiesChanged(
+                Network network, NetworkCapabilities networkCapabilities) {
             logd("onCapabilitiesChanged: " + network);
             mNetworkcapabilities = networkCapabilities;
         }
@@ -368,13 +379,31 @@ public class CarrierRoamingSatelliteSessionStats {
 
     /** Log carrier roaming satellite session start */
     public void onSessionStart(
-            int carrierId, Phone phone, int[] supportedServices, int serviceDataPolicy,
-            List<String> satelliteApps, int supportedConnectionMode, int sessionConnectionMode,
-            String plmn, @NonNull FeatureFlags featureFlags, boolean isScreenOn,
+            int carrierId,
+            @NonNull Phone phone,
+            @NonNull int[] supportedServices,
+            int serviceDataPolicy,
+            @NonNull List<String> satelliteApps,
+            int supportedConnectionMode,
+            int sessionConnectionMode,
+            @NonNull String plmn,
+            @NonNull FeatureFlags featureFlags,
+            boolean isScreenOn,
             boolean isWifiConnected) {
         logd("onSessionStart:");
+        if (phone == null || phone.getContext() == null) {
+            loge("onSessionStart: phone or context is null, cannot start session tracking");
+            return;
+        }
         mPhone = phone;
         mContext = mPhone.getContext();
+        if (mConnectivityManager == null) {
+            mConnectivityManager = mContext.getSystemService(ConnectivityManager.class);
+            if (mConnectivityManager == null) {
+                loge("onSessionStart: ConnectivityManager is null, cannot start session tracking");
+                return;
+            }
+        }
         mCarrierId = carrierId;
         mSupportedSatelliteServices = supportedServices;
         mServiceDataPolicy = serviceDataPolicy;
@@ -474,44 +503,30 @@ public class CarrierRoamingSatelliteSessionStats {
     }
 
     private void registerForSatelliteDataNetworkCallback() {
-        mConnectivityManager =
-                (ConnectivityManager)
-                        mPhone.getContext().getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (mConnectivityManager == null) {
-            loge("network callback not registered: ConnectivityManager is null");
-            return;
-        }
-
-        if (mNetworkCallback != null) {
-            Log.wtf(TAG, "registerForSatelliteDataNetworkCallback: Callback already registered.");
-            try {
-                mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
-            } catch (IllegalArgumentException e) {
-                logd("Callback was already unregistered: " + e);
-            }
-            mNetworkCallback = null;
-        }
-
-        if (mSatelliteNetworkHandlerThread != null) {
-            Log.wtf(TAG, "mSatelliteNetworkHandlerThread was not null on session start");
-            mSatelliteNetworkHandlerThread.quitSafely();
-            mSatelliteNetworkHandlerThread = null;
-        }
-
-        logd("register for best matching");
-        mSatelliteNetworkHandlerThread = new HandlerThread("SatelliteNetworkCallbackThread");
-        mSatelliteNetworkHandlerThread.start();
-        Handler satelliteNetworkHandler =
-                new Handler(mSatelliteNetworkHandlerThread.getLooper());
-        mNetworkCallback = new SatelliteNetworkCallback();
-        mConnectivityManager.registerBestMatchingNetworkCallback(
-                SATELLITE_NETWORK_REQUEST, mNetworkCallback, satelliteNetworkHandler);
+        mHandler.post(
+                () -> {
+                    synchronized (mLock) {
+                        if (mIsRegistered) {
+                            logd(
+                                    "registerForSatelliteDataNetworkCallback: Callback already"
+                                            + " registered.");
+                            return;
+                        }
+                        logd("register for best matching");
+                        if (mNetworkCallback == null) {
+                            mNetworkCallback = new SatelliteNetworkCallback();
+                        }
+                        mConnectivityManager.registerBestMatchingNetworkCallback(
+                                SATELLITE_NETWORK_REQUEST, mNetworkCallback, mHandler);
+                        mIsRegistered = true;
+                    }
+                });
     }
 
     private void startDataConnectionTracker() {
         logd("Start tracking data disconnection for the cause");
 
-        if (mTelephonyListener ==  null) {
+        if (mTelephonyListener == null) {
             // track precision data state changes
             if (registerTelephonyListener()) {
                 // track data stall status
@@ -587,19 +602,33 @@ public class CarrierRoamingSatelliteSessionStats {
 
     private void deregisterSatelliteDataNetworkCallback() {
         logd("unregister callbacks");
-        stopDataConnectionTracker();
-        if (mConnectivityManager != null && mNetworkCallback != null) {
-            try {
-                mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
-            } catch (IllegalArgumentException e) {
-                loge("Failed to unregister: " + e);
-            }
-        }
-        mNetworkCallback = null;
-        mConnectivityManager = null;
-        if (mSatelliteNetworkHandlerThread != null) {
-            mSatelliteNetworkHandlerThread.quitSafely();
-            mSatelliteNetworkHandlerThread = null;
+        mHandler.post(
+                () -> {
+                    synchronized (mLock) {
+                        if (!mIsRegistered) return;
+                        stopDataConnectionTracker();
+                        if (mNetworkCallback != null) {
+                            try {
+                                mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
+                            } catch (Throwable t) {
+                                loge("Failed to unregister: " + t);
+                            }
+                        }
+                        mNetworkCallback = null;
+                        mIsRegistered = false;
+                    }
+                });
+    }
+
+    /**
+     * @return {@code true} if satellite data network callback is registered. Note that since
+     * registration occurs asynchronously on the background thread, this may return {@code false}
+     * immediately after a registration request is posted.
+     */
+    @VisibleForTesting
+    public boolean isRegistered() {
+        synchronized (mLock) {
+            return mIsRegistered;
         }
     }
 
