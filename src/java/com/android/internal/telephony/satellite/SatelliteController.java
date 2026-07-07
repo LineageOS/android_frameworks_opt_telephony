@@ -1093,6 +1093,13 @@ public class SatelliteController extends Handler {
         mPersistentLogger = SatelliteServiceUtils.getPersistentLogger(context);
         mContext = context;
         mFeatureFlags = featureFlags;
+
+        mControllerMetricsStats = ControllerMetricsStats.make(mContext);
+        mProvisionMetricsStats = ProvisionMetricsStats.getOrCreateInstance();
+        mSessionMetricsStats = SessionMetricsStats.getInstance();
+        mCarrierRoamingSatelliteControllerStats =
+                CarrierRoamingSatelliteControllerStats.getOrCreateInstance();
+
         Phone phone = SatelliteServiceUtils.getPhone();
         setSatellitePhone(phone);
         mCi = phone.mCi;
@@ -1110,13 +1117,6 @@ public class SatelliteController extends Handler {
         // which is used to manage interactions with PointingUI app.
         mPointingAppController = PointingAppController.make(mContext, mFeatureFlags);
 
-        // Create the SatelliteControllerMetrics to report controller metrics
-        // should be called before making DatagramController
-        mControllerMetricsStats = ControllerMetricsStats.make(mContext);
-        mProvisionMetricsStats = ProvisionMetricsStats.getOrCreateInstance();
-        mSessionMetricsStats = SessionMetricsStats.getInstance();
-        mCarrierRoamingSatelliteControllerStats =
-                CarrierRoamingSatelliteControllerStats.getOrCreateInstance();
         mSubscriptionManagerService = SubscriptionManagerService.getInstance();
 
         // Create the DatagramController singleton,
