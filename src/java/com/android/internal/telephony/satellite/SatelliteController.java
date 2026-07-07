@@ -1202,15 +1202,17 @@ public class SatelliteController extends Handler {
 
         loadSatelliteSharedPreferences();
         if (mSharedPreferences != null) {
-            try {
-                setNtnSmsSupportedByMessagesAppCache(mSharedPreferences.getBoolean(
-                        NTN_SMS_SUPPORTED_BY_MESSAGES_APP_KEY, false));
-                setCarrierRoamingNtnAllSatellitePlmnSet(mSharedPreferences.getStringSet(
-                        CARRIER_ROAMING_NTN_ALL_SATELLITE_PLMN_SET_KEY, new HashSet<>()));
-            } catch (Exception ex) {
-                plogd("SatelliteController constructor: "
-                        + "cannot get default shared preferences. e" + ex);
-            }
+            post(() -> {
+                try {
+                    setNtnSmsSupportedByMessagesAppCache(mSharedPreferences.getBoolean(
+                            NTN_SMS_SUPPORTED_BY_MESSAGES_APP_KEY, false));
+                    setCarrierRoamingNtnAllSatellitePlmnSet(mSharedPreferences.getStringSet(
+                            CARRIER_ROAMING_NTN_ALL_SATELLITE_PLMN_SET_KEY, new HashSet<>()));
+                } catch (Exception ex) {
+                    plogd("SatelliteController constructor: "
+                            + "cannot get default shared preferences. e" + ex);
+                }
+            });
         }
 
         mWaitTimeForSatelliteEnablingResponse.set(
