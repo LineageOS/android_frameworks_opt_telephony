@@ -194,3 +194,14 @@ flag {
   description: "Enable support for gaming and streaming slice."
   bug: "513097690"
 }
+
+# OWNER=sewookseo TARGET=26Q4
+flag {
+  name: "handle_qos_update_during_handover"
+  namespace: "telephony"
+  description: "Support QoS update during handover state."
+  bug: "529430090"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
