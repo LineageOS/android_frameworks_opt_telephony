@@ -68,6 +68,10 @@ import java.util.HashMap;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class ImsSmsDispatcherTest extends TelephonyTest {
+    @org.junit.Rule
+    public final android.platform.test.flag.junit.SetFlagsRule mSetFlagsRule
+            = new android.platform.test.flag.junit.SetFlagsRule();
+
     // Mocked classes
     private SmsDispatchersController mSmsDispatchersController;
     private SMSDispatcher.SmsTracker mSmsTracker;
@@ -548,4 +552,35 @@ public class ImsSmsDispatcherTest extends TelephonyTest {
         verify(mSmsDispatchersController, times(0)).sendRetrySms(any());
     }
 
+    @Test
+    @SmallTest
+    @android.platform.test.annotations.EnableFlags(com.android.internal.telephony.flags.Flags
+            .FLAG_IMS_CONNECTION_RETRY_AND_CLEANUP_FIX)
+    public void testConnectionDelayOnConnectionError_FlagEnabled() throws Exception {
+        doReturn(true).when(mFeatureFlags).imsConnectionRetryAndCleanupFix();
+        Mockito.reset(mMockConnector);
+        mImsManagerListener.connectionUnavailable(
+                FeatureConnector.UNAVAILABLE_REASON_CONNECTION_ERROR);
+        verify(mMockConnector, never()).connect();
+
+        moveTimeForward(5000);
+        processAllMessages();
+
+        verify(mMockConnector).connect();
+    }
+
+    @Test
+    @SmallTest
+    @android.platform.test.annotations.DisableFlags(com.android.internal.telephony.flags.Flags
+            .FLAG_IMS_CONNECTION_RETRY_AND_CLEANUP_FIX)
+    public void testConnectionDelayOnConnectionError_FlagDisabled() throws Exception {
+        doReturn(false).when(mFeatureFlags).imsConnectionRetryAndCleanupFix();
+        Mockito.reset(mMockConnector);
+        mImsManagerListener.connectionUnavailable(
+                FeatureConnector.UNAVAILABLE_REASON_CONNECTION_ERROR);
+        moveTimeForward(5000);
+        processAllMessages();
+
+        verify(mMockConnector, never()).connect();
+    }
 }

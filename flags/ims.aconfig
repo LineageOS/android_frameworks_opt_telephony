@@ -191,3 +191,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=donaldahn TARGET=26Q4
+flag {
+    name: "ims_connection_retry_and_cleanup_fix"
+    namespace: "telephony"
+    description: "Fix transient IMS connection failure by retrying on connection error and prevent callback leaks during cleanup by bypassing subId check."
+    bug: "522163066"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
