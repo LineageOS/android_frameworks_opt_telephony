@@ -746,10 +746,7 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
      */
     public void getUiccIari(int subId, int appType, String callingPackage,
             ResultReceiver callback) {
-        if (!mFeatureFlags.supportImsRegistrationEventDownload()) {
-            callbackUiccIari(callback, new ArrayList<>(), null);
-            return;
-        }
+
         if (!SubscriptionManager.isValidSubscriptionId(subId)) {
             callbackUiccIari(callback, null,
                     new IllegalArgumentException("Invalid subscription: " + subId));
