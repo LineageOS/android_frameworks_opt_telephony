@@ -4558,4 +4558,13 @@ public class GsmCdmaPhone extends Phone {
     public SmsDispatchersController getSmsDispatchersController() {
         return mIccSmsInterfaceManager.mDispatchersController;
     }
+
+    @Override
+    public void dispose() {
+        if (mCellBroadcastConfigTracker != null) {
+            mCellBroadcastConfigTracker.quitNow();
+            mCellBroadcastConfigTracker = null;
+        }
+        super.dispose();
+    }
 }

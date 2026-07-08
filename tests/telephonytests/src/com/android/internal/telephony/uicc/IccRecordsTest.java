@@ -66,6 +66,7 @@ import java.util.List;
 public class IccRecordsTest extends TelephonyTest {
 
     private IccRecords mIccRecords;
+    private IccRecordsTestHandler mHandler;
 
     private class IccRecordsTestHandler extends HandlerThread {
         private IccRecordsTestHandler(String name) {
@@ -82,7 +83,8 @@ public class IccRecordsTest extends TelephonyTest {
     @Before
     public void setUp() throws Exception {
         super.setUp(this.getClass().getSimpleName());
-        new IccRecordsTestHandler(TAG).start();
+        mHandler = new IccRecordsTestHandler(TAG);
+        mHandler.start();
         waitUntilReady();
         verify(mUiccCardApplication3gpp).registerForReady(
                 mIccRecords, EVENT_APP_READY, null);
@@ -93,6 +95,10 @@ public class IccRecordsTest extends TelephonyTest {
     @After
     public void tearDown() throws Exception {
         mIccRecords = null;
+        if (mHandler != null) {
+            mHandler.quit();
+            mHandler = null;
+        }
         super.tearDown();
     }
 
