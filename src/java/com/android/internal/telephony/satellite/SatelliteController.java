@@ -1043,7 +1043,15 @@ public class SatelliteController extends Handler {
     }
 
     /**
-     * Clean up the static instance and unregister listeners for testing.
+     * Unregisters all state change listeners (e.g., radio, WiFi connectivity, service state,
+     * and signal strength) from the real SatelliteController.
+     *
+     * <p><b>Note:</b> Due to {@code VisibleForTesting.Visibility.PACKAGE}, this API must ONLY be
+     * used for internal framework unit testing purposes and NOT for CTS (Compatibility Test Suite).
+     *
+     * <p>This is required in single-process unit tests to prevent the real background
+     * controller from receiving events and interacting with mock Phone/RIL instances,
+     * which causes thread-unsafe Mockito concurrent modification crashes.
      */
     @com.android.internal.annotations.VisibleForTesting(
             visibility = com.android.internal.annotations.VisibleForTesting.Visibility.PACKAGE)
@@ -1056,6 +1064,7 @@ public class SatelliteController extends Handler {
         }
         try {
             for (Phone phone : PhoneFactory.getPhones()) {
+                phone.unregisterForServiceStateChanged(this);
                 if (phone.getSignalStrengthController() != null) {
                     phone.getSignalStrengthController().unregisterForSignalStrengthChanged(this);
                 }
@@ -1063,7 +1072,6 @@ public class SatelliteController extends Handler {
         } catch (IllegalStateException e) {
             plogd("cleanUp: PhoneFactory is not initialized: " + e);
         }
-        sInstance = null;
     }
 
     /**

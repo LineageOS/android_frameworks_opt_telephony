@@ -852,7 +852,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testCleanUpResetsInstanceAndListeners() throws Exception {
+    public void testCleanUpInstance() throws Exception {
         // Initialize sInstance to the test controller
         replaceInstance(SatelliteController.class, "sInstance", null, mSatelliteControllerUT);
         assertNotNull(SatelliteController.getInstance());
@@ -860,8 +860,8 @@ public class SatelliteControllerTest extends TelephonyTest {
         // Invoke cleanUp
         mSatelliteControllerUT.cleanUp();
 
-        // Verify static instance is cleared
-        assertNull(SatelliteController.getInstance());
+        // Verify static instance is NOT cleared
+        assertNotNull(SatelliteController.getInstance());
     }
 
     @Test
