@@ -591,7 +591,7 @@ public class CatService extends Handler implements AppInterface {
                 }
                 break;
             case SEND_USSD:
-                if (mSupportSendUssd && Flags.supportStkCommandUssdAndCall()) {
+                if (mSupportSendUssd) {
                     sendUssd(cmdParams.mCmdDet,
                             ((SendUssdParams) cmdParams).mUssdString,
                             ((SendUssdParams) cmdParams).mCodingScheme);
@@ -1400,7 +1400,7 @@ public class CatService extends Handler implements AppInterface {
                         mCurrntCmd = null;
                         return;
                     case SET_UP_CALL:
-                        if (mSupportSetUpCall && Flags.supportStkCommandUssdAndCall()) {
+                        if (mSupportSetUpCall) {
                             if (mSetUpCallHandler != null) {
                                 CatLog.d(this, "Already handling another command");
                                 sendTerminalResponse(
@@ -1460,28 +1460,18 @@ public class CatService extends Handler implements AppInterface {
                 // setup call/open channel, consider that as the user
                 // rejecting the call. Use dedicated API for this, rather than
                 // sending a terminal response.
-                if (Flags.supportStkCommandUssdAndCall()) {
-                    if ((type == CommandType.SET_UP_CALL && !mSupportSetUpCall)
-                            || type == CommandType.OPEN_CHANNEL) {
-                        mCmdIf.handleCallSetupRequestFromSim(false, null);
-                        mCurrntCmd = null;
-                        return;
-                    } else {
-                        resp = null;
-                    }
+                if ((type == CommandType.SET_UP_CALL && !mSupportSetUpCall)
+                        || type == CommandType.OPEN_CHANNEL) {
+                    mCmdIf.handleCallSetupRequestFromSim(false, null);
+                    mCurrntCmd = null;
+                    return;
                 } else {
-                    if (type == CommandType.SET_UP_CALL || type == CommandType.OPEN_CHANNEL) {
-                        mCmdIf.handleCallSetupRequestFromSim(false, null);
-                        mCurrntCmd = null;
-                        return;
-                    } else {
-                        resp = null;
-                    }
+                    resp = null;
                 }
                 break;
             case NO_RESPONSE_FROM_USER:
                 if (type == CommandType.SET_UP_CALL) {
-                    if (mSupportSetUpCall && Flags.supportStkCommandUssdAndCall()) {
+                    if (mSupportSetUpCall) {
                         sendTerminalResponse(
                                 cmdDet, ResultCode.USER_NOT_ACCEPT, false, 0, null);
                     } else {

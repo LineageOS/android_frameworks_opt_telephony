@@ -251,15 +251,13 @@ public class CommandParamsFactory extends Handler {
                     cmdPending = processEventNotify(cmdDet, ctlvs);
                     break;
                 case SEND_USSD:
-                    cmdPending = (mSupportSendUssd && Flags.supportStkCommandUssdAndCall())
+                    cmdPending = mSupportSendUssd
                             ? processSendUssd(cmdDet, ctlvs)
                             : processEventNotify(cmdDet, ctlvs);
                     break;
                 case GET_CHANNEL_STATUS:
                 case SET_UP_CALL:
-                    cmdPending = Flags.supportStkCommandUssdAndCall()
-                            ? processSetupCallWithValidation(cmdDet, ctlvs)
-                            : processSetupCall(cmdDet, ctlvs);
+                    cmdPending = processSetupCall(cmdDet, ctlvs);
                     break;
                 case LAUNCH_BROWSER:
                     cmdPending = processLaunchBrowser(cmdDet, ctlvs);
@@ -1127,67 +1125,6 @@ public class CommandParamsFactory extends Handler {
         return false;
     }
 
-    /**
-     * Processes SETUP_CALL proactive command from the SIM card.
-     *
-     * @param cmdDet Command Details object retrieved from the proactive command
-     *        object
-     * @param ctlvs List of ComprehensionTlv objects following Command Details
-     *        object and Device Identities object within the proactive command
-     * @return true if the command is processing is pending and additional
-     *         asynchronous processing is required.
-     */
-    private boolean processSetupCall(CommandDetails cmdDet,
-            List<ComprehensionTlv> ctlvs) throws ResultException {
-        CatLog.d(this, "process SetupCall");
-
-        Iterator<ComprehensionTlv> iter = ctlvs.iterator();
-        ComprehensionTlv ctlv = null;
-        // User confirmation phase message.
-        TextMessage confirmMsg = new TextMessage();
-        // Call set up phase message.
-        TextMessage callMsg = new TextMessage();
-        IconId confirmIconId = null;
-        IconId callIconId = null;
-
-        // get confirmation message string.
-        ctlv = searchForNextTag(ComprehensionTlvTag.ALPHA_ID, iter);
-        confirmMsg.text = ValueParser.retrieveAlphaId(ctlv, mNoAlphaUsrCnf);
-
-        ctlv = searchForTag(ComprehensionTlvTag.ICON_ID, ctlvs);
-        if (ctlv != null) {
-            confirmIconId = ValueParser.retrieveIconId(ctlv);
-            confirmMsg.iconSelfExplanatory = confirmIconId.selfExplanatory;
-        }
-
-        // get call set up message string.
-        ctlv = searchForNextTag(ComprehensionTlvTag.ALPHA_ID, iter);
-        if (ctlv != null) {
-            callMsg.text = ValueParser.retrieveAlphaId(ctlv, mNoAlphaUsrCnf);
-        }
-
-        ctlv = searchForTag(ComprehensionTlvTag.ICON_ID, ctlvs);
-        if (ctlv != null) {
-            callIconId = ValueParser.retrieveIconId(ctlv);
-            callMsg.iconSelfExplanatory = callIconId.selfExplanatory;
-        }
-
-        mCmdParams = new CallSetupParams(cmdDet, confirmMsg, callMsg);
-
-        if (confirmIconId != null || callIconId != null) {
-            mIconLoadState = LOAD_MULTI_ICONS;
-            int[] recordNumbers = new int[2];
-            recordNumbers[0] = confirmIconId != null
-                    ? confirmIconId.recordNumber : -1;
-            recordNumbers[1] = callIconId != null ? callIconId.recordNumber
-                    : -1;
-
-            mIconLoader.loadIcons(recordNumbers, this
-                    .obtainMessage(MSG_ID_LOAD_ICON_DONE));
-            return true;
-        }
-        return false;
-    }
 
     /**
      * Processes SETUP_CALL proactive command from the SIM card.
@@ -1199,7 +1136,7 @@ public class CommandParamsFactory extends Handler {
      * @return true if the command processing is pending and additional
      *         asynchronous processing is required.
      */
-    private boolean processSetupCallWithValidation(CommandDetails cmdDet,
+    private boolean processSetupCall(CommandDetails cmdDet,
             List<ComprehensionTlv> ctlvs) throws ResultException {
         CatLog.d(this, "process SetupCall");
 
