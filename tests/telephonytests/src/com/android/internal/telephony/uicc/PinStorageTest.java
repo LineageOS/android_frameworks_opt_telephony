@@ -883,4 +883,13 @@ public class PinStorageTest extends TelephonyTest {
         mPinStorage.restorePlatformManagedPinsFromBackup(invalidData);
         // The above should return without throwing an exception.
     }
+
+    @RequiresFlagsEnabled(FLAG_AUTO_SIM_PIN_MANAGEMENT)
+    @Test
+    public void getPin_invalidSlotId_platformManagedPinCanBeRetrieved() {
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+
+        assertThat(mPinStorage.getPin(-1, ICCID_1)).isEqualTo("1234");
+        assertThat(mPinStorage.getPin(mPhones.length, ICCID_1)).isEqualTo("1234");
+    }
 }
