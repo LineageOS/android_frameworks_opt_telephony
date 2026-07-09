@@ -39,6 +39,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -597,19 +598,17 @@ public class GsmSmsDispatcherTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSendMultipartSmsByCarrierAppNoResponse() throws Exception {
-        skipOnAutomotive(); // TODO(b/401440427): don't skip
         mockCarrierApp();
         // do not mock result, instead reduce the timeout for test
         mGsmSmsDispatcher.mCarrierMessagingTimeout = 100;
 
         sendMultipartTextSms(false);
 
-        // wait for timeout
-        waitForMs(150);
-        verify(mSimulatedCommandsVerifier).sendSMSExpectMore(anyString(), anyString(),
-                any(Message.class));
-        verify(mSimulatedCommandsVerifier).sendSMS(anyString(), anyString(),
-                any(Message.class));
+        // Use Mockito timeout instead of waitForMs to avoid race conditions
+        verify(mSimulatedCommandsVerifier, timeout(1000))
+                .sendSMSExpectMore(anyString(), anyString(), any(Message.class));
+        verify(mSimulatedCommandsVerifier, timeout(1000))
+                .sendSMS(anyString(), anyString(), any(Message.class));
     }
 
     @Test
