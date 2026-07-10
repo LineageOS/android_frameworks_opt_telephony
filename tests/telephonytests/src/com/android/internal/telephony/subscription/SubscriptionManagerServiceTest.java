@@ -16,6 +16,7 @@
 
 package com.android.internal.telephony.subscription;
 
+import static com.android.internal.messages.nano.SystemMessageProto.SystemMessage.NOTE_ID_SIM_PROTECTION;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_CARRIER_ID1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_CARRIER_ID2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_CARRIER_NAME1;
@@ -53,7 +54,6 @@ import static com.android.internal.telephony.subscription.SubscriptionDatabaseMa
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SUBSCRIPTION_INFO1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_SUBSCRIPTION_INFO2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_UUID1;
-import static com.android.internal.messages.nano.SystemMessageProto.SystemMessage.NOTE_ID_SIM_PROTECTION;
 import static com.android.internal.telephony.util.TelephonyUtils.TELEPHONY_FEATURE_ENFORCEMENT_VENDOR_API_LEVEL;
 
 import static com.google.common.truth.Truth.assertThat;
@@ -905,6 +905,45 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         assertThat(b.getInt(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX)).isEqualTo(1);
 
         verify(mMockedSubscriptionManagerServiceCallback).onDefaultDataSubscriptionChanged(eq(1));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testSetDefaultDataSubId_restoreDds() throws Exception {
+        clearInvocations(mContext);
+        doReturn(false).when(mTelephonyManager).isVoiceCapable();
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        insertSubscription(FAKE_SUBSCRIPTION_INFO2);
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        mSubscriptionManagerServiceUT.setDefaultDataSubId(1);
+        assertThat(mSubscriptionManagerServiceUT.getDefaultDataSubId()).isEqualTo(1);
+        assertThat(mSubscriptionManagerServiceUT.getLastActiveDefaultDataSubId()).isEqualTo(1);
+    }
+
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testSetDefaultDataSubId_restoreDds_subIdInvalid()
+            throws Exception {
+        clearInvocations(mContext);
+        doReturn(false).when(mTelephonyManager).isVoiceCapable();
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        insertSubscription(FAKE_SUBSCRIPTION_INFO2);
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        mSubscriptionManagerServiceUT.setDefaultDataSubId(1);
+        assertThat(mSubscriptionManagerServiceUT.getDefaultDataSubId()).isEqualTo(1);
+        assertThat(mSubscriptionManagerServiceUT.getLastActiveDefaultDataSubId()).isEqualTo(1);
+
+        mSubscriptionManagerServiceUT.setDefaultDataSubId(
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+        assertThat(mSubscriptionManagerServiceUT.getDefaultDataSubId()).isEqualTo(
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+        // It should still be 1!
+        assertThat(mSubscriptionManagerServiceUT.getLastActiveDefaultDataSubId()).isEqualTo(1);
     }
 
     @Test

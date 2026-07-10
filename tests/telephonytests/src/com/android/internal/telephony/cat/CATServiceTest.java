@@ -40,9 +40,6 @@ import android.content.Intent;
 import android.os.AsyncResult;
 import android.os.Message;
 import android.os.UserHandle;
-import android.platform.test.annotations.DisableFlags;
-import android.platform.test.annotations.EnableFlags;
-import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.SmsManager;
 import android.telephony.SmsMessage;
 import android.telephony.SubscriptionInfo;
@@ -57,7 +54,6 @@ import com.android.internal.telephony.SMSDispatcher;
 import com.android.internal.telephony.SimulatedCommands;
 import com.android.internal.telephony.SmsController;
 import com.android.internal.telephony.TelephonyTest;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.ims.ImsResolver;
 import com.android.internal.telephony.uicc.IccCardApplicationStatus;
 import com.android.internal.telephony.uicc.IccCardStatus;
@@ -84,9 +80,6 @@ import java.util.concurrent.TimeUnit;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class CATServiceTest extends TelephonyTest {
-    @Rule
-    public SetFlagsRule setFlagsRule = new SetFlagsRule();
-
     private static final String SMS_SENT_ACTION =
             "com.android.internal.telephony.cat.SMS_SENT_ACTION";
     private static final String SMS_DELIVERY_ACTION =
@@ -486,9 +479,8 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
-    public void testHandleSendUssd_FlagOnConfigOn() throws Exception {
-        // Flag ON, Config ON -> Should call sendUssd
+    public void testHandleSendUssd_ConfigOn() throws Exception {
+        // Config ON -> Should call sendUssd
         mContextFixture.putBooleanResource(
                 com.android.internal.R.bool.config_stk_send_ussd_by_telephony, true);
         mCatService.dispose();
@@ -517,69 +509,8 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
-    public void testHandleSendUssd_FlagOnConfigOff() throws Exception {
-        // Flag ON, Config OFF -> Should NOT call sendUssd
-        mContextFixture.putBooleanResource(
-                com.android.internal.R.bool.config_stk_send_ussd_by_telephony, false);
-        mCatService.dispose();
-        mCatService = CatService.getInstance(mSimulatedCommands, mContext,
-                mUiccProfile, 0, mFeatureFlags);
-
-        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
-                new SubscriptionInfo.Builder().setId(1).build());
-        mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
-        mCommandDetails.commandNumber = 1;
-        mCommandDetails.compRequired = true;
-
-        TextMessage textMsg = createTextMessage();
-        textMsg.text = "USSDReturn";
-        CommandParams params = createDisplayTextParams(mCommandDetails, textMsg);
-        Object rilMsg = createRilMessage(CatService.MSG_ID_PROACTIVE_COMMAND, "", params,
-                ResultCode.OK);
-
-        Message msg = mCatService.obtainMessage(CatService.MSG_ID_RIL_MSG_DECODED, rilMsg);
-        mCatService.handleMessage(msg);
-        processAllMessages();
-
-        // Verify that dial was NOT called on CallManager
-        verify(mCallManager, never()).dial(any(), anyString(), any());
-    }
-
-    @Test
-    @DisableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
-    public void testHandleSendUssd_FlagOffConfigOn() throws Exception {
-        // Flag OFF, Config ON -> Should NOT call sendUssd
-        mContextFixture.putBooleanResource(
-                com.android.internal.R.bool.config_stk_send_ussd_by_telephony, true);
-        mCatService.dispose();
-        mCatService = CatService.getInstance(mSimulatedCommands, mContext,
-                mUiccProfile, 0, mFeatureFlags);
-
-        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
-                new SubscriptionInfo.Builder().setId(1).build());
-        mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
-        mCommandDetails.commandNumber = 1;
-        mCommandDetails.compRequired = true;
-
-        TextMessage textMsg = createTextMessage();
-        textMsg.text = "USSDReturn";
-        CommandParams params = createDisplayTextParams(mCommandDetails, textMsg);
-        Object rilMsg = createRilMessage(CatService.MSG_ID_PROACTIVE_COMMAND, "", params,
-                ResultCode.OK);
-
-        Message msg = mCatService.obtainMessage(CatService.MSG_ID_RIL_MSG_DECODED, rilMsg);
-        mCatService.handleMessage(msg);
-        processAllMessages();
-
-        // Verify that dial was NOT called on CallManager
-        verify(mCallManager, never()).dial(any(), anyString(), any());
-    }
-
-    @Test
-    @DisableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
-    public void testHandleSendUssd_FlagOffConfigOff() throws Exception {
-        // Flag OFF, Config OFF -> Should NOT call sendUssd
+    public void testHandleSendUssd_ConfigOff() throws Exception {
+        // Config OFF -> Should NOT call sendUssd
         mContextFixture.putBooleanResource(
                 com.android.internal.R.bool.config_stk_send_ussd_by_telephony, false);
         mCatService.dispose();

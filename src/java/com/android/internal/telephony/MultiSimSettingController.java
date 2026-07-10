@@ -675,18 +675,6 @@ public class MultiSimSettingController extends Handler {
             return;
         }
 
-        if (hasData()) {
-            int defaultDataSubId = mSubscriptionManagerService.getDefaultDataSubId();
-            if (defaultDataSubId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-                int preferredDataSub = getUserPrefDataSubIdFromDB();
-                if (mPrimarySubList.contains(preferredDataSub)) {
-                    log("updateDefaults: automatically restoring default data to "
-                            + preferredDataSub);
-                    mSubscriptionManagerService.setDefaultDataSubId(preferredDataSub);
-                }
-            }
-        }
-
         if (DBG) log("updateDefaultValues: records: " + mPrimarySubList);
 
         boolean dataSelected = false;
@@ -694,6 +682,20 @@ public class MultiSimSettingController extends Handler {
         boolean smsSelected = false;
 
         if (hasData()) {
+            int defaultDataSubId = mSubscriptionManagerService.getDefaultDataSubId();
+            if (defaultDataSubId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                int preferredDataSub = mSubscriptionManagerService.getLastActiveDefaultDataSubId();
+                if (preferredDataSub == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    preferredDataSub = getUserPrefDataSubIdFromDB();
+                }
+
+                if (mPrimarySubList.contains(preferredDataSub)) {
+                    log("updateDefaults: automatically restoring default data to "
+                            + preferredDataSub);
+                    mSubscriptionManagerService.setDefaultDataSubId(preferredDataSub);
+                }
+            }
+
             // Update default data subscription.
             if (DBG) log("updateDefaultValues: Update default data subscription");
             dataSelected = updateDefaultValue(mPrimarySubList,

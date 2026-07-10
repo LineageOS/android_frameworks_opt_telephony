@@ -22,8 +22,6 @@ import android.os.Parcel;
 import android.os.Parcelable;
 import java.util.ArrayList;
 
-import com.android.internal.telephony.flags.Flags;
-
 /**
  * Class used to pass CAT messages from telephony to application. Application
  * should call getXXX() to get commands's specific values.
@@ -205,12 +203,8 @@ public class CatCmdMessage implements Parcelable {
                 mTextMsg = ((DisplayTextParams) cmdParams).mTextMsg;
                 break;
             case SEND_USSD:
-                if (Flags.supportStkCommandUssdAndCall()) {
-                    if (cmdParams instanceof SendUssdParams) {
-                        mTextMsg = ((SendUssdParams) cmdParams).mTextMsg;
-                    } else {
-                        mTextMsg = ((DisplayTextParams) cmdParams).mTextMsg;
-                    }
+                if (cmdParams instanceof SendUssdParams) {
+                    mTextMsg = ((SendUssdParams) cmdParams).mTextMsg;
                 } else {
                     mTextMsg = ((DisplayTextParams) cmdParams).mTextMsg;
                 }
@@ -234,13 +228,7 @@ public class CatCmdMessage implements Parcelable {
                 mTextMsg = ((CallSetupParams) cmdParams).mConfirmMsg;
                 break;
             case SET_UP_CALL:
-                if (Flags.supportStkCommandUssdAndCall()) {
-                    mCallSettings = new CallSettings((CallSetupParams) cmdParams);
-                } else {
-                    mCallSettings = new CallSettings();
-                    mCallSettings.confirmMsg = ((CallSetupParams) cmdParams).mConfirmMsg;
-                    mCallSettings.callMsg = ((CallSetupParams) cmdParams).mCallMsg;
-                }
+                mCallSettings = new CallSettings((CallSetupParams) cmdParams);
                 break;
             case OPEN_CHANNEL:
             case CLOSE_CHANNEL:
@@ -278,15 +266,13 @@ public class CatCmdMessage implements Parcelable {
                 mCallSettings = new CallSettings();
                 mCallSettings.confirmMsg = in.readParcelable(TextMessage.class.getClassLoader());
                 mCallSettings.callMsg = in.readParcelable(TextMessage.class.getClassLoader());
-                if (Flags.supportStkCommandUssdAndCall()) {
-                    mCallSettings.address = in.readString();
-                    mCallSettings.duration = in.readParcelable(Duration.class.getClassLoader());
-                    mCallSettings.redial = in.readBoolean();
-                    try {
-                        mCallSettings.setUpCallType = SetUpCallType.valueOf(in.readString());
-                    } catch (IllegalArgumentException | NullPointerException e) {
-                        mCallSettings.setUpCallType = SetUpCallType.IF_NOT_BUSY;
-                    }
+                mCallSettings.address = in.readString();
+                mCallSettings.duration = in.readParcelable(Duration.class.getClassLoader());
+                mCallSettings.redial = in.readBoolean();
+                try {
+                    mCallSettings.setUpCallType = SetUpCallType.valueOf(in.readString());
+                } catch (IllegalArgumentException | NullPointerException e) {
+                    mCallSettings.setUpCallType = SetUpCallType.IF_NOT_BUSY;
                 }
                 break;
             case SET_UP_EVENT_LIST:
@@ -325,12 +311,10 @@ public class CatCmdMessage implements Parcelable {
             case SET_UP_CALL:
                 dest.writeParcelable(mCallSettings.confirmMsg, 0);
                 dest.writeParcelable(mCallSettings.callMsg, 0);
-                if (Flags.supportStkCommandUssdAndCall()) {
-                    dest.writeString(mCallSettings.address);
-                    dest.writeParcelable(mCallSettings.duration, 0);
-                    dest.writeBoolean(mCallSettings.redial);
-                    dest.writeString(mCallSettings.setUpCallType.name());
-                }
+                dest.writeString(mCallSettings.address);
+                dest.writeParcelable(mCallSettings.duration, 0);
+                dest.writeBoolean(mCallSettings.redial);
+                dest.writeString(mCallSettings.setUpCallType.name());
                 break;
             case SET_UP_EVENT_LIST:
                 dest.writeIntArray(mSetupEventListSettings.eventList);
