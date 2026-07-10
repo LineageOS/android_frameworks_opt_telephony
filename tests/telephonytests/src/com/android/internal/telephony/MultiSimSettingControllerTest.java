@@ -262,6 +262,8 @@ public class MultiSimSettingControllerTest extends TelephonyTest {
 
     @After
     public void tearDown() throws Exception {
+        Settings.Global.putInt(mContext.getContentResolver(), "user_preferred_data_sub",
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
         mPhones = null;
         mGroupUuid1 = null;
         mMultiSimSettingControllerUT = null;
@@ -1069,28 +1071,73 @@ public class MultiSimSettingControllerTest extends TelephonyTest {
         verify(mContext, never()).sendBroadcast(any());
     }
 
-
     @Test
-    public void testPreferenceRestoration() throws Exception {
-        // Mock that defaults are currently invalid
+    @SmallTest
+    public void testRestoreDds() throws Exception {
         doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
                 .getDefaultDataSubId();
+        doReturn(2).when(mSubscriptionManagerService).getLastActiveDefaultDataSubId();
 
-        // Set user preferences in global settings
-        Settings.Global.putInt(mContext.getContentResolver(),
-                "user_preferred_data_sub", 2);
-
-        // Mock active sub list to contain sub 1
         mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
         sendCarrierConfigChanged(0, 1);
-        processAllMessages();
-
-        // Trigger settings restoration by recovering sub 2 (simulating the bug fix scenario)
-        clearInvocations(mSubscriptionManagerService);
         sendCarrierConfigChanged(1, 2);
         processAllMessages();
 
-        // Verify that default data is restored to sub 2
         verify(mSubscriptionManagerService).setDefaultDataSubId(2);
     }
+
+    @Test
+    @SmallTest
+    public void testRestoreDds_otaFallback() throws Exception {
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
+                .getDefaultDataSubId();
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
+                .getLastActiveDefaultDataSubId();
+
+        // Set user preferences in global settings as the legacy DB fallback
+        Settings.Global.putInt(mContext.getContentResolver(),
+                "user_preferred_data_sub", 2);
+
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        verify(mSubscriptionManagerService).setDefaultDataSubId(2);
+    }
+
+
+    @Test
+    @SmallTest
+    public void testRestoreDds_notInPrimarySubList() throws Exception {
+        Settings.Global.putInt(mContext.getContentResolver(), "user_preferred_data_sub",
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
+                .getDefaultDataSubId();
+        doReturn(3).when(mSubscriptionManagerService).getLastActiveDefaultDataSubId();
+
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        verify(mSubscriptionManagerService, never()).setDefaultDataSubId(3);
+        verify(mSubscriptionManagerService, never()).setDefaultDataSubId(2);
+    }
+
+    @Test
+    @SmallTest
+    public void testRestoreDds_ddsNotInvalid() throws Exception {
+        doReturn(1).when(mSubscriptionManagerService).getDefaultDataSubId();
+        doReturn(2).when(mSubscriptionManagerService).getLastActiveDefaultDataSubId();
+
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        verify(mSubscriptionManagerService, never()).setDefaultDataSubId(2);
+    }
+
 }

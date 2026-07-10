@@ -40,6 +40,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
@@ -185,6 +186,10 @@ public class SubscriptionManagerService extends ISub.Stub {
     private static final String NOTIFICATION_CHANNEL_ID = "sim_notifications";
     private static final String NOTIFICATION_TAG = "com.android.telephony";
     private static final String EXTRA_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args";
+
+    // XML file name and key for tracking the last known active Default Data Subscription
+    private static final String PREFS_NAME = "multisim_settings_prefs";
+    private static final String KEY_LAST_ACTIVE_DDS = "last_active_dds";
 
     private static final int CHECK_BOOTSTRAP_TIMER_IN_MS = 20 * 60 * 1000; // 20 minutes
     private static CountDownTimer bootstrapProvisioningTimer;
@@ -392,6 +397,11 @@ public class SubscriptionManagerService extends ISub.Stub {
     /** The context */
     @NonNull
     private final Context mContext;
+    /**
+     * Device Encrypted SharedPreferences which are accessible before the user unlocks the
+     * device. This is strictly required because Telephony runs during Direct Boot.
+     */
+    private final SharedPreferences mDeviceProtectedPrefs;
 
     /** Feature flags */
     @NonNull
@@ -850,6 +860,8 @@ public class SubscriptionManagerService extends ISub.Stub {
         sInstance = this;
         mContext = context;
         mFeatureFlags = featureFlags;
+        mDeviceProtectedPrefs = context.createDeviceProtectedStorageContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         mTelephonyManager = context.getSystemService(TelephonyManager.class);
         mSubscriptionManager = context.getSystemService(SubscriptionManager.class);
         mEuiccManager = context.getSystemService(EuiccManager.class);
@@ -3802,6 +3814,14 @@ public class SubscriptionManagerService extends ISub.Stub {
     }
 
     /**
+     * Public getter so MultiSimSettingController can retrieve the backup during recovery.
+     */
+    public int getLastActiveDefaultDataSubId() {
+        return mDeviceProtectedPrefs.getInt(
+                KEY_LAST_ACTIVE_DDS, SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+    }
+
+    /**
      * @return Subscription id of the default cellular data. This reflects the user's default data
      * choice, which might be a little bit different than the active one returned by
      * {@link #getPreferredDataSubscriptionId()}.
@@ -3832,6 +3852,12 @@ public class SubscriptionManagerService extends ISub.Stub {
         final long token = Binder.clearCallingIdentity();
         try {
             if (mDefaultDataSubId.set(subId)) {
+
+                // Silently track the last active DDS for crash recovery
+                if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    mDeviceProtectedPrefs.edit().putInt(KEY_LAST_ACTIVE_DDS, subId).apply();
+                }
+
                 remapRafIfApplicable();
 
                 MultiSimSettingController.getInstance().notifyDefaultDataSubChanged();
