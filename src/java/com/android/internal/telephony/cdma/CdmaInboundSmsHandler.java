@@ -395,7 +395,7 @@ public class CdmaInboundSmsHandler extends InboundSmsHandler {
                         segment, totalSegments, true, HexDump.toHexString(userData),
                         false /* isClass0 */,
                         mPhone.getSubId(),
-                        smsSource);
+                        smsSource, null /* securityEvent */);
 
         // de-duping is done only for text messages
         return addTrackerToRawTableAndSendMessage(tracker, false /* don't de-dup */);

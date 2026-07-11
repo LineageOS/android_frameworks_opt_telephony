@@ -16,11 +16,13 @@
 
 package com.android.internal.telephony;
 
+import android.annotation.Nullable;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.ContentValues;
 import android.content.Context;
 import android.database.Cursor;
 import android.os.Build;
+import android.telephony.NetworkSecurityEvent;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.text.TextUtils;
@@ -57,6 +59,7 @@ public class InboundSmsTracker {
     private final int mSubId;
     private final long mMessageId;
     private final @InboundSmsHandler.SmsSource int mSmsSource;
+    @Nullable private final NetworkSecurityEvent mNetworkSecurityEvent;
 
     // Fields for concatenating multi-part SMS messages
     private final String mAddress;
@@ -125,7 +128,8 @@ public class InboundSmsTracker {
     public InboundSmsTracker(Context context, byte[] pdu, long timestamp, int destPort,
             boolean is3gpp2, boolean is3gpp2WapPdu, String address, String displayAddress,
             String messageBody, boolean isClass0, int subId,
-            @InboundSmsHandler.SmsSource int smsSource) {
+            @InboundSmsHandler.SmsSource int smsSource,
+            @Nullable NetworkSecurityEvent securityEvent) {
         mPdu = pdu;
         mTimestamp = timestamp;
         mDestPort = destPort;
@@ -142,6 +146,18 @@ public class InboundSmsTracker {
         mSubId = subId;
         mMessageId = createMessageId(context, timestamp, subId);
         mSmsSource = smsSource;
+        mNetworkSecurityEvent = securityEvent;
+    }
+
+    /**
+     * Create a tracker for a single-part SMS without a NetworkSecurityEvent.
+     */
+    public InboundSmsTracker(Context context, byte[] pdu, long timestamp, int destPort,
+            boolean is3gpp2, boolean is3gpp2WapPdu, String address, String displayAddress,
+            String messageBody, boolean isClass0, int subId,
+            @InboundSmsHandler.SmsSource int smsSource) {
+        this(context, pdu, timestamp, destPort, is3gpp2, is3gpp2WapPdu, address, displayAddress,
+                messageBody, isClass0, subId, smsSource, null);
     }
 
     /**
@@ -167,7 +183,8 @@ public class InboundSmsTracker {
     public InboundSmsTracker(Context context, byte[] pdu, long timestamp, int destPort,
              boolean is3gpp2, String address, String displayAddress, int referenceNumber,
              int sequenceNumber, int messageCount, boolean is3gpp2WapPdu, String messageBody,
-             boolean isClass0, int subId, @InboundSmsHandler.SmsSource int smsSource) {
+             boolean isClass0, int subId, @InboundSmsHandler.SmsSource int smsSource,
+             NetworkSecurityEvent event) {
         mPdu = pdu;
         mTimestamp = timestamp;
         mDestPort = destPort;
@@ -185,6 +202,19 @@ public class InboundSmsTracker {
         mSubId = subId;
         mMessageId = createMessageId(context, timestamp, subId);
         mSmsSource = smsSource;
+        mNetworkSecurityEvent = event;
+    }
+
+    /**
+     * Create a tracker for a multi-part SMS without a NetworkSecurityEvent.
+     */
+    public InboundSmsTracker(Context context, byte[] pdu, long timestamp, int destPort,
+             boolean is3gpp2, String address, String displayAddress, int referenceNumber,
+             int sequenceNumber, int messageCount, boolean is3gpp2WapPdu, String messageBody,
+             boolean isClass0, int subId, @InboundSmsHandler.SmsSource int smsSource) {
+        this(context, pdu, timestamp, destPort, is3gpp2, address, displayAddress, referenceNumber,
+                sequenceNumber, messageCount, is3gpp2WapPdu, messageBody, isClass0, subId,
+                smsSource, null);
     }
 
     /**
@@ -251,6 +281,7 @@ public class InboundSmsTracker {
         mMessageId = createMessageId(context, mTimestamp, mSubId);
         // TODO(b/167713264): Use the correct SMS source
         mSmsSource = InboundSmsHandler.SOURCE_NOT_INJECTED;
+        mNetworkSecurityEvent = null;
     }
 
     public ContentValues getContentValues() {
@@ -510,6 +541,10 @@ public class InboundSmsTracker {
 
     public @InboundSmsHandler.SmsSource int getSource() {
         return mSmsSource;
+    }
+
+    @Nullable public NetworkSecurityEvent getNetworkSecurityEvent() {
+        return mNetworkSecurityEvent;
     }
 
     /**

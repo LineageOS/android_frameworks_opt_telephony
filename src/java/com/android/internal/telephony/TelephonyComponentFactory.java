@@ -26,6 +26,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStatVfs;
+import android.telephony.NetworkSecurityEvent;
 import android.text.TextUtils;
 import android.util.SparseArray;
 
@@ -380,9 +381,21 @@ public class TelephonyComponentFactory {
     public InboundSmsTracker makeInboundSmsTracker(Context context, byte[] pdu, long timestamp,
             int destPort, boolean is3gpp2, boolean is3gpp2WapPdu, String address,
             String displayAddr, String messageBody, boolean isClass0, int subId,
-            @InboundSmsHandler.SmsSource int smsSource) {
+            @InboundSmsHandler.SmsSource int smsSource,
+            @Nullable NetworkSecurityEvent securityEvent) {
         return new InboundSmsTracker(context, pdu, timestamp, destPort, is3gpp2, is3gpp2WapPdu,
-                address, displayAddr, messageBody, isClass0, subId, smsSource);
+                address, displayAddr, messageBody, isClass0, subId, smsSource, securityEvent);
+    }
+
+    /**
+     * Create a tracker for a single-part SMS without a NetworkSecurityEvent.
+     */
+    public InboundSmsTracker makeInboundSmsTracker(Context context, byte[] pdu, long timestamp,
+            int destPort, boolean is3gpp2, boolean is3gpp2WapPdu, String address,
+            String displayAddr, String messageBody, boolean isClass0, int subId,
+            @InboundSmsHandler.SmsSource int smsSource) {
+        return makeInboundSmsTracker(context, pdu, timestamp, destPort, is3gpp2, is3gpp2WapPdu,
+                address, displayAddr, messageBody, isClass0, subId, smsSource, null);
     }
 
     /**
@@ -391,10 +404,23 @@ public class TelephonyComponentFactory {
     public InboundSmsTracker makeInboundSmsTracker(Context context, byte[] pdu, long timestamp,
             int destPort, boolean is3gpp2, String address, String displayAddr, int referenceNumber,
             int sequenceNumber, int messageCount, boolean is3gpp2WapPdu, String messageBody,
-            boolean isClass0, int subId, @InboundSmsHandler.SmsSource int smsSource) {
+            boolean isClass0, int subId, @InboundSmsHandler.SmsSource int smsSource,
+            @Nullable NetworkSecurityEvent securityEvent) {
         return new InboundSmsTracker(context, pdu, timestamp, destPort, is3gpp2, address,
                 displayAddr, referenceNumber, sequenceNumber, messageCount, is3gpp2WapPdu,
-                messageBody, isClass0, subId, smsSource);
+                messageBody, isClass0, subId, smsSource, securityEvent);
+    }
+
+    /**
+     * Create a tracker for a multi-part SMS without a NetworkSecurityEvent.
+     */
+    public InboundSmsTracker makeInboundSmsTracker(Context context, byte[] pdu, long timestamp,
+            int destPort, boolean is3gpp2, String address, String displayAddr, int referenceNumber,
+            int sequenceNumber, int messageCount, boolean is3gpp2WapPdu, String messageBody,
+            boolean isClass0, int subId, @InboundSmsHandler.SmsSource int smsSource) {
+        return makeInboundSmsTracker(context, pdu, timestamp, destPort, is3gpp2, address,
+                displayAddr, referenceNumber, sequenceNumber, messageCount, is3gpp2WapPdu,
+                messageBody, isClass0, subId, smsSource, null);
     }
 
     /**

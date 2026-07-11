@@ -66,6 +66,8 @@ import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Telephony;
 import android.provider.VoicemailContract;
 import android.telecom.PhoneAccountHandle;
+import android.telephony.NetworkSecurityEvent;
+import android.telephony.ServiceState;
 import android.telephony.SubscriptionManager;
 import android.telephony.VisualVoicemailSmsFilterSettings;
 import android.test.mock.MockContentResolver;
@@ -80,13 +82,13 @@ import com.android.ims.ImsManager;
 import com.android.internal.telephony.FakeSmsContentProvider;
 import com.android.internal.telephony.InboundSmsHandler;
 import com.android.internal.telephony.InboundSmsTracker;
-import com.android.internal.telephony.WapPushOverSms;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.SmsBroadcastUndelivered;
 import com.android.internal.telephony.SmsHeader;
 import com.android.internal.telephony.SmsStorageMonitor;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.VisualVoicemailSmsFilter;
+import com.android.internal.telephony.WapPushOverSms;
 import com.android.internal.telephony.cdma.CdmaInboundSmsHandler;
 import com.android.internal.util.IState;
 import com.android.internal.util.StateMachine;
@@ -176,7 +178,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBody, /* messageBody */
                 false, /* isClass0 */
                 mSubId1,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
 
         doReturn(mInboundSmsTracker).doReturn(mInboundSmsTrackerSub1)
                 .when(mTelephonyComponentFactory)
@@ -226,13 +228,13 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBody, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
         doReturn(mInboundSmsTracker).when(mTelephonyComponentFactory)
                 .makeInboundSmsTracker(any(Context.class), nullable(byte[].class), anyLong(),
                         anyInt(), anyBoolean(),
                         anyBoolean(), nullable(String.class), nullable(String.class),
-                        nullable(String.class), anyBoolean(), anyInt(), anyInt());
-
+                        nullable(String.class), anyBoolean(), anyInt(), anyInt(),
+                        nullable(NetworkSecurityEvent.class));
         createInboundSmsTrackerMultiSim();
 
         mContentProvider = new FakeSmsContentProvider();
@@ -368,6 +370,101 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
 
     @Test
     @MediumTest
+    @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_SMS_NETWORK_SECURITY_EVENTS)
+    public void testNewSms_withNetworkSecurityEvent() {
+        when(mFeatureFlags.smsNetworkSecurityEvents()).thenReturn(true);
+        int[] reasonCodes = {NetworkSecurityEvent.REASON_CODE_UNAUTH_SMS_INTEGRITY_CHECK_FAILED};
+        long cellId = 123;
+        int physCellId = 456;
+        int arfcn = 789;
+        String plmn = "101112";
+        int rat = ServiceState.RIL_RADIO_TECHNOLOGY_LTE;
+        boolean isEmergency = false;
+        transitionFromStartupToIdle();
+        NetworkSecurityEvent mockEvent = new NetworkSecurityEvent(
+                NetworkSecurityEvent.ALERT_CATEGORY_UNAUTH_SMS,
+                NetworkSecurityEvent.ALERT_STATUS_DETECTED,
+                reasonCodes, cellId, physCellId, arfcn, plmn, rat, isEmergency,
+                System.currentTimeMillis());
+        doReturn(mockEvent).when(mGsmSmsMessage).getNetworkSecurityEvent();
+        InboundSmsTracker mockInboundSmsTracker = new InboundSmsTracker(
+                mContext, mSmsPdu, System.currentTimeMillis(), -1, false, false,
+                "1234567890", "1234567890", mMessageBody, false, mSubId0,
+                InboundSmsHandler.SOURCE_NOT_INJECTED, mockEvent);
+        doReturn(mockInboundSmsTracker).when(mTelephonyComponentFactory)
+                .makeInboundSmsTracker(any(Context.class), nullable(byte[].class), anyLong(),
+                        anyInt(), anyBoolean(),
+                        anyBoolean(), nullable(String.class), nullable(String.class),
+                        nullable(String.class), anyBoolean(), anyInt(), anyInt(),
+                        nullable(NetworkSecurityEvent.class));
+
+        // send new SMS to state machine
+        sendNewSms();
+
+        // Verify that the inbound sms tracker is created with the network security event
+        ArgumentCaptor<NetworkSecurityEvent> eventCaptor =
+                ArgumentCaptor.forClass(NetworkSecurityEvent.class);
+        verify(mTelephonyComponentFactory, times(1))
+                .makeInboundSmsTracker(
+                        any(Context.class),
+                        nullable(byte[].class),
+                        anyLong(),
+                        anyInt(),
+                        anyBoolean(),
+                        anyBoolean(),
+                        nullable(String.class),
+                        nullable(String.class),
+                        nullable(String.class),
+                        anyBoolean(),
+                        anyInt(),
+                        anyInt(),
+                        eventCaptor.capture());
+
+        assertEquals(mockEvent, eventCaptor.getValue());
+
+        // Verify the two initial broadcasts for the security event and the SMS deliver action.
+        ArgumentCaptor<Intent> intentArgumentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, times(2)).sendBroadcast(intentArgumentCaptor.capture());
+
+        List<Intent> capturedIntents = intentArgumentCaptor.getAllValues();
+        Intent safetyCenterIntent = capturedIntents.stream()
+                .filter(i ->
+                        Telephony.Sms.Intents.ACTION_SMS_NETWORK_SECURITY_EVENT_RECEIVED.equals(
+                                i.getAction()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Security event intent not found"));
+        Intent deliverIntent = capturedIntents.stream()
+                .filter(i -> Telephony.Sms.Intents.SMS_DELIVER_ACTION.equals(i.getAction()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Deliver intent not found"));
+
+        assertEquals(mockEvent, safetyCenterIntent.getParcelableExtra(
+                android.telephony.TelephonyManager.EXTRA_NETWORK_SECURITY_EVENT,
+                NetworkSecurityEvent.class));
+        assertEquals(mockEvent.getAlertCategory(), deliverIntent.getIntExtra(
+                android.telephony.TelephonyManager.EXTRA_NETWORK_SECURITY_EVENT_ALERT_CATEGORY,
+                NetworkSecurityEvent.ALERT_CATEGORY_UNAUTH_SMS));
+
+        // Trigger the result receiver for the ordered broadcast.
+        mContextFixture.sendBroadcastToOrderedBroadcastReceivers();
+
+        // Verify the final SMS_RECEIVED_ACTION broadcast.
+        verify(mContext, times(3)).sendBroadcast(intentArgumentCaptor.capture());
+        Intent receivedIntent = intentArgumentCaptor.getValue();
+        assertEquals(Telephony.Sms.Intents.SMS_RECEIVED_ACTION, receivedIntent.getAction());
+        assertEquals(mockEvent.getAlertCategory(), receivedIntent.getIntExtra(
+                android.telephony.TelephonyManager.EXTRA_NETWORK_SECURITY_EVENT_ALERT_CATEGORY,
+                NetworkSecurityEvent.ALERT_CATEGORY_UNAUTH_SMS));
+
+        mContextFixture.sendBroadcastToOrderedBroadcastReceivers();
+        processAllMessages();
+        assertEquals("IdleState", getCurrentState().getName());
+
+        verifySmsFiltersInvoked(times(1));
+    }
+
+    @Test
+    @MediumTest
     public void testNewSMSProcessedThroughMainUser() {
         transitionFromStartupToIdle();
         UserHandle mockedMainSecUser = UserHandle.of(10);
@@ -475,12 +572,13 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
         // Configure the first filter to drop the SMS.
         when(mSmsFilter.filterSms(any(byte[][].class), anyInt(),
                 any(InboundSmsTracker.class), any(InboundSmsHandler.SmsBroadcastReceiver.class),
-                anyBoolean(), anyBoolean(), Mockito.<List<InboundSmsHandler.SmsFilter>>any()))
-                .thenAnswer((Answer<Boolean>) invocation -> {
-                    mGsmInboundSmsHandler.sendMessage(InboundSmsHandler.EVENT_BROADCAST_COMPLETE);
-                    return true;
-                });
-
+                anyBoolean(), anyBoolean(),
+                Mockito.<List<InboundSmsHandler.SmsFilter>>any())).thenAnswer(
+                    (Answer<Boolean>) invocation -> {
+                        mGsmInboundSmsHandler.sendMessage(
+                                InboundSmsHandler.EVENT_BROADCAST_COMPLETE);
+                        return true;
+                        });
         transitionFromStartupToIdle();
 
         sendNewSms();
@@ -562,12 +660,13 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBody, /* messageBody */
                 true, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
         doReturn(mInboundSmsTracker).when(mTelephonyComponentFactory)
                 .makeInboundSmsTracker(any(Context.class), nullable(byte[].class), anyLong(),
                         anyInt(), anyBoolean(),
                         anyBoolean(), nullable(String.class), nullable(String.class),
-                        nullable(String.class), anyBoolean(), anyInt(), anyInt());
+                        nullable(String.class), anyBoolean(), anyInt(), anyInt(),
+                        nullable(NetworkSecurityEvent.class));
         mGsmInboundSmsHandler.sendMessage(InboundSmsHandler.EVENT_BROADCAST_SMS,
                 mInboundSmsTracker);
         processAllMessages();
@@ -696,12 +795,13 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBody, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED));
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null));
         doReturn(mInboundSmsTracker).when(mTelephonyComponentFactory)
                 .makeInboundSmsTracker(any(Context.class), nullable(byte[].class), anyLong(),
                         anyInt(), anyBoolean(),
                         anyBoolean(), nullable(String.class), nullable(String.class),
-                        nullable(String.class), anyBoolean(), anyInt(), anyInt());
+                        nullable(String.class), anyBoolean(), anyInt(), anyInt(),
+                        nullable(NetworkSecurityEvent.class));
         doReturn(2131L).when(mInboundSmsTracker).getMessageId();
         mGsmInboundSmsHandler.sendMessage(InboundSmsHandler.EVENT_BROADCAST_SMS,
                 mInboundSmsTracker);
@@ -758,7 +858,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBodyPart1, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
 
         // Part 2
         mInboundSmsTrackerPart2 = new InboundSmsTracker(
@@ -776,7 +876,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBodyPart2, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
     }
 
     @Test
@@ -801,7 +901,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // State machine should go back to idle and wait for second part
@@ -814,7 +914,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // State machine should go back to idle and wait for second part
@@ -831,7 +931,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // verify broadcast intents
@@ -862,7 +962,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // State machine should go back to idle and wait for second part
@@ -873,7 +973,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // verify broadcast intents
@@ -890,7 +990,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // verify no additional broadcasts sent
@@ -909,7 +1009,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // verify no additional broadcasts sent
@@ -946,7 +1046,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBodyPart2, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
 
         mSmsHeader.concatRef = new SmsHeader.ConcatRef();
         doReturn(mSmsHeader).when(mGsmSmsMessage).getUserDataHeader();
@@ -956,7 +1056,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // State machine should go back to idle and wait for second part
@@ -967,7 +1067,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // verify no broadcasts sent
@@ -1000,7 +1100,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // verify the message is stored in the raw table
@@ -1026,14 +1126,14 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBodyPart2, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
 
         doReturn(mInboundSmsTrackerPart2).when(mTelephonyComponentFactory)
                 .makeInboundSmsTracker(any(Context.class), nullable(byte[].class), anyLong(),
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // verify no broadcasts sent
@@ -1060,7 +1160,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
 
         sendNewSms();
 
@@ -1072,7 +1172,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         verify(mContext, never()).sendBroadcast(any(Intent.class));
@@ -1106,7 +1206,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBodyPart1, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
 
         mSmsHeader.concatRef = new SmsHeader.ConcatRef();
         doReturn(mSmsHeader).when(mGsmSmsMessage).getUserDataHeader();
@@ -1115,7 +1215,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
 
         sendNewSms();
 
@@ -1127,7 +1227,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         verify(mContext, never()).sendBroadcast(any(Intent.class));
@@ -1161,7 +1261,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // State machine should go back to idle and wait for second part
@@ -1172,7 +1272,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                         anyInt(), anyBoolean(),
                         nullable(String.class), nullable(String.class), anyInt(), anyInt(),
                         anyInt(), anyBoolean(), nullable(String.class), anyBoolean(), anyInt(),
-                        anyInt());
+                        anyInt(), nullable(NetworkSecurityEvent.class));
         sendNewSms();
 
         // verify no broadcasts sent
@@ -1202,7 +1302,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBody, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
 
         doReturn(mInboundSmsTracker)
                 .when(mTelephonyComponentFactory)
@@ -1260,7 +1360,7 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBody, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
 
         doReturn(mInboundSmsTracker)
                 .when(mTelephonyComponentFactory)
@@ -1300,13 +1400,13 @@ public class GsmInboundSmsHandlerTest extends TelephonyTest {
                 mMessageBody, /* messageBody */
                 false, /* isClass0 */
                 mSubId0,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, null);
         doReturn(mInboundSmsTracker).when(mTelephonyComponentFactory)
                 .makeInboundSmsTracker(any(Context.class), nullable(byte[].class), anyLong(),
                         anyInt(), anyBoolean(),
                         anyBoolean(), nullable(String.class), nullable(String.class),
-                        nullable(String.class), anyBoolean(), anyInt(), anyInt());
-
+                        nullable(String.class), anyBoolean(), anyInt(), anyInt(),
+                        nullable(NetworkSecurityEvent.class));
         //add a fake entry to db
         ContentValues rawSms = new ContentValues();
         rawSms.put("deleted", 1);
