@@ -22,13 +22,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.app.AppOpsManager;
 import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Handler;
 import android.os.Looper;
@@ -480,5 +484,38 @@ public class DataServiceManagerTest extends TelephonyTest {
         List<DataCallResponse> lastDataCallResponseList =
                 (List<DataCallResponse>) field.get(mDataServiceManagerUT);
         assertThat(lastDataCallResponseList).containsExactly(activeCall);
+    }
+
+    @Test
+    public void testGrantPermissionsToService_SystemApp() throws Exception {
+        ApplicationInfo sysAppInfo = new ApplicationInfo();
+        sysAppInfo.flags = ApplicationInfo.FLAG_SYSTEM;
+        sysAppInfo.uid = 1001;
+        doReturn(sysAppInfo).when(mPackageManager).getApplicationInfo(
+                eq("com.android.phone"), anyInt());
+
+        createDataServiceManager(true);
+
+        verify(mAppOpsManager).setMode(AppOpsManager.OPSTR_MANAGE_IPSEC_TUNNELS, 1001,
+                "com.android.phone", AppOpsManager.MODE_ALLOWED);
+        verify(mAppOpsManager).setMode(AppOpsManager.OPSTR_FINE_LOCATION, 1001,
+                "com.android.phone", AppOpsManager.MODE_ALLOWED);
+    }
+
+    @Test
+    public void testGrantPermissionsToService_NonSystemApp() throws Exception {
+        ApplicationInfo nonSysAppInfo = new ApplicationInfo();
+        nonSysAppInfo.flags = 0; // Not a system app
+        nonSysAppInfo.uid = 1002;
+        doReturn(nonSysAppInfo).when(mPackageManager).getApplicationInfo(
+                eq("com.attacker.carrier"), anyInt());
+
+        mContextFixture.putResource(R.string.config_wwan_data_service_package,
+                "com.attacker.carrier");
+
+        createDataServiceManager(false);
+
+        verify(mAppOpsManager, never()).setMode(anyString(), anyInt(),
+                eq("com.attacker.carrier"), anyInt());
     }
 }

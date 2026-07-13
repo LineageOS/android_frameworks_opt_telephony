@@ -4564,12 +4564,17 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         for (Phone phone : PhoneFactory.getPhones()) {
             if (phone != null) {
                 ServiceStateTracker sst = phone.getServiceStateTracker();
-                ServiceState ss = sst.getServiceState();
-                // Combined reg state is in service, hence the device is not emergency call only.
-                if (sst.getCombinedRegState(ss) == ServiceState.STATE_IN_SERVICE) {
-                    return false;
+                if (sst != null) {
+                    ServiceState ss = sst.getServiceState();
+                    if (ss != null) {
+                        // Combined reg state is in service, hence the device is
+                        // not emergency call only.
+                        if (sst.getCombinedRegState(ss) == ServiceState.STATE_IN_SERVICE) {
+                            return false;
+                        }
+                        isEmergencyCallOnly |= ss.isEmergencyOnly();
+                    }
                 }
-                isEmergencyCallOnly |= ss.isEmergencyOnly();
             }
         }
         return isEmergencyCallOnly;

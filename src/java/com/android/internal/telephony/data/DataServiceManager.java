@@ -25,6 +25,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.LinkProperties;
@@ -156,10 +157,7 @@ public class DataServiceManager extends Handler {
                         }
                     });
             TelephonyUtils.waitUntilReady(latch, CHANGE_PERMISSION_TIMEOUT_MS);
-            mAppOps.setMode(AppOpsManager.OPSTR_MANAGE_IPSEC_TUNNELS,
-                    UserHandle.myUserId(), pkgToGrant[0], AppOpsManager.MODE_ALLOWED);
-            mAppOps.setMode(AppOpsManager.OPSTR_FINE_LOCATION,
-                    UserHandle.myUserId(), pkgToGrant[0], AppOpsManager.MODE_ALLOWED);
+            setAppOpsModeForDataService(pkgToGrant[0], AppOpsManager.MODE_ALLOWED);
         } catch (RuntimeException e) {
             loge("Binder to package manager died, permission grant for DataService failed.");
             throw e;
@@ -192,14 +190,29 @@ public class DataServiceManager extends Handler {
                     });
             TelephonyUtils.waitUntilReady(latch, CHANGE_PERMISSION_TIMEOUT_MS);
             for (String pkg : dataServices) {
-                mAppOps.setMode(AppOpsManager.OPSTR_MANAGE_IPSEC_TUNNELS, UserHandle.myUserId(),
-                        pkg, AppOpsManager.MODE_ERRORED);
-                mAppOps.setMode(AppOpsManager.OPSTR_FINE_LOCATION, UserHandle.myUserId(),
-                        pkg, AppOpsManager.MODE_ERRORED);
+                setAppOpsModeForDataService(pkg, AppOpsManager.MODE_ERRORED);
             }
         } catch (RuntimeException e) {
             loge("Binder to package manager died; failed to revoke DataService permissions.");
             throw e;
+        }
+    }
+
+    private void setAppOpsModeForDataService(String packageName, int mode) {
+        try {
+            PackageManager pm = mPhone.getContext().getPackageManager();
+            ApplicationInfo appInfo = pm.getApplicationInfo(packageName, 0);
+            if (appInfo != null && appInfo.isSystemApp()) {
+                mAppOps.setMode(AppOpsManager.OPSTR_MANAGE_IPSEC_TUNNELS, appInfo.uid,
+                        packageName, mode);
+                mAppOps.setMode(AppOpsManager.OPSTR_FINE_LOCATION, appInfo.uid,
+                        packageName, mode);
+            } else {
+                loge("Package " + packageName
+                        + " is not a system app; skipping direct AppOps mode change.");
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            loge("Failed to get ApplicationInfo for package " + packageName + ": " + e);
         }
     }
 

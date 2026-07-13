@@ -2014,13 +2014,33 @@ public class DataNetwork extends StateMachine {
                     Pair<List<DataCallResponse>, Boolean> result =
                             (Pair<List<DataCallResponse>, Boolean>) ar.result;
                     List<DataCallResponse> responseList = result.first;
+                    boolean requireExplicitDisconnect = result.second;
                     if (transport != mTransport) {
                         log("Dropped unrelated "
                                 + AccessNetworkConstants.transportTypeToString(transport)
                                 + " data call list changed event. " + responseList);
                     } else {
-                        log("Defer message " + eventToString(msg.what) + ":" + responseList);
-                        deferMessage(msg);
+                        if (mFlags.handleQosUpdateDuringHandover()) {
+                            DataCallResponse response = responseList.stream()
+                                    .filter(r -> mCid.get(mTransport) == r.getId())
+                                    .findFirst()
+                                    .orElse(null);
+                            if (response != null
+                                    && response.getLinkStatus()
+                                    != DataCallResponse.LINK_STATUS_INACTIVE) {
+                                log("Process data call list changed event in handover state. "
+                                        + responseList);
+                                onDataStateChanged(transport, responseList,
+                                        requireExplicitDisconnect);
+                            } else {
+                                log("Defer message " + eventToString(msg.what) + ":"
+                                        + responseList);
+                                deferMessage(msg);
+                            }
+                        } else {
+                            log("Defer message " + eventToString(msg.what) + ":" + responseList);
+                            deferMessage(msg);
+                        }
                     }
                     break;
                 case EVENT_WAITING_FOR_TEARING_DOWN_CONDITION_MET:
