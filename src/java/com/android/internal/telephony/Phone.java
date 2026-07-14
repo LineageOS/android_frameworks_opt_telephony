@@ -499,7 +499,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
 
     protected SimulatedRadioControl mSimulatedRadioControl;
 
-    private Map<Integer, Long> mAllowedNetworkTypesForReasons = new HashMap<>();
+    private final Map<Integer, Long> mAllowedNetworkTypesForReasons = new HashMap<>();
     private static final String ALLOWED_NETWORK_TYPES_TEXT_USER = "user";
     private static final String ALLOWED_NETWORK_TYPES_TEXT_POWER = "power";
     private static final String ALLOWED_NETWORK_TYPES_TEXT_CARRIER = "carrier";
@@ -2488,13 +2488,26 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         mIsAllowedNetworkTypesLoadedFromDb = SubscriptionManager.isValidSubscriptionId(
                 getSubId());
 
+        boolean changed = false;
         if (TextUtils.isEmpty(result)) {
+            synchronized (mAllowedNetworkTypesForReasons) {
+                if (!mAllowedNetworkTypesForReasons.isEmpty()) {
+                    mAllowedNetworkTypesForReasons.clear();
+                    changed = true;
+                }
+            }
+            if (changed) {
+                updateAllowedNetworkTypes(null);
+            }
             return;
         }
 
         logd("SubId" + getSubId() + ",load allowed network types : value = " + result);
-        Map<Integer, Long> oldAllowedNetworkTypes = new HashMap<>(mAllowedNetworkTypesForReasons);
-        mAllowedNetworkTypesForReasons.clear();
+        Map<Integer, Long> oldAllowedNetworkTypes;
+        synchronized (mAllowedNetworkTypesForReasons) {
+            oldAllowedNetworkTypes = new HashMap<>(mAllowedNetworkTypesForReasons);
+            mAllowedNetworkTypesForReasons.clear();
+        }
         try {
             // Format: "REASON=VALUE,REASON2=VALUE2"
             for (String pair : result.trim().split(",")) {
@@ -2525,6 +2538,15 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
 
         for (int key : oldAllowedNetworkTypes.keySet()) {
             notifyAllowedNetworkTypesChanged(key);
+        }
+
+        synchronized (mAllowedNetworkTypesForReasons) {
+            if (!mAllowedNetworkTypesForReasons.equals(oldAllowedNetworkTypes)) {
+                changed = true;
+            }
+        }
+        if (changed) {
+            updateAllowedNetworkTypes(null);
         }
     }
 
