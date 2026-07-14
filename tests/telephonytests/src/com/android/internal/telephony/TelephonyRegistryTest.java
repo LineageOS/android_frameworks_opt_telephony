@@ -1947,6 +1947,98 @@ public class TelephonyRegistryTest extends TelephonyTest {
     }
 
     @Test
+    public void testDefaultSubscriptionChanged_CarrierRoamingNtnModeListener() {
+        // Start with invalid default sub (phoneId = -1)
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX)
+                .when(mSubscriptionManagerService)
+                .getPhoneId(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID);
+        doReturn(0).when(mSubscriptionManagerService).getPhoneId(1);
+
+        int defaultSubId = SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
+        int[] events = {TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_MODE_CHANGED};
+
+        // Register the listener. Since phoneId is -1, it should NOT receive initial callback.
+        mTelephonyRegistry.listenWithEventList(false, false, defaultSubId,
+                mContext.getOpPackageName(), mContext.getAttributionTag(),
+                mTelephonyCallback.callback, events, true);
+        processAllMessages();
+
+        // Verify no callback received yet.
+        assertEquals(0, mTelephonyCallback.invocationCount.get());
+        assertFalse(mCarrierRoamingNtnMode);
+
+        // Mock SubscriptionManager to return active sub info for sub 1 with slot 0
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(0).when(subInfo).getSimSlotIndex();
+        doReturn(subInfo).when(mSubscriptionManager).getActiveSubscriptionInfo(1);
+
+        // Set the state in the registry for sub 1 (phone 0) to true
+        mTelephonyRegistry.notifyCarrierRoamingNtnModeChanged(1, true);
+        processAllMessages();
+
+        // Verify our listener (on default sub) still hasn't received it
+        // (since default sub is still mapped to -1)
+        assertEquals(0, mTelephonyCallback.invocationCount.get());
+        assertFalse(mCarrierRoamingNtnMode);
+
+        // Simulate default subscription change to active sub (subId = 1, phoneId = 0)
+        mContext.sendBroadcast(new Intent(ACTION_DEFAULT_SUBSCRIPTION_CHANGED)
+                .putExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, 1)
+                .putExtra(SubscriptionManager.EXTRA_SLOT_INDEX, 0));
+        processAllMessages();
+
+        // Verify that the catch-up callback WAS received.
+        assertEquals(1, mTelephonyCallback.invocationCount.get());
+        assertTrue(mCarrierRoamingNtnMode);
+    }
+
+    @Test
+    public void testDefaultSubscriptionChanged_CarrierRoamingNtnEligibleListener() {
+        // Start with invalid default sub (phoneId = -1)
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX)
+                .when(mSubscriptionManagerService)
+                .getPhoneId(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID);
+        doReturn(0).when(mSubscriptionManagerService).getPhoneId(1);
+
+        int defaultSubId = SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
+        int[] events = {TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_ELIGIBLE_STATE_CHANGED};
+
+        // Register the listener. Since phoneId is -1, it should NOT receive initial callback.
+        mTelephonyRegistry.listenWithEventList(false, false, defaultSubId,
+                mContext.getOpPackageName(), mContext.getAttributionTag(),
+                mTelephonyCallback.callback, events, true);
+        processAllMessages();
+
+        // Verify no callback received yet.
+        assertEquals(0, mTelephonyCallback.invocationCount.get());
+        assertFalse(mCarrierRoamingNtnEligible);
+
+        // Mock SubscriptionManager to return active sub info for sub 1 with slot 0
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(0).when(subInfo).getSimSlotIndex();
+        doReturn(subInfo).when(mSubscriptionManager).getActiveSubscriptionInfo(1);
+
+        // Set the state in the registry for sub 1 (phone 0) to true
+        mTelephonyRegistry.notifyCarrierRoamingNtnEligibleStateChanged(1, true);
+        processAllMessages();
+
+        // Verify our listener (on default sub) still hasn't received it
+        // (since default sub is still mapped to -1)
+        assertEquals(0, mTelephonyCallback.invocationCount.get());
+        assertFalse(mCarrierRoamingNtnEligible);
+
+        // Simulate default subscription change to active sub (subId = 1, phoneId = 0)
+        mContext.sendBroadcast(new Intent(ACTION_DEFAULT_SUBSCRIPTION_CHANGED)
+                .putExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, 1)
+                .putExtra(SubscriptionManager.EXTRA_SLOT_INDEX, 0));
+        processAllMessages();
+
+        // Verify that the catch-up callback WAS received.
+        assertEquals(1, mTelephonyCallback.invocationCount.get());
+        assertTrue(mCarrierRoamingNtnEligible);
+    }
+
+    @Test
     @EnableFlags(Flags.FLAG_SATELLITE_UPSELL_26Q4)
     public void testNotifySatellitePurchaseModeChanged() {
         int subId = INVALID_SUBSCRIPTION_ID;
