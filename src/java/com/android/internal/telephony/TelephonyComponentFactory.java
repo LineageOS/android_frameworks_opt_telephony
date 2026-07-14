@@ -31,6 +31,7 @@ import android.text.TextUtils;
 import android.util.SparseArray;
 
 import com.android.ims.ImsManager;
+import com.android.internal.os.ClassLoaderFactory;
 import com.android.internal.telephony.data.AccessNetworksManager;
 import com.android.internal.telephony.data.DataNetworkController;
 import com.android.internal.telephony.data.DataProfileManager;
@@ -41,6 +42,7 @@ import com.android.internal.telephony.data.PhoneSwitcher;
 import com.android.internal.telephony.emergency.EmergencyNumberTracker;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.FeatureFlagsImpl;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsExternalCallTracker;
 import com.android.internal.telephony.imsphone.ImsNrSaModeHandler;
 import com.android.internal.telephony.imsphone.ImsPhone;
@@ -61,8 +63,10 @@ import org.xmlpull.v1.XmlPullParserException;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -84,6 +88,7 @@ public class TelephonyComponentFactory {
     private static class InjectedComponents {
         private static final String ATTRIBUTE_JAR = "jar";
         private static final String ATTRIBUTE_PACKAGE = "package";
+        private static final String ATTRIBUTE_SHARED_LIBRARIES = "shared_libraries";
         private static final String TAG_INJECTION = "injection";
         private static final String TAG_COMPONENTS = "components";
         private static final String TAG_COMPONENT = "component";
@@ -95,19 +100,49 @@ public class TelephonyComponentFactory {
         private TelephonyComponentFactory mInjectedInstance;
         private String mPackageName;
         private String mJarPath;
+        private String mSharedLibraries;
 
         /**
-         * @return paths correctly configured to inject.
-         * 1) PackageName and JarPath mustn't be empty.
-         * 2) JarPath is restricted under /system or /product or /system_ext only.
-         * 3) JarPath is on a READ-ONLY partition.
+         * Validate and return the paths configured in the 'jar' attribute.
+         * @return colon-separated validated paths, or null if empty or invalid.
          */
-        private @Nullable String getValidatedPaths() {
-            if (TextUtils.isEmpty(mPackageName) || TextUtils.isEmpty(mJarPath)) {
+        @Nullable
+        private String getValidatedJarPaths() {
+            if (TextUtils.isEmpty(mPackageName)) {
+                return null;
+            }
+            return getValidatedPaths(mJarPath);
+        }
+
+        @Nullable
+        private String getValidatedPaths() {
+            return getValidatedJarPaths();
+        }
+
+        /**
+         * Validate and return the paths configured in the 'shared_libraries' attribute.
+         * @return colon-separated validated paths, or null if empty or invalid.
+         */
+        @Nullable
+        private String getValidatedSharedlibPaths() {
+            return getValidatedPaths(mSharedLibraries);
+        }
+
+        /**
+         * Validate and return the configured paths.
+         * @param paths colon-separated paths to validate.
+         * @return colon-separated validated paths correctly configured to inject.
+         * Validation rules:
+         * 1) Target paths mustn't be empty.
+         * 2) Each path is restricted under /system, /product, or /system_ext only.
+         * 3) Each path is on a READ-ONLY partition.
+         */
+        private @Nullable String getValidatedPaths(String paths) {
+            if (TextUtils.isEmpty(paths)) {
                 return null;
             }
             // filter out invalid paths
-            return Arrays.stream(mJarPath.split(File.pathSeparator))
+            return Arrays.stream(paths.split(File.pathSeparator))
                     .filter(s -> (s.startsWith(SYSTEM) || s.startsWith(PRODUCT)
                             || s.startsWith(SYSTEM_EXT)))
                     .filter(s -> {
@@ -125,6 +160,45 @@ public class TelephonyComponentFactory {
         }
 
         private void makeInjectedInstance() {
+            if (!Flags.telephonyInjectionSharedLibraries()) {
+                makeInjectedInstanceSingleJar();
+                return;
+            }
+
+            String mainJarPath = getValidatedJarPaths();
+            String sharedlibPaths = getValidatedSharedlibPaths();
+            Rlog.d(TAG, "main jar path: " + mainJarPath);
+            Rlog.d(TAG, "shared lib paths: " + sharedlibPaths);
+            if (!TextUtils.isEmpty(mainJarPath)) {
+                try {
+                    // Use ClassLoaderFactory to correctly link dependency JARs as shared libraries,
+                    // which satisfies ART ClassLoaderContext (CLC) verification.
+                    List<ClassLoader> depClassLoaders = new ArrayList<>();
+                    if (!TextUtils.isEmpty(sharedlibPaths)) {
+                        depClassLoaders = Arrays.stream(sharedlibPaths.split(File.pathSeparator))
+                                .distinct()
+                                .map(path -> new PathClassLoader(path,
+                                        ClassLoader.getSystemClassLoader()))
+                                .collect(Collectors.toList());
+                    }
+                    ClassLoader classLoader = ClassLoaderFactory.createClassLoader(
+                            mainJarPath,
+                            null, // librarySearchPath
+                            ClassLoader.getSystemClassLoader(),
+                            ClassLoaderFactory.getPathClassLoaderName(),
+                            depClassLoaders,
+                            null // sharedLibrariesLoadedAfter
+                    );
+                    Class<?> cls = classLoader.loadClass(mPackageName);
+                    mInjectedInstance = (TelephonyComponentFactory)
+                            cls.getDeclaredConstructor().newInstance();
+                } catch (ReflectiveOperationException e) {
+                    Rlog.e(TAG, "injection failed: " + e.getMessage());
+                }
+            }
+        }
+
+        private void makeInjectedInstanceSingleJar() {
             String validatedPaths = getValidatedPaths();
             Rlog.d(TAG, "validated paths: " + validatedPaths);
             if (!TextUtils.isEmpty(validatedPaths)) {
@@ -225,6 +299,8 @@ public class TelephonyComponentFactory {
                     mPackageName = value;
                 } else if (InjectedComponents.ATTRIBUTE_JAR.equals(name)) {
                     mJarPath = value;
+                } else if (InjectedComponents.ATTRIBUTE_SHARED_LIBRARIES.equals(name)) {
+                    mSharedLibraries = value;
                 }
             }
         }
@@ -259,7 +335,8 @@ public class TelephonyComponentFactory {
             mInjectedComponents = new InjectedComponents();
             mInjectedComponents.parseXml(parser);
             mInjectedComponents.makeInjectedInstance();
-            boolean injectSuccessful = !TextUtils.isEmpty(mInjectedComponents.getValidatedPaths());
+            boolean injectSuccessful =
+                    !TextUtils.isEmpty(mInjectedComponents.getValidatedJarPaths());
             Rlog.d(TAG, "Total components injected: " + (injectSuccessful
                     ? mInjectedComponents.mComponentNames.size() : 0));
         }
