@@ -2619,11 +2619,9 @@ public class ImsPhone extends ImsPhoneBase {
                             || (suggestedAction
                                     == SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT)) {
                         suggestedModemAction = suggestedAction;
-                    } else if (mFeatureFlags.addRatRelatedSuggestedActionToImsRegistration()) {
-                        if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_RAT_BLOCK)
-                                || (suggestedAction == SUGGESTED_ACTION_TRIGGER_CLEAR_RAT_BLOCKS)) {
-                            suggestedModemAction = suggestedAction;
-                        }
+                    } else if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_RAT_BLOCK)
+                            || (suggestedAction == SUGGESTED_ACTION_TRIGGER_CLEAR_RAT_BLOCKS)) {
+                        suggestedModemAction = suggestedAction;
                     }
                 }
                 updateImsRegistrationInfo(REGISTRATION_STATE_NOT_REGISTERED,
@@ -2712,11 +2710,9 @@ public class ImsPhone extends ImsPhoneBase {
             if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK)
                     || (suggestedAction == SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT)) {
                 suggestedModemAction = suggestedAction;
-            } else if (mFeatureFlags.addRatRelatedSuggestedActionToImsRegistration()) {
-                if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_RAT_BLOCK)
-                        || (suggestedAction == SUGGESTED_ACTION_TRIGGER_CLEAR_RAT_BLOCKS)) {
-                    suggestedModemAction = suggestedAction;
-                }
+            } else if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_RAT_BLOCK)
+                    || (suggestedAction == SUGGESTED_ACTION_TRIGGER_CLEAR_RAT_BLOCKS)) {
+                suggestedModemAction = suggestedAction;
             }
         }
 

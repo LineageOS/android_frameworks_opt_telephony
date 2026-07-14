@@ -1622,9 +1622,6 @@ public class ImsPhoneTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testUpdateImsRegistrationInfoWithRatSuggestedAction() {
-        doReturn(true).when(mFeatureFlags)
-                .addRatRelatedSuggestedActionToImsRegistration();
-
         mSimulatedCommands.updateImsRegistrationInfo(0, 0, 0, 0, null);
 
         int[] regInfo = mSimulatedCommands.getImsRegistrationInfo();
