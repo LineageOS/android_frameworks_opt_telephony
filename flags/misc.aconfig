@@ -133,3 +133,14 @@ flag {
     bug: "491043769"
     is_exported: true
 }
+
+# OWNER=arunvoddu TARGET=26Q4
+flag {
+    name: "fix_registry_service_null_crash"
+    namespace: "telephony"
+    description: "Harden TelephonyRegistryManager against null service and report anomaly"
+    bug: "409726549"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
