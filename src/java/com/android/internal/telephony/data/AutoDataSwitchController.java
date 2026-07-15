@@ -30,6 +30,7 @@ import static android.telephony.CarrierConfigManager.OpportunisticNetworkSwitchP
 import static android.telephony.SubscriptionManager.DEFAULT_PHONE_INDEX;
 import static android.telephony.SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
 import static android.telephony.SubscriptionManager.INVALID_PHONE_INDEX;
+import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 
 import android.annotation.IntDef;
 import android.annotation.NonNull;
@@ -285,6 +286,7 @@ public class AutoDataSwitchController extends Handler {
      */
     private int mAutoDataSwitchValidationMaxRetry;
 
+    // TODO(b/538150961): Prevent unchecked access to mPhonesSignalStatus.
     /** The signal status of phones, where index corresponds to phone Id. */
     @NonNull
     private PhoneSignalStatus[] mPhonesSignalStatus;
@@ -335,14 +337,16 @@ public class AutoDataSwitchController extends Handler {
             this.mSignalStrength = phone.getSignalStrength();
         }
 
-        /**
-         * @return the current score of this phone. 0 indicates out of service and it will never be
-         * selected as the secondary data candidate.
-         */
-        private int getRatSignalScore() {
-            return isInService(mDataRegState)
-                    ? mPhone.getDataNetworkController().getDataConfigManager()
-                    .getAutoDataSwitchScore(mDisplayInfo, mSignalStrength) : 0;
+        private int getDataRegState() {
+            return mDataRegState;
+        }
+
+        private TelephonyDisplayInfo getDisplayInfo() {
+            return mDisplayInfo;
+        }
+
+        private SignalStrength getSignalStrength() {
+            return mSignalStrength;
         }
 
         /**
@@ -377,7 +381,7 @@ public class AutoDataSwitchController extends Handler {
         @Override
         public String toString() {
             return "{phone " + mPhone.getPhoneId()
-                    + " score=" + getRatSignalScore() + " dataRegState="
+                    + " dataRegState="
                     + NetworkRegistrationInfo.registrationStateToString(mDataRegState)
                     + " " + getUsableState() + " " + mDisplayInfo
                     + " signalStrength=" + mSignalStrength.getLevel()
@@ -839,8 +843,11 @@ public class AutoDataSwitchController extends Handler {
             return INVALID_PHONE_INDEX;
         }
 
-        int defaultScore = mPhonesSignalStatus[ddsPhoneId].getRatSignalScore();
-        int preferredScore = mPhonesSignalStatus[preferredPhoneId].getRatSignalScore();
+        DataConfigManager ddsDataConfigManager = getDdsDataConfigManager();
+        if (ddsDataConfigManager == null) return INVALID_PHONE_INDEX;
+        int defaultScore = calculateRatSignalScoreForPhone(ddsDataConfigManager, ddsPhoneId);
+        int preferredScore =
+                calculateRatSignalScoreForPhone(ddsDataConfigManager, preferredPhoneId);
 
         // Currently on default data subscription
         if (ddsPhoneId == preferredPhoneId) {
@@ -852,7 +859,8 @@ public class AutoDataSwitchController extends Handler {
                     continue;
                 }
 
-                int candidateScore = mPhonesSignalStatus[backupId].getRatSignalScore();
+                int candidateScore =
+                        calculateRatSignalScoreForPhone(ddsDataConfigManager, backupId);
                 if (candidateScore - defaultScore > mScoreTolerance) {
                     return backupId;
                 }
@@ -1222,8 +1230,12 @@ public class AutoDataSwitchController extends Handler {
 
         // Usable states are equal.
         if (isRatSignalStrengthBaseSwitchQualified(baselineState, candidateState)) {
-            int baselineScore = mPhonesSignalStatus[baselineId].getRatSignalScore();
-            int candidateScore = mPhonesSignalStatus[candidateId].getRatSignalScore();
+            DataConfigManager ddsDataConfigManager = getDdsDataConfigManager();
+            if (ddsDataConfigManager == null) return 0;
+            int baselineScore =
+                    calculateRatSignalScoreForPhone(ddsDataConfigManager, baselineId);
+            int candidateScore =
+                    calculateRatSignalScoreForPhone(ddsDataConfigManager, candidateId);
             int diff = candidateScore - baselineScore;
 
             if (diff > mScoreTolerance) {
@@ -1245,6 +1257,34 @@ public class AutoDataSwitchController extends Handler {
         return 0;
     }
 
+    // Returns the DDS's DataConfigManager, or null if unable to retrieve the DDS Phone. This is
+    // highly unlikely to occur on any device that ADSC is enabled on.
+    private @Nullable DataConfigManager getDdsDataConfigManager() {
+        int ddsSubId = mSubscriptionManagerService.getDefaultDataSubId();
+        if (ddsSubId == INVALID_SUBSCRIPTION_ID) {
+            loge("DDS has not been set");
+            return null;
+        }
+        Phone ddsPhone =
+                PhoneFactory.getPhone(
+                        mSubscriptionManagerService.getPhoneId(ddsSubId));
+        if (ddsPhone == null) {
+            loge("DDS is set but Phone cannot be retrieved");
+            return null;
+        }
+        // All following methods are guaranteed non-null.
+        return ddsPhone.getDataNetworkController().getDataConfigManager();
+    }
+
+    // Returns the signal score for phoneId based on the scoring table provided by
+    // ddsDataConfigManager, or 0 if OOS.
+    private int calculateRatSignalScoreForPhone(
+            @NonNull DataConfigManager ddsDataConfigManager, int phoneId) {
+        PhoneSignalStatus status = mPhonesSignalStatus[phoneId];
+        return isInService(status.getDataRegState())
+            ? ddsDataConfigManager
+            .getAutoDataSwitchScore(status.getDisplayInfo(), status.getSignalStrength()) : 0;
+    }
     /**
      * Get internet evaluation base on phone's satellite/terrestrial env.
      * @param phone the target phone
