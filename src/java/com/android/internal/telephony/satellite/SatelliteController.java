@@ -11814,14 +11814,26 @@ public class SatelliteController extends Handler {
      * @return Supported modes {@link SatelliteManager#SatelliteVoiceSupportMode}
      */
     public int getSatelliteVoiceServicePolicyForPlmn(int subId, String plmn) {
-        if (plmn != null) {
-            Map<String, Integer> voiceServicePolicy =
-                    mEntitlementVoiceServicePolicyMapPerCarrier.get(
-                            subId);
-            logd("voice policy available for sub id:" + voiceServicePolicy);
-            if (voiceServicePolicy != null && voiceServicePolicy.containsKey(plmn)
-                    && !plmn.isEmpty()) {
-                return voiceServicePolicy.get(plmn);
+        if (isValidSubscriptionId(subId)) {
+            Map<String, Integer> voiceServicePolicy = isSatelliteEntitlementSupported(subId)
+                    ? mEntitlementVoiceServicePolicyMapPerCarrier.get(subId)
+                    : null;
+            logd("getSatelliteVoiceServicePolicyForPlmn: voiceServicePolicy=" + voiceServicePolicy);
+
+            if (voiceServicePolicy != null && !voiceServicePolicy.isEmpty()) {
+                if (!TextUtils.isEmpty(plmn) && voiceServicePolicy.containsKey(plmn)) {
+                    return voiceServicePolicy.get(plmn);
+                } else if (TextUtils.isEmpty(plmn)) {
+                    int preferredPolicy = SatelliteManager.SATELLITE_VOICE_SUPPORT_RESTRICTED;
+                    for (String plmnKey : voiceServicePolicy.keySet()) {
+                        int policy = voiceServicePolicy.get(plmnKey);
+                        // higher value has higher preference
+                        if (policy > preferredPolicy) {
+                            preferredPolicy = policy;
+                        }
+                    }
+                    return preferredPolicy;
+                }
             }
         }
         return SatelliteManager.SATELLITE_VOICE_SUPPORT_RESTRICTED;
