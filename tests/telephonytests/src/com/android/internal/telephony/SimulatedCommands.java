@@ -293,6 +293,8 @@ public class SimulatedCommands extends BaseCommands
     @Override
     public void queryFacilityLockForApp(String facility, String pin, int serviceClass,
             String appId, Message result) {
+        SimulatedCommandsVerifier.getInstance().queryFacilityLockForApp(facility, pin,
+                serviceClass, appId, result);
         if (facility != null && facility.equals(CommandsInterface.CB_FACILITY_BA_SIM)) {
             if (result != null) {
                 int[] r = new int[1];
