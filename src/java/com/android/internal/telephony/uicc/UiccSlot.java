@@ -133,20 +133,22 @@ public class UiccSlot extends Handler {
             CardState oldState = mCardState.get(ics.mSlotPortMapping.mPortIndex);
             mCardState.put(ics.mSlotPortMapping.mPortIndex, ics.mCardState);
             mIccIds.put(ics.mSlotPortMapping.mPortIndex, ics.iccid);
-            parseAtr(ics.atr);
-            mIsRemovable = isSlotRemovable(slotIndex);
-            // Update supported MEP mode in IccCardStatus if the CardState is present.
             if (ics.mCardState.isCardPresent()) {
+                // CARDSTATE_ABSENT in the SIM_STATUS event is a transition state during slot
+                // switching. Avoid parsing the ATR value as the modem always reports null ATR.
+                parseAtr(ics.atr);
+                // Update supported MEP mode in IccCardStatus if the CardState is present.
                 updateSupportedMepMode(ics.mSupportedMepMode);
             }
-
+            mIsRemovable = isSlotRemovable(slotIndex);
             int radioState = ci.getRadioState();
             if (DBG) {
                 log(phoneId,
                         "update: radioState=" + radioState + " mLastRadioState=" + mLastRadioState
                                 + " on physicalSlotIndex=" + slotIndex
                                 + " portIndex=" + ics.mSlotPortMapping.mPortIndex
-                                + " oldPhoneId=" + oldPhoneId + " phoneId=" + phoneId);
+                                + " oldPhoneId=" + oldPhoneId + " phoneId=" + phoneId
+                                + " oldCardState=" + oldState + " CardState=" + ics.mCardState);
             }
 
             if (absentStateUpdateNeeded(oldState, ics.mSlotPortMapping.mPortIndex)) {
