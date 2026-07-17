@@ -847,6 +847,9 @@ public class SatelliteControllerTest extends TelephonyTest {
     @After
     public void tearDown() throws Exception {
         logd(TAG + " tearDown");
+        if (mSatelliteControllerUT != null) {
+            mSatelliteControllerUT.cleanUp();
+        }
         mSatelliteControllerUT = null;
         SatelliteEnablementController.setInstance(null);
         AutoModeConnectionController.setInstance(null);
