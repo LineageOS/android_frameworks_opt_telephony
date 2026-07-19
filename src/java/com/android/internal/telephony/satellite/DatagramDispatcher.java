@@ -1306,16 +1306,17 @@ public class DatagramDispatcher extends Handler {
                     SatelliteManager.SATELLITE_DATAGRAM_TRANSFER_STATE_SEND_SUCCESS,
                     getPendingMessagesCount(), SATELLITE_RESULT_SUCCESS);
             reportSendSmsCompleted(pendingSms, SATELLITE_RESULT_SUCCESS);
-            if (datagramType == DATAGRAM_TYPE_CHECK_PENDING_INCOMING_SMS) {
-                startMtSmsPollingThrottle();
-                mShouldPollMtSms.set(false);
-            }
         } else {
             // Update send status
             mDatagramController.updateSendStatus(subId, datagramType,
                     SatelliteManager.SATELLITE_DATAGRAM_TRANSFER_STATE_SEND_FAILED,
                     getPendingMessagesCount(), SATELLITE_RESULT_NETWORK_ERROR);
             reportSendSmsCompleted(pendingSms, SATELLITE_RESULT_NETWORK_ERROR);
+        }
+
+        if (datagramType == DATAGRAM_TYPE_CHECK_PENDING_INCOMING_SMS) {
+            startMtSmsPollingThrottle();
+            mShouldPollMtSms.set(false);
         }
 
         if (getPendingMessagesCount() > 0) {
