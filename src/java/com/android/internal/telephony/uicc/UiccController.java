@@ -480,8 +480,7 @@ public class UiccController extends Handler {
      *  it is inactive. */
     public void switchSlots(List<UiccSlotMapping> slotMapping, Message response) {
         logl("switchSlots: " + slotMapping);
-        if (mFeatureFlags.supportSlotSwitching2psim1esimConfig()
-                && mRadioConfig.isGetOrSetSimTypeSupported()) {
+        if (mRadioConfig.isGetOrSetSimTypeSupported()) {
             if (isSimTypeChangeRequest(slotMapping)) {
                 logl("switchSlots: request for physical slot-simtype change");
                 @TelephonyManager.SimType int[] simTypes = new int[mUiccSlots.length];
@@ -1410,8 +1409,7 @@ public class UiccController extends Handler {
         }
         logl("onGetSlotStatusDone: " + status);
 
-        if (mFeatureFlags.supportSlotSwitching2psim1esimConfig()
-                && mRadioConfig.isGetOrSetSimTypeSupported()) {
+        if (mRadioConfig.isGetOrSetSimTypeSupported()) {
             logl("onGetSlotStatusDone: request simType info");
             mRadioConfig.getSimTypeInfo(obtainMessage(EVENT_GET_SIM_TYPE_INFO));
         }

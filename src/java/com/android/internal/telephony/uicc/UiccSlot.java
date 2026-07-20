@@ -44,7 +44,6 @@ import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.FeatureFlags;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.IccCardStatus.CardState;
 import com.android.internal.telephony.uicc.IccSlotStatus.MultipleEnabledProfilesMode;
 import com.android.internal.telephony.uicc.euicc.EuiccCard;
@@ -799,10 +798,8 @@ public class UiccSlot extends Handler {
         pw.println("mEid=" + Rlog.pii(TelephonyUtils.IS_DEBUGGABLE, mEid));
         pw.println("mCardState=" + mCardState);
         pw.println("mSupportedMepMode=" + mSupportedMepMode);
-        if (Flags.supportSlotSwitching2psim1esimConfig()) {
-            pw.println("mActiveSimType=" + mActiveSimType);
-            pw.println("mSupportedSimTypes=" + Arrays.toString(mSupportedSimTypes));
-        }
+        pw.println("mActiveSimType=" + mActiveSimType);
+        pw.println("mSupportedSimTypes=" + Arrays.toString(mSupportedSimTypes));
         if (mUiccCard != null) {
             pw.println("mUiccCard=");
             mUiccCard.dump(fd, pw, args);
@@ -821,10 +818,8 @@ public class UiccSlot extends Handler {
                 + ", MEP=" + isMultipleEnabledProfileSupported() + ", mPortIdxToPhoneId="
                 + mPortIdxToPhoneId + ", mEid=" + Rlog.pii(TelephonyUtils.IS_DEBUGGABLE, mEid)
                 + ", mCardState=" + mCardState + " mSupportedMepMode=" + mSupportedMepMode);
-        if (Flags.supportSlotSwitching2psim1esimConfig()) {
-            sb.append(", mActiveSimType=").append(mActiveSimType);
-            sb.append(", mSupportedSimTypes=").append(Arrays.toString(mSupportedSimTypes));
-        }
+        sb.append(", mActiveSimType=").append(mActiveSimType);
+        sb.append(", mSupportedSimTypes=").append(Arrays.toString(mSupportedSimTypes));
         sb.append("]");
         return sb.toString();
     }

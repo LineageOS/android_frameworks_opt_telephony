@@ -33,7 +33,6 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Message;
 import android.os.SystemProperties;
-import android.platform.test.annotations.EnableFlags;
 import android.preference.PreferenceManager;
 import android.telephony.TelephonyManager;
 import android.telephony.UiccCardInfo;
@@ -46,7 +45,6 @@ import androidx.test.InstrumentationRegistry;
 import androidx.test.filters.SmallTest;
 
 import com.android.internal.telephony.TelephonyTest;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.euicc.EuiccCard;
 
 import org.junit.After;
@@ -783,10 +781,7 @@ public class UiccControllerTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_SUPPORT_SLOT_SWITCHING_2PSIM_1ESIM_CONFIG)
     public void testSwitchSlots_setSimType() throws Exception {
-        // by default feature flag will be false
-        doReturn(true).when(mFeatureFlags).supportSlotSwitching2psim1esimConfig();
         mUiccControllerUT.setUiccSlot(0, mMockSlot);
         doReturn(TelephonyManager.SIM_TYPE_PHYSICAL).when(mMockSlot).getSimType();
         doReturn(true).when(mMockRadioConfig).isGetOrSetSimTypeSupported();
