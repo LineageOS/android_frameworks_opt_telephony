@@ -446,6 +446,48 @@ public class ServiceStateTrackerTest extends TelephonyTest {
     }
 
     @Test
+    public void testDeviceShuttingDownStateOnRadioUnavailable() {
+        // 1. Initially false
+        assertFalse(sst.isDeviceShuttingDown());
+
+        // 2. Trigger shutdown -> becomes true
+        sst.requestShutdown();
+        assertTrue(sst.isDeviceShuttingDown());
+
+        // 3. Trigger radio state change to RADIO_POWER_UNAVAILABLE
+        // The fix ensures mDeviceShuttingDown is NOT reset here!
+        mSimulatedCommands.requestShutdown(null);
+        processAllMessages();
+
+        // 4. Verify it stays TRUE
+        assertTrue(sst.isDeviceShuttingDown());
+    }
+
+    @Test
+    public void testDeviceShuttingDownStateResetsOnDesiredPowerOn() {
+        // 1. Initially false
+        assertFalse(sst.isDeviceShuttingDown());
+
+        // 2. Trigger shutdown -> becomes true
+        sst.requestShutdown();
+        assertTrue(sst.isDeviceShuttingDown());
+
+        // 3. Trigger radio state change to RADIO_POWER_UNAVAILABLE
+        mSimulatedCommands.requestShutdown(null);
+        processAllMessages();
+        assertTrue(sst.isDeviceShuttingDown());
+
+        // 4. Try to turn radio ON.
+        // The fix logic states if mDesiredPowerState == true AND radio is UNAVAILABLE,
+        // we deliberately reset mDeviceShuttingDown to false to allow recovery.
+        sst.setRadioPower(true);
+        processAllMessages();
+
+        // it should now be reset to false
+        assertFalse(sst.isDeviceShuttingDown());
+    }
+
+    @Test
     public void testSetRadioPowerWaitForAllDataDisconnectedShutDown() throws Exception {
         // Set up DSDS environment
         GsmCdmaPhone phone2 = Mockito.mock(GsmCdmaPhone.class);
