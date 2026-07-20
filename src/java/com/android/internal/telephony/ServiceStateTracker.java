@@ -307,8 +307,18 @@ public class ServiceStateTracker extends Handler {
     private CarrierDisplayNameResolver mCdnr;
 
     private boolean mImsRegistrationOnOff = false;
+    /**
+     * Indicates that the device is in a system-level shutdown process.
+     *
+     * This flag becomes true during a system-level shutdown (via {@link #requestShutdown()})
+     * and tells telephony components to ignore SIM detaches to avoid losing default preferences.
+     *
+     * To support dynamic modem shutdown/recovery (where the radio is powered back on while in
+     * the RADIO_POWER_UNAVAILABLE state), this flag is conditionally reset back to false
+     * when a radio power-on is explicitly requested (mDesiredPowerState becomes true).
+     */
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    private boolean mDeviceShuttingDown = false;
+    private volatile boolean mDeviceShuttingDown = false;
     private CarrierDisplayNameData mCarrierDisplayNameData =
             new CarrierDisplayNameData.Builder().build();
     /** Keep track of SPN display rules, so we only broadcast intent if something changes. */
@@ -2519,6 +2529,11 @@ public class ServiceStateTracker extends Handler {
             mRadioPowerLog.log(tmpLog);
         }
 
+        if (mDesiredPowerState && mDeviceShuttingDown
+                && TelephonyManager.RADIO_POWER_UNAVAILABLE == mCi.getRadioState()) {
+            mDeviceShuttingDown = false;
+        }
+
         if (mDesiredPowerState && mDeviceShuttingDown) {
             log("setPowerStateToDesired powering on of radio failed because the device is " +
                     "shutting down");
@@ -2718,7 +2733,6 @@ public class ServiceStateTracker extends Handler {
         switch (mCi.getRadioState()) {
             case TelephonyManager.RADIO_POWER_UNAVAILABLE:
                 handlePollStateInternalForRadioOffOrUnavailable(false);
-                mDeviceShuttingDown = false;
                 pollStateDone();
                 break;
 

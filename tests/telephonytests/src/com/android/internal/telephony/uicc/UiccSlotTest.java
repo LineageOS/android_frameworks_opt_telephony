@@ -623,8 +623,6 @@ public class UiccSlotTest extends TelephonyTest {
         int initialPhoneId = 0;
         int remappedPhoneId = 1;
         int slotIndex = 0;
-
-        doReturn(true).when(mFeatureFlags).slotPortSwitchFailureFix();
         // Set up the initial card status and update the slot with the initial phoneId
         mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
         mIccCardStatus.mSlotPortMapping.mPhysicalSlotIndex = slotIndex;
@@ -650,8 +648,6 @@ public class UiccSlotTest extends TelephonyTest {
         int remappedPhoneId = 1;
         int slotIndex = 0;
         int portIndex = 0;
-
-        doReturn(true).when(mFeatureFlags).slotPortSwitchFailureFix();
         // Active card with an initial phoneId using an IccCardStatus update.
         mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
         mIccCardStatus.mSlotPortMapping.mPhysicalSlotIndex = slotIndex;

@@ -146,16 +146,13 @@ public class UiccSlot extends Handler {
                         "update: radioState=" + radioState + " mLastRadioState=" + mLastRadioState
                                 + " on physicalSlotIndex=" + slotIndex
                                 + " portIndex=" + ics.mSlotPortMapping.mPortIndex
-                                + " oldPhoneId=" + oldPhoneId + " phoneId=" + phoneId
-                                + " slotPortSwitchFailureFix="
-                                + mFeatureFlags.slotPortSwitchFailureFix());
+                                + " oldPhoneId=" + oldPhoneId + " phoneId=" + phoneId);
             }
 
             if (absentStateUpdateNeeded(oldState, ics.mSlotPortMapping.mPortIndex)) {
                 updateCardStateAbsent(ci.getRadioState(), phoneId,
                         ics.mSlotPortMapping.mPortIndex);
-            } else if (mFeatureFlags.slotPortSwitchFailureFix()
-                    && oldPhoneId != INVALID_PHONE_ID && oldPhoneId != phoneId) {
+            } else if (oldPhoneId != INVALID_PHONE_ID && oldPhoneId != phoneId) {
                 log("update IccSlotStatus: phoneId is remapped for the port but"
                         + " CARDSTATE_ABSENT is not received. Handle port disposal to"
                         + " avoid stale phoneId and port mapping");
@@ -237,9 +234,7 @@ public class UiccSlot extends Handler {
                     log(phoneId, "update: oldCardState=" + oldState + " CardState=" + iss.cardState
                             + " on slotIndex=" + slotIndex + " isPortActive="
                             + iss.mSimPortInfos[i].mPortActive + " oldPhoneId=" + oldPhoneId
-                            + " phoneId=" + phoneId
-                            + " slotPortSwitchFailureFix="
-                            + mFeatureFlags.slotPortSwitchFailureFix());
+                            + " phoneId=" + phoneId);
                 }
                 if (!iss.mSimPortInfos[i].mPortActive) {
                     // TODO: (b/79432584) evaluate whether should broadcast card state change
@@ -258,8 +253,7 @@ public class UiccSlot extends Handler {
                                 ci[phoneId].getRadioState() :
                                 TelephonyManager.RADIO_POWER_UNAVAILABLE;
                         updateCardStateAbsent(radioState, phoneId, i);
-                    } else if (mFeatureFlags.slotPortSwitchFailureFix()
-                            && oldPhoneId != INVALID_PHONE_ID && oldPhoneId != phoneId) {
+                    } else if (oldPhoneId != INVALID_PHONE_ID && oldPhoneId != phoneId) {
                         log("update IccSlotStatus: phoneId is remapped for the port but"
                                 + " CARDSTATE_ABSENT is not received. Handle port disposal to"
                                 + " avoid stale phoneId and port mapping");
