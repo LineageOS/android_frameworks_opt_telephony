@@ -10980,6 +10980,33 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testGetAllPlmnSetReturnsCopy() {
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        Set<String> testPlmns = new HashSet<>(Arrays.asList("123456", "234567"));
+        mSharedPreferences.edit().putStringSet(
+                SatelliteController.CARRIER_ROAMING_NTN_ALL_SATELLITE_PLMN_SET_KEY, testPlmns).commit();
+
+        Set<String> firstCallSet = mSatelliteControllerUT.getAllPlmnSet();
+        assertNotNull(firstCallSet);
+        System.out.println("JetskiDebug: firstCallSet=" + firstCallSet + ", identity=" + System.identityHashCode(firstCallSet));
+
+        // Modify the returned set
+        int originalSize = firstCallSet.size();
+        firstCallSet.add("999999");
+        System.out.println("JetskiDebug: firstCallSet after add=" + firstCallSet + ", identity=" + System.identityHashCode(firstCallSet));
+
+        // Call it again
+        Set<String> secondCallSet = mSatelliteControllerUT.getAllPlmnSet();
+        System.out.println("JetskiDebug: secondCallSet=" + secondCallSet + ", identity=" + System.identityHashCode(secondCallSet));
+
+        org.junit.Assert.assertNotSame("Should return different instances", firstCallSet, secondCallSet);
+
+        // Verify the second set does not contain the modification
+        assertFalse("Second set should not contain modified element", secondCallSet.contains("999999"));
+        assertEquals(originalSize, secondCallSet.size());
+    }
+
+    @Test
     public void testUserRestrictionFlow_AutoConnect() {
         doTestUserRestrictionFlow(CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
     }
