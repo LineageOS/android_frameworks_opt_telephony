@@ -31,7 +31,6 @@ import static org.mockito.Mockito.verify;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Message;
-import android.platform.test.annotations.EnableFlags;
 import android.telephony.TelephonyManager;
 
 import androidx.test.filters.SmallTest;
@@ -39,7 +38,6 @@ import androidx.test.filters.SmallTest;
 import com.android.internal.telephony.CommandsInterface;
 import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.TelephonyTest;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.IccCardStatus.CardState;
 
 import org.junit.After;
@@ -588,7 +586,6 @@ public class UiccSlotTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_SUPPORT_SLOT_SWITCHING_2PSIM_1ESIM_CONFIG)
     public void testSimTypeInfo() {
         assertEquals(TelephonyManager.SIM_TYPE_UNKNOWN, mUiccSlot.getSimType());
         assertArrayEquals(new int[]{TelephonyManager.SIM_TYPE_UNKNOWN},
