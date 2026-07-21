@@ -19,16 +19,22 @@ package com.android.internal.telephony;
 import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.app.AppOpsManager;
 import android.os.AsyncResult;
 import android.os.Message;
 import android.testing.AndroidTestingRunner;
@@ -46,6 +52,9 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
@@ -183,4 +192,72 @@ public class IccSmsInterfaceManagerTest extends TelephonyTest {
         verify(mSmsDispatchersController).sendRawPdu(eq("callingPackage"), eq(0),
                 eq("1234"), eq("5678"), eq(pdu), isNull(), isNull(), eq(0));
     }
+
+    @Test
+    public void testCopyMessageToIccEf_withoutPermission_throwsSecurityException() {
+        mContextFixture.removeCallingOrSelfPermission(
+                android.Manifest.permission.ACCESS_MESSAGES_ON_ICC);
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.RECEIVE_SMS);
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.SEND_SMS);
+
+        assertThrows(SecurityException.class, () ->
+                mIccSmsInterfaceManager.copyMessageToIccEf("callingPackage",
+                        1, new byte[]{0x00}, new byte[]{0x00})
+        );
+    }
+
+    @Test
+    public void testCopyMessageToIccEf_withPermission_success() throws Exception {
+        mContextFixture.addCallingOrSelfPermission(
+                android.Manifest.permission.ACCESS_MESSAGES_ON_ICC);
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.RECEIVE_SMS);
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.SEND_SMS);
+
+        doReturn(AppOpsManager.MODE_ALLOWED).when(mAppOpsManager).noteOp(
+                eq(AppOpsManager.OPSTR_WRITE_ICC_SMS), anyInt(), anyString());
+
+        CountDownLatch writeSmsLatch = new CountDownLatch(1);
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean result = new AtomicBoolean(false);
+        AtomicReference<Exception> exceptionRef = new AtomicReference<>();
+
+        // Spy on inherited mSimulatedCommands to mock writeSmsToSim and return success response
+        mSimulatedCommands = spy(mSimulatedCommands);
+        mPhone.mCi = mSimulatedCommands;
+        doAnswer(invocation -> {
+            Message msg = invocation.getArgument(3);
+            AsyncResult.forMessage(msg, null, null);
+            msg.sendToTarget();
+            writeSmsLatch.countDown();
+            return null;
+        }).when(mSimulatedCommands).writeSmsToSim(
+                anyInt(), anyString(), anyString(), any(Message.class));
+
+        Thread thread = new Thread(() -> {
+            try {
+                boolean success = mIccSmsInterfaceManager.copyMessageToIccEf("callingPackage",
+                        1, new byte[]{0x00}, new byte[]{0x00});
+                result.set(success);
+            } catch (Exception e) {
+                // Capture exception to fail test on main thread
+                exceptionRef.set(e);
+            } finally {
+                latch.countDown();
+            }
+        });
+        thread.start();
+
+        assertTrue("writeSmsLatch.await should be true",
+                writeSmsLatch.await(5, TimeUnit.SECONDS));
+        processAllMessages();
+
+        assertTrue("latch.await should be true", latch.await(5, TimeUnit.SECONDS));
+
+        if (exceptionRef.get() != null) {
+            fail("Exception thrown on test thread: " + exceptionRef.get().getMessage());
+        }
+
+        assertTrue("copyMessageToIccEf should return true", result.get());
+    }
+
 }

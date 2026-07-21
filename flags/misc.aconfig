@@ -125,3 +125,11 @@ flag {
   bug: "515610758"
 }
 
+# OWNER=aleksandermj TARGET=27Q1
+flag {
+    name: "allow_unsupported_modem_activity_info"
+    namespace: "telephony"
+    description: "Don't assume modem activity info is supported by the radio HAL."
+    bug: "491043769"
+    is_exported: true
+}

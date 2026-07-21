@@ -6652,7 +6652,8 @@ public class SatelliteController extends Handler {
 
     private void setCarrierRoamingNtnAllSatellitePlmnSet(Set<String> allSatellitePlmnSet) {
         synchronized (mCarrierRoamingNtnAllSatellitePlmnSetLock) {
-            mCarrierRoamingNtnAllSatellitePlmnSet = allSatellitePlmnSet;
+            mCarrierRoamingNtnAllSatellitePlmnSet = (allSatellitePlmnSet == null) ? null
+                    : new HashSet<>(allSatellitePlmnSet);
         }
     }
 
@@ -6662,7 +6663,7 @@ public class SatelliteController extends Handler {
             if (mCarrierRoamingNtnAllSatellitePlmnSet != null) {
                 plogd("getCarrierRoamingNtnAllSatellitePlmnSetFromStorage: "
                         + mCarrierRoamingNtnAllSatellitePlmnSet);
-                return mCarrierRoamingNtnAllSatellitePlmnSet;
+                return new HashSet<>(mCarrierRoamingNtnAllSatellitePlmnSet);
             }
         }
 
@@ -6682,7 +6683,7 @@ public class SatelliteController extends Handler {
 
             setCarrierRoamingNtnAllSatellitePlmnSet(allSatellitePlmnSet);
             plogd("getCarrierRoamingNtnAllSatellitePlmnSetFromStorage: " + allSatellitePlmnSet);
-            return allSatellitePlmnSet;
+            return new HashSet<>(allSatellitePlmnSet);
         }
     }
 
