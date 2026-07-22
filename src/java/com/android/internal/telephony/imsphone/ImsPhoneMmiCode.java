@@ -745,7 +745,6 @@ public final class ImsPhoneMmiCode extends Handler implements MmiCode {
      *       " # 31 # [called number] SEND "
      */
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    @VisibleForTesting
     public boolean isTemporaryModeCLIR() {
         return mSc != null && mSc.equals(SC_CLIR)
                 && mDialingNumber != null && (isActivate() || isDeactivate());
