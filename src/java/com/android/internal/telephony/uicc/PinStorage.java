@@ -53,7 +53,6 @@ import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.WorkSource;
 import android.provider.Settings;
-import android.security.Flags;
 import android.security.keystore.KeyGenParameterSpec;
 import android.telephony.AnomalyReporter;
 import android.telephony.CarrierConfigManager;
@@ -293,12 +292,10 @@ public class PinStorage extends Handler {
             mKeyStore = initializeKeyStore();
             mLongTermSecretKey = initializeSecretKey(
                     alias, /*createIfAbsent=*/ true);
-            if (Flags.autoSimPinManagement()) {
-                mRebootPersistentSecretKey = initializeSecretKey(
-                        KEYSTORE_ALIAS_CROSS_REBOOT, /*createIfAbsent=*/ true);
-                mPlatformPinsSecretKey = initializeSecretKey(
-                        KEYSTORE_ALIAS_PLATFORM_MANAGED, /*createIfAbsent=*/ true);
-            }
+            mRebootPersistentSecretKey = initializeSecretKey(
+                    KEYSTORE_ALIAS_CROSS_REBOOT, /*createIfAbsent=*/ true);
+            mPlatformPinsSecretKey = initializeSecretKey(
+                    KEYSTORE_ALIAS_PLATFORM_MANAGED, /*createIfAbsent=*/ true);
             // If the device is not secured or is unlocked, we can start logic. Otherwise we
             // need to wait for the device to be unlocked and store any temporary PIN in RAM.
             if (!mIsDeviceSecure || !mIsDeviceLocked) {
@@ -314,10 +311,6 @@ public class PinStorage extends Handler {
     }
 
     private void changeKeyguardListenerIfNecessary() {
-        if (!Flags.autoSimPinManagement()) {
-            return;
-        }
-
         synchronized (this) {
             KeyguardManager keyguardManager = mContext.getSystemService(KeyguardManager.class);
 
@@ -335,13 +328,6 @@ public class PinStorage extends Handler {
     }
 
     private void loadPlatformManagedIccids() {
-        if (!Flags.autoSimPinManagement()) {
-            // It is possible that the flag was on and a SIM was opted-into the feature and then
-            // the flag was turned off. In that case, behave as if the SIM was not opted into
-            // the feature.
-            return;
-        }
-
         synchronized (this) {
             mPlatformManagedIccids.addAll(deserializeIccids(
                     mContext.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE)
@@ -471,7 +457,7 @@ public class PinStorage extends Handler {
             }
          }
 
-        if (Flags.autoSimPinManagement() && includePlatformManagedPins) {
+        if (includePlatformManagedPins) {
             PlatformManagedPin platformManagedPin = readPlatformManagedPin(iccid);
             if (platformManagedPin != null) {
                 return platformManagedPin.pin;
@@ -490,7 +476,7 @@ public class PinStorage extends Handler {
      * false otherwise.
      */
     public synchronized boolean isPinPlatformManaged(String iccid) {
-        if (!validateIccid(iccid) || !Flags.autoSimPinManagement()) {
+        if (!validateIccid(iccid)) {
             return false;
         }
 
@@ -504,10 +490,6 @@ public class PinStorage extends Handler {
      * and the old PIN needs to be restored to the SIM card.
      */
     public synchronized boolean storePlatformManagedPin(int slotId, String pin, String oldPin) {
-        if (!Flags.autoSimPinManagement()) {
-            return false;
-        }
-
         String iccid = getIccid(slotId);
 
         if (!validateSlotId(slotId) || !validateIccid(iccid) || !validatePin(pin)
@@ -541,7 +523,7 @@ public class PinStorage extends Handler {
     public synchronized boolean clearPlatformManagedPin(int slotId) {
         String iccid = getIccid(slotId);
 
-        if (!validateSlotId(slotId) || !validateIccid(iccid) || !Flags.autoSimPinManagement()) {
+        if (!validateSlotId(slotId) || !validateIccid(iccid)) {
             return false;
         }
 
@@ -563,7 +545,7 @@ public class PinStorage extends Handler {
      * @return The old PIN passed into the {@code storePin} method.
      */
     public synchronized String getOldPin(String iccid) {
-        if (!validateIccid(iccid) || !Flags.autoSimPinManagement()) {
+        if (!validateIccid(iccid)) {
             return "";
         }
 
@@ -965,11 +947,9 @@ public class PinStorage extends Handler {
             }
             case TelephonyManager.SIM_STATE_PUK_REQUIRED:
                 // In case a platform-managed PIN got to this state, clear it.
-                if (Flags.autoSimPinManagement()) {
-                    // TODO: Add metrics about how often we got the PIN wrong for a platform-managed
-                    // SIM and it got to the PUK_REQUIRED state (should never happen).
-                    clearPlatformManagedPin(slotId);
-                }
+                // TODO(b/532606163): Add metrics about how often we got the PIN wrong for a
+                // platform-managed SIM and it got to the PUK_REQUIRED state (should never happen).
+                clearPlatformManagedPin(slotId);
             case TelephonyManager.SIM_STATE_PERM_DISABLED:
             case TelephonyManager.SIM_STATE_CARD_IO_ERROR:
                 // These states indicate that the SIM card will need a manual PIN verification.
