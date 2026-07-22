@@ -25,9 +25,9 @@ import static org.mockito.ArgumentMatchers.anyFloat;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import android.annotation.NonNull;
 import android.content.Context;
@@ -90,39 +90,41 @@ public class TelephonyCountryDetectorTest extends TelephonyTest {
     private ArgumentCaptor<ConnectivityManager.NetworkCallback> mNetworkCallbackCaptor;
 
     private LocaleTracker[] mLocaleTrackers;
+    private HandlerThread mHandlerThread;
     private Looper mLooper;
+    private AutoCloseable mAutoCloseable;
     private NetworkCapabilities mNetworkCapabilities;
     private TestTelephonyCountryDetector mCountryDetectorUT;
 
     @Before
     public void setUp() throws Exception {
         super.setUp(getClass().getSimpleName());
-        MockitoAnnotations.initMocks(this);
+        mAutoCloseable = MockitoAnnotations.openMocks(this);
         logd(TAG + " Setup!");
 
-        HandlerThread handlerThread = new HandlerThread("CountryDetectorTest");
-        handlerThread.start();
-        mLooper = handlerThread.getLooper();
+        mHandlerThread = new HandlerThread("CountryDetectorTest");
+        mHandlerThread.start();
+        mLooper = mHandlerThread.getLooper();
         mTestableLooper = new TestableLooper(mLooper);
 
         mLocaleTrackers = new LocaleTracker[]{mMockLocaleTracker, mMockLocaleTracker2};
         replaceInstance(PhoneFactory.class, "sMadeDefaults", null, true);
         replaceInstance(PhoneFactory.class, "sPhones", null, new Phone[] {mPhone, mPhone2});
-        when(mPhone.getServiceStateTracker()).thenReturn(mSST);
-        when(mPhone.getPhoneId()).thenReturn(0);
-        when(mSST.getLocaleTracker()).thenReturn(mMockLocaleTracker);
-        when(mMockLocaleTracker.getCurrentCountry()).thenReturn("");
-        when(mPhone2.getServiceStateTracker()).thenReturn(mSST2);
-        when(mPhone2.getPhoneId()).thenReturn(1);
-        when(mSST2.getLocaleTracker()).thenReturn(mMockLocaleTracker2);
-        when(mMockLocaleTracker2.getCurrentCountry()).thenReturn("");
+        doReturn(mSST).when(mPhone).getServiceStateTracker();
+        doReturn(0).when(mPhone).getPhoneId();
+        doReturn(mMockLocaleTracker).when(mSST).getLocaleTracker();
+        doReturn("").when(mMockLocaleTracker).getCurrentCountry();
+        doReturn(mSST2).when(mPhone2).getServiceStateTracker();
+        doReturn(1).when(mPhone2).getPhoneId();
+        doReturn(mMockLocaleTracker2).when(mSST2).getLocaleTracker();
+        doReturn("").when(mMockLocaleTracker2).getCurrentCountry();
 
         mNetworkCapabilities = new NetworkCapabilities();
         mNetworkCapabilities.setTransportType(NetworkCapabilities.TRANSPORT_WIFI, true);
         mNetworkCapabilities.setCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET, true);
         mNetworkCapabilities.setCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED, true);
 
-        when(mLocationManager.getProviders(true)).thenReturn(Arrays.asList("TEST_PROVIDER"));
+        doReturn(Arrays.asList("TEST_PROVIDER")).when(mLocationManager).getProviders(true);
 
         mCountryDetectorUT = new TestTelephonyCountryDetector(
                 mLooper, mContext, mLocationManager, mConnectivityManager, mMockFeatureFlags);
@@ -145,6 +147,15 @@ public class TelephonyCountryDetectorTest extends TelephonyTest {
             mLooper.quit();
             mLooper = null;
         }
+        if (mHandlerThread != null) {
+            mHandlerThread.quitSafely();
+            mHandlerThread = null;
+        }
+        if (mAutoCloseable != null) {
+            mAutoCloseable.close();
+            mAutoCloseable = null;
+        }
+        replaceInstance(TelephonyCountryDetector.class, "sInstance", null, null);
         super.tearDown();
         Log.d(TAG, "tearDown");
     }
@@ -153,7 +164,7 @@ public class TelephonyCountryDetectorTest extends TelephonyTest {
     public void testGetInstance() {
         clearInvocations(mLocationManager);
         clearInvocations(mConnectivityManager);
-        when(mMockLocaleTracker.getCurrentCountry()).thenReturn("US");
+        doReturn("US").when(mMockLocaleTracker).getCurrentCountry();
         TelephonyCountryDetector inst1 = TelephonyCountryDetector
                 .getInstance(mContext, mMockFeatureFlags);
         TelephonyCountryDetector inst2 = TelephonyCountryDetector
@@ -170,36 +181,36 @@ public class TelephonyCountryDetectorTest extends TelephonyTest {
     @Test
     public void testGetCurrentNetworkCountryIso() {
         // No ServiceStateTracker
-        when(mPhone.getServiceStateTracker()).thenReturn(null);
-        when(mPhone2.getServiceStateTracker()).thenReturn(null);
+        doReturn(null).when(mPhone).getServiceStateTracker();
+        doReturn(null).when(mPhone2).getServiceStateTracker();
         assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().isEmpty());
 
         // No LocaleTracker
-        when(mPhone.getServiceStateTracker()).thenReturn(mSST);
-        when(mSST.getLocaleTracker()).thenReturn(null);
-        when(mPhone2.getServiceStateTracker()).thenReturn(mSST2);
-        when(mSST2.getLocaleTracker()).thenReturn(null);
+        doReturn(mSST).when(mPhone).getServiceStateTracker();
+        doReturn(null).when(mSST).getLocaleTracker();
+        doReturn(mSST2).when(mPhone2).getServiceStateTracker();
+        doReturn(null).when(mSST2).getLocaleTracker();
         assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().isEmpty());
 
         // LocaleTracker returns invalid country
-        when(mSST.getLocaleTracker()).thenReturn(mMockLocaleTracker);
-        when(mMockLocaleTracker.getCurrentCountry()).thenReturn("1234");
-        when(mSST2.getLocaleTracker()).thenReturn(mMockLocaleTracker2);
-        when(mMockLocaleTracker2.getCurrentCountry()).thenReturn("");
+        doReturn(mMockLocaleTracker).when(mSST).getLocaleTracker();
+        doReturn("1234").when(mMockLocaleTracker).getCurrentCountry();
+        doReturn(mMockLocaleTracker2).when(mSST2).getLocaleTracker();
+        doReturn("").when(mMockLocaleTracker2).getCurrentCountry();
         assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().isEmpty());
 
         // LocaleTracker of phone 2 returns valid country
-        when(mMockLocaleTracker2.getCurrentCountry()).thenReturn("US");
+        doReturn("US").when(mMockLocaleTracker2).getCurrentCountry();
         assertEquals(1, mCountryDetectorUT.getCurrentNetworkCountryIso().size());
         assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().contains("US"));
 
         // Phone 1 is also in US
-        when(mMockLocaleTracker.getCurrentCountry()).thenReturn("US");
+        doReturn("US").when(mMockLocaleTracker).getCurrentCountry();
         assertEquals(1, mCountryDetectorUT.getCurrentNetworkCountryIso().size());
         assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().contains("US"));
 
         // Phone 1 is in US and Phone 2 is in CA
-        when(mMockLocaleTracker.getCurrentCountry()).thenReturn("CA");
+        doReturn("CA").when(mMockLocaleTracker).getCurrentCountry();
         assertEquals(2, mCountryDetectorUT.getCurrentNetworkCountryIso().size());
         assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().contains("US"));
         assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().contains("CA"));
@@ -488,7 +499,10 @@ public class TelephonyCountryDetectorTest extends TelephonyTest {
     }
 
     private void sendNetworkCountryCodeChanged(String countryCode, @NonNull Phone phone) {
-        when(mLocaleTrackers[phone.getPhoneId()].getCurrentCountry()).thenReturn(countryCode);
+        // Extract phoneId to a local variable before stubbing to prevent evaluating
+        // a mock call inside doReturn().when()
+        int phoneId = phone.getPhoneId();
+        doReturn(countryCode).when(mLocaleTrackers[phoneId]).getCurrentCountry();
         mCountryDetectorUT.onNetworkCountryCodeChanged(phone, countryCode);
         mTestableLooper.processAllMessages();
     }
