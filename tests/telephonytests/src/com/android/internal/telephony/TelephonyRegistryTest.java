@@ -167,6 +167,14 @@ public class TelephonyRegistryTest extends TelephonyTest {
         READ_PHONE_STATE_EVENTS.add(TelephonyCallback.EVENT_CALL_FORWARDING_INDICATOR_CHANGED);
         READ_PHONE_STATE_EVENTS.add(TelephonyCallback.EVENT_MESSAGE_WAITING_INDICATOR_CHANGED);
         READ_PHONE_STATE_EVENTS.add(TelephonyCallback.EVENT_EMERGENCY_NUMBER_LIST_CHANGED);
+        READ_PHONE_STATE_EVENTS.add(
+                TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_MODE_CHANGED);
+        READ_PHONE_STATE_EVENTS.add(
+                TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_ELIGIBLE_STATE_CHANGED);
+        READ_PHONE_STATE_EVENTS.add(
+                TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_AVAILABLE_SERVICES_CHANGED);
+        READ_PHONE_STATE_EVENTS.add(
+                TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_SIGNAL_STRENGTH_CHANGED);
     }
 
     // All events contribute to TelephonyRegistry#isPrecisePhoneStatePermissionRequired
