@@ -76,3 +76,13 @@ flag {
     }
 }
 
+# OWNER=jdyou TARGET=26Q4
+flag {
+    name: "ignore_ecbm_exit_on_second_emergency_call"
+    namespace: "telephony"
+    description: "Ensures domain selection is executed properly for a second emergency call dialed during an active emergency call in ECBM."
+    bug: "535544582"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
