@@ -103,4 +103,102 @@ public class IccUtilsTest {
         assertThat(IccUtils.adnStringFieldToString(result, 0, result.length))
                 .isEqualTo(alphaTag);
     }
+
+    @Test
+    public void testGetFormattedAid() {
+        assertThat(IccUtils.getFormattedAid("a0000005591010")).isEqualTo(UiccConstants.AID_ISDR);
+        assertThat(IccUtils.getFormattedAid("A0000005591010")).isEqualTo(UiccConstants.AID_ISDR);
+        assertThat(IccUtils.getFormattedAid("  a0000005591010  "))
+                .isEqualTo(UiccConstants.AID_ISDR);
+        assertThat(IccUtils.getFormattedAid("  A0000005591010  "))
+                .isEqualTo(UiccConstants.AID_ISDR);
+
+        // Suffix bypass / root normalization checks
+        assertThat(IccUtils.getFormattedAid(UiccConstants.AID_ISDR + "FFFF"))
+                .isEqualTo(UiccConstants.AID_ISDR);
+        assertThat(IccUtils.getFormattedAid("  " + UiccConstants.AID_ISDR.toLowerCase() + "ffff  "))
+                .isEqualTo(UiccConstants.AID_ISDR);
+        assertThat(IccUtils.getFormattedAid(UiccConstants.AID_ARAM + "1234"))
+                .isEqualTo(UiccConstants.AID_ARAM);
+        assertThat(IccUtils.getFormattedAid(UiccConstants.AID_ARAD + "ABCD"))
+                .isEqualTo(UiccConstants.AID_ARAD);
+        assertThat(IccUtils.getFormattedAid(UiccConstants.AID_ISD + "9999"))
+                .isEqualTo(UiccConstants.AID_ISD);
+        assertThat(IccUtils.getFormattedAid(UiccConstants.AID_PKCS15 + "5678"))
+                .isEqualTo(UiccConstants.AID_PKCS15);
+
+        assertThat(IccUtils.getFormattedAid(null)).isEqualTo(UiccConstants.AID_DEFAULT);
+        assertThat(IccUtils.getFormattedAid("")).isEqualTo(UiccConstants.AID_DEFAULT);
+        assertThat(IccUtils.getFormattedAid("   ")).isEqualTo(UiccConstants.AID_DEFAULT);
+    }
+
+    @Test
+    public void testIsEitherPrefixMatch() {
+        assertThat(IccUtils.isEitherPrefixMatch("A0000005591010", UiccConstants.AID_ISDR)).isTrue();
+        assertThat(IccUtils.isEitherPrefixMatch(UiccConstants.AID_ISDR, "A0000005591010")).isTrue();
+        assertThat(IccUtils.isEitherPrefixMatch("A0000005599999", UiccConstants.AID_ISDR))
+                .isFalse();
+        assertThat(IccUtils.isEitherPrefixMatch((String) null, UiccConstants.AID_ISDR)).isFalse();
+
+        byte[] prefixBytes = new byte[] {(byte) 0xA0, 0x00, 0x00, 0x05, 0x59, 0x10, 0x10};
+        assertThat(IccUtils.isEitherPrefixMatch(prefixBytes, UiccConstants.AID_ISDR_BYTES))
+                .isTrue();
+        assertThat(IccUtils.isEitherPrefixMatch(UiccConstants.AID_ISDR_BYTES, prefixBytes))
+                .isTrue();
+    }
+
+    @Test
+    public void testIsRestrictedAid() {
+        assertThat(IccUtils.isRestrictedAid(UiccConstants.AID_ISDR)).isTrue();
+        assertThat(IccUtils.isRestrictedAid(UiccConstants.AID_ISDR + "FFFF")).isTrue();
+        assertThat(IccUtils.isRestrictedAid("A0000005591010")).isTrue(); // Prefix match
+        assertThat(IccUtils.isRestrictedAid("A0000005599999")).isFalse();
+        assertThat(IccUtils.isRestrictedAid("")).isTrue();
+        assertThat(IccUtils.isRestrictedAid((String) null)).isTrue();
+
+        byte[] prefixBytes = new byte[] {(byte) 0xA0, 0x00, 0x00, 0x05, 0x59, 0x10, 0x10};
+        assertThat(IccUtils.isRestrictedAid(prefixBytes)).isTrue();
+        byte[] nonMatchingBytes =
+                new byte[] {(byte) 0xA0, 0x00, 0x00, 0x05, 0x59, (byte) 0xFF, 0x10};
+        assertThat(IccUtils.isRestrictedAid(nonMatchingBytes)).isFalse();
+        assertThat(IccUtils.isRestrictedAid((byte[]) null)).isTrue();
+        assertThat(IccUtils.isRestrictedAid(new byte[0])).isTrue();
+    }
+
+    @Test
+    public void testGetFormattedAid_normalAid_returnsFormattedAid() {
+        assertThat(IccUtils.getFormattedAid("  a0000000041010  ")).isEqualTo("A0000000041010");
+        assertThat(IccUtils.getFormattedAid("A000000151000000")).isEqualTo("A000000151000000");
+    }
+
+    @Test
+    public void testUiccConstantsAidsAreUppercase() {
+        verifyIsUppercase(UiccConstants.AID_DEFAULT);
+        verifyIsUppercase(UiccConstants.AID_ISD);
+        verifyIsUppercase(UiccConstants.AID_ISDR);
+        verifyIsUppercase(UiccConstants.AID_ARAM);
+        verifyIsUppercase(UiccConstants.AID_ARAD);
+        verifyIsUppercase(UiccConstants.AID_PKCS15);
+    }
+
+    @Test
+    public void testUiccConstantsBytesAndStringsMatch() {
+        assertThat(IccUtils.bytesToHexString(UiccConstants.AID_DEFAULT_BYTES))
+                .isEqualTo(UiccConstants.AID_DEFAULT);
+        assertThat(IccUtils.bytesToHexString(UiccConstants.AID_ISDR_BYTES))
+                .isEqualTo(UiccConstants.AID_ISDR);
+        assertThat(IccUtils.bytesToHexString(UiccConstants.AID_ISD_BYTES))
+                .isEqualTo(UiccConstants.AID_ISD);
+        assertThat(IccUtils.bytesToHexString(UiccConstants.AID_ARAM_BYTES))
+                .isEqualTo(UiccConstants.AID_ARAM);
+        assertThat(IccUtils.bytesToHexString(UiccConstants.AID_ARAD_BYTES))
+                .isEqualTo(UiccConstants.AID_ARAD);
+        assertThat(IccUtils.bytesToHexString(UiccConstants.AID_PKCS15_BYTES))
+                .isEqualTo(UiccConstants.AID_PKCS15);
+    }
+
+    private void verifyIsUppercase(String str) {
+        assertThat(str).isNotNull();
+        assertThat(str.toUpperCase(java.util.Locale.ROOT)).isEqualTo(str);
+    }
 }

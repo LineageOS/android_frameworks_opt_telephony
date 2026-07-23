@@ -672,4 +672,27 @@ public class UiccSlotTest extends TelephonyTest {
         verify(mUiccController).updateSimState(
                 initialPhoneId, IccCardConstants.State.ABSENT, null);
     }
+
+    @Test
+    @SmallTest
+    public void testUpdateIccCardStatusAbsentDoesNotClearIsEuicc() {
+        IccSlotStatus iss = new IccSlotStatus();
+        IccSimPortInfo simPortInfo = new IccSimPortInfo();
+        simPortInfo.mPortActive = true;
+        simPortInfo.mLogicalSlotIndex = 0;
+        simPortInfo.mIccId = "fake-iccid";
+        iss.mSimPortInfos = new IccSimPortInfo[] {simPortInfo};
+        iss.cardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        iss.atr = "3F979580BFFE8210428031A073BE211797";
+        mUiccSlot.update(new CommandsInterface[] {mSimulatedCommands}, iss, 0 /* slotIndex */);
+        assertTrue(mUiccSlot.isEuicc());
+
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_ABSENT;
+        mIccCardStatus.atr = "";
+        mIccCardStatus.mSlotPortMapping.mPhysicalSlotIndex = 0;
+        mIccCardStatus.mSlotPortMapping.mPortIndex = 0;
+        mUiccSlot.update(mSimulatedCommands, mIccCardStatus, 0, 0);
+
+        assertTrue(mUiccSlot.isEuicc());
+    }
 }

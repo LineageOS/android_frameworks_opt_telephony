@@ -1137,6 +1137,154 @@ public class SIMRecordsTest extends TelephonyTest {
         // If fixed, it will complete without crashing.
     }
 
+    @Test
+    public void testEfMwisTooShortDoesNotCrash() {
+        // Trigger EVENT_GET_MWIS_DONE with 1-byte array (invalid, needs >= 2 bytes for profile 1)
+        Message msg = mSIMRecordsUT.obtainMessage(SIMRecords.EVENT_GET_MWIS_DONE);
+        AsyncResult.forMessage(msg, new byte[]{0x00}, null);
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        // Verify it doesn't crash when getting voice message count
+        // Should return DEFAULT_VOICE_MESSAGE_COUNT (-2) since MWIS is invalid and CPHS is null
+        assertEquals(IccRecords.DEFAULT_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+    }
+
+    @Test
+    public void testEfCphsMwiEmptyDoesNotCrash() {
+        // Trigger EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE with 0-byte array
+        // (invalid, needs >= 1 byte)
+        Message msg = mSIMRecordsUT.obtainMessage(
+                SIMRecords.EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE);
+        AsyncResult.forMessage(msg, new byte[0], null);
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        // Verify it doesn't crash when getting voice message count
+        // Should return DEFAULT_VOICE_MESSAGE_COUNT (-2) since CPHS is invalid and MWIS is null
+        assertEquals(IccRecords.DEFAULT_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+    }
+
+    @Test
+    public void testEfMwisNullDoesNotCrashAndClearsState() {
+        // First set it to a valid state
+        Message msg = mSIMRecordsUT.obtainMessage(SIMRecords.EVENT_GET_MWIS_DONE);
+        AsyncResult.forMessage(msg, new byte[]{0x01, 0x05}, null); // Active, 5 messages
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+        assertEquals(5, mSIMRecordsUT.getVoiceMessageCount());
+
+        // Now trigger with null data
+        msg = mSIMRecordsUT.obtainMessage(SIMRecords.EVENT_GET_MWIS_DONE);
+        AsyncResult.forMessage(msg, null, null);
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        // Verify it cleared the state and returns default
+        assertEquals(IccRecords.DEFAULT_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+    }
+
+    @Test
+    public void testEfCphsMwiNullDoesNotCrashAndClearsState() {
+        // First set it to a valid state
+        Message msg = mSIMRecordsUT.obtainMessage(
+                SIMRecords.EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE);
+        AsyncResult.forMessage(msg, new byte[]{0x0A}, null); // Active, unknown count
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+        assertEquals(IccRecords.UNKNOWN_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+
+        // Now trigger with null data
+        msg = mSIMRecordsUT.obtainMessage(
+                SIMRecords.EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE);
+        AsyncResult.forMessage(msg, null, null);
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        // Verify it cleared the state and returns default
+        assertEquals(IccRecords.DEFAULT_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+    }
+
+    @Test
+    public void testEfMwisClearsStaleState() {
+        // First set it to a valid state
+        Message msg = mSIMRecordsUT.obtainMessage(SIMRecords.EVENT_GET_MWIS_DONE);
+        AsyncResult.forMessage(msg, new byte[]{0x01, 0x05}, null); // Active, 5 messages
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+        assertEquals(5, mSIMRecordsUT.getVoiceMessageCount());
+
+        // Now trigger with too short data (invalid)
+        msg = mSIMRecordsUT.obtainMessage(SIMRecords.EVENT_GET_MWIS_DONE);
+        AsyncResult.forMessage(msg, new byte[]{0x01}, null);
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        // Verify it cleared the state and returns default (not the stale 5 messages)
+        assertEquals(IccRecords.DEFAULT_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+    }
+
+    @Test
+    public void testEfCphsMwiClearsStaleState() {
+        // First set it to a valid state
+        Message msg = mSIMRecordsUT.obtainMessage(
+                SIMRecords.EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE);
+        AsyncResult.forMessage(msg, new byte[]{0x0A}, null); // Active, unknown count
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+        assertEquals(IccRecords.UNKNOWN_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+
+        // Now trigger with too short data (invalid)
+        msg = mSIMRecordsUT.obtainMessage(
+                SIMRecords.EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE);
+        AsyncResult.forMessage(msg, new byte[0], null);
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        // Verify it cleared the state and returns default
+        assertEquals(IccRecords.DEFAULT_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+    }
+
+    @Test
+    public void testEfMwisExceptionClearsState() {
+        // First set it to a valid state
+        Message msg = mSIMRecordsUT.obtainMessage(SIMRecords.EVENT_GET_MWIS_DONE);
+        AsyncResult.forMessage(msg, new byte[]{0x01, 0x05}, null); // Active, 5 messages
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+        assertEquals(5, mSIMRecordsUT.getVoiceMessageCount());
+
+        // Now trigger with exception
+        msg = mSIMRecordsUT.obtainMessage(SIMRecords.EVENT_GET_MWIS_DONE);
+        AsyncResult.forMessage(msg, null, new RuntimeException("SIM read error"));
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        // Verify it cleared the state and returns default
+        assertEquals(IccRecords.DEFAULT_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+    }
+
+    @Test
+    public void testEfCphsMwiExceptionClearsState() {
+        // First set it to a valid state
+        Message msg = mSIMRecordsUT.obtainMessage(
+                SIMRecords.EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE);
+        AsyncResult.forMessage(msg, new byte[]{0x0A}, null); // Active, unknown count
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+        assertEquals(IccRecords.UNKNOWN_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+
+        // Now trigger with exception
+        msg = mSIMRecordsUT.obtainMessage(
+                SIMRecords.EVENT_GET_VOICE_MAIL_INDICATOR_CPHS_DONE);
+        AsyncResult.forMessage(msg, null, new RuntimeException("SIM read error"));
+        mSIMRecordsUT.handleMessage(msg);
+        mTestLooper.dispatchAll();
+
+        // Verify it cleared the state and returns default
+        assertEquals(IccRecords.DEFAULT_VOICE_MESSAGE_COUNT, mSIMRecordsUT.getVoiceMessageCount());
+    }
+
     private void setProtectedField(Object obj, String fieldName, Object value) {
         try {
             Class<?> clazz = obj.getClass();

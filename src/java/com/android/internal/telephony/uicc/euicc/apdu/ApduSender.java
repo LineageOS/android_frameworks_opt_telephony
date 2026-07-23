@@ -16,6 +16,8 @@
 
 package com.android.internal.telephony.uicc.euicc.apdu;
 
+import static com.android.internal.telephony.uicc.UiccConstants.AID_ISDR;
+
 import android.annotation.Nullable;
 import android.content.Context;
 import android.os.Build;
@@ -64,7 +66,6 @@ public class ApduSender {
 
     private static final int WAIT_TIME_MS = 2000;
     private static final String CHANNEL_ID_PRE = "esim-channel";
-    static final String ISD_R_AID = "A0000005591010FFFFFFFF8900000100";
     private static final String CHANNEL_RESPONSE_ID_PRE = "esim-res-id";
 
     private final String mAid;
@@ -93,7 +94,7 @@ public class ApduSender {
      */
     public ApduSender(Context context, int phoneId, CommandsInterface ci, String aid,
             boolean supportExtendedApdu) {
-        if (!aid.equals(ISD_R_AID) && !"user".equals(Build.TYPE)) {
+        if (!aid.equals(AID_ISDR) && !"user".equals(Build.TYPE)) {
             throw new IllegalArgumentException("Only ISD-R AID is supported.");
         }
         mLogTag = "ApduSender-" + phoneId;

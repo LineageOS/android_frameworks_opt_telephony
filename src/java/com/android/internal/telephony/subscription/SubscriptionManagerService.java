@@ -1827,12 +1827,11 @@ public class SubscriptionManagerService extends ISub.Stub {
         }
 
         if (simState == TelephonyManager.SIM_STATE_ABSENT) {
-            if (android.security.Flags.autoSimPinManagement()) {
-                UiccSlot uiccSlot = mUiccController.getUiccSlotForPhone(phoneId);
-                if (uiccSlot != null && uiccSlot.getCardState() == CardState.CARDSTATE_ABSENT) {
-                    onSimAbsent(phoneId, storedIccid);
-                }
+            UiccSlot uiccSlot = mUiccController.getUiccSlotForPhone(phoneId);
+            if (uiccSlot != null && uiccSlot.getCardState() == CardState.CARDSTATE_ABSENT) {
+                onSimAbsent(phoneId, storedIccid);
             }
+
             SatelliteController satelliteController = SatelliteController.getInstance();
             boolean isSatelliteEnabledOrBeingEnabled = false;
             if (satelliteController != null) {
@@ -1862,9 +1861,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 markSubscriptionsInactive(phoneId);
             }
         } else if (simState == TelephonyManager.SIM_STATE_NOT_READY) {
-            if (android.security.Flags.autoSimPinManagement()) {
-                onSimPresent(phoneId);
-            }
+            onSimPresent(phoneId);
             // Check if this is the final state. Only update the subscription if NOT_READY is a
             // final state.
             IccCard iccCard = PhoneFactory.getPhone(phoneId).getIccCard();
@@ -1878,9 +1875,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 markSubscriptionsInactive(phoneId);
             }
         } else {
-            if (android.security.Flags.autoSimPinManagement()) {
-                onSimPresent(phoneId);
-            }
+            onSimPresent(phoneId);
             String iccId = getIccId(phoneId);
             log("updateSubscription: Found iccId=" + SubscriptionInfo.getPrintableId(iccId)
                     + " on phone " + phoneId);
@@ -5329,8 +5324,7 @@ public class SubscriptionManagerService extends ISub.Stub {
             @Nullable @CallbackExecutor Executor executor,
             @Nullable Runnable updateCompleteCallback) {
         final String storedIccid;
-        if (android.security.Flags.autoSimPinManagement()
-                && simState == TelephonyManager.SIM_STATE_ABSENT) {
+        if (simState == TelephonyManager.SIM_STATE_ABSENT) {
             String previousIccid = null;
             Integer previousSubId = mSlotIndexToSubId.get(slotIndex);
             if (previousSubId != null) {

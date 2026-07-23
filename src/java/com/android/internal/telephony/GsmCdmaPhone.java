@@ -1577,6 +1577,12 @@ public class GsmCdmaPhone extends Phone {
                 mUiccApplication.get(), wrappedCallback);
         if (DBG) logd("dialInternal: dialing w/ mmi '" + mmi + "'...");
 
+        if (wrappedCallback != null && (mmi == null || mmi.isTemporaryModeCLIR())) {
+            sendUssdResponse(dialString, null, TelephonyManager.USSD_RETURN_FAILURE,
+                    wrappedCallback);
+            return null;
+        }
+
         if (mmi == null) {
             return mCT.dialGsm(newDialString, dialArgs);
         } else if (mmi.isTemporaryModeCLIR()) {
@@ -1620,6 +1626,11 @@ public class GsmCdmaPhone extends Phone {
 
     @Override
     public boolean handleUssdRequest(String ussdRequest, ResultReceiver wrappedCallback) {
+        if (wrappedCallback == null) {
+            logd("handleUssdRequest: wrappedCallback is null");
+            return false;
+        }
+
         if (mPendingMMIs.size() > 0) {
             //todo: replace the generic failure with specific error code.
             sendUssdResponse(ussdRequest, null, TelephonyManager.USSD_RETURN_FAILURE,

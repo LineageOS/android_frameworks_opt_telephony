@@ -759,6 +759,11 @@ public class ImsPhone extends ImsPhoneBase {
     @Override
     public boolean handleUssdRequest(String ussdRequest, ResultReceiver wrappedCallback)
             throws CallStateException {
+        if (wrappedCallback == null) {
+            logi("handleUssdRequest: wrappedCallback is null");
+            return false;
+        }
+
         if (mPendingMMIs.size() > 0) {
             // There are MMI codes in progress; fail attempt now.
             logi("handleUssdRequest: queue full: " + Rlog.pii(LOG_TAG, ussdRequest));
@@ -1046,6 +1051,12 @@ public class ImsPhone extends ImsPhoneBase {
         ImsPhoneMmiCode mmi =  ImsPhoneMmiCode.newFromDialString(networkPortion, this,
                 wrappedCallback, mFeatureFlags);
         if (DBG) logd("dialInternal: dialing w/ mmi '" + mmi + "'...");
+
+        if (wrappedCallback != null && (mmi == null || mmi.isTemporaryModeCLIR())) {
+            sendUssdResponse(dialString, null, TelephonyManager.USSD_RETURN_FAILURE,
+                    wrappedCallback);
+            return null;
+        }
 
         if (mmi == null) {
             return mCT.dial(dialString, imsDialArgsBuilder.build());
