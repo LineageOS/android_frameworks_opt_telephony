@@ -518,4 +518,89 @@ public class DataServiceManagerTest extends TelephonyTest {
         verify(mAppOpsManager, never()).setMode(anyString(), anyInt(),
                 eq("com.attacker.carrier"), anyInt());
     }
+
+    @Test
+    public void testBindDataService_nonSystemApp_failsBinding() throws Exception {
+        mContextFixture.putResource(R.string.config_wwan_data_service_package,
+                "com.attacker.carrier");
+
+        ServiceInfo serviceInfo = new ServiceInfo();
+        serviceInfo.packageName = "com.attacker.carrier";
+        serviceInfo.permission = "android.permission.BIND_TELEPHONY_DATA_SERVICE";
+        serviceInfo.applicationInfo = new ApplicationInfo();
+        serviceInfo.applicationInfo.flags = 0; // Not a system app
+
+        IntentFilter filter = new IntentFilter(DataService.SERVICE_INTERFACE);
+        mContextFixture.addService(
+                DataService.SERVICE_INTERFACE,
+                null,
+                "com.attacker.carrier",
+                null,
+                serviceInfo,
+                filter);
+
+        createDataServiceManager(false);
+
+        Message message = Message.obtain(mHandler, 1234);
+        mDataServiceManagerUT.setupDataCall(AccessNetworkType.NGRAN, mGeneralPurposeDataProfile,
+                false, true, DataService.REQUEST_REASON_NORMAL, null, 1, null, null, false,
+                message);
+        waitAndVerifyResult(message, DataServiceCallback.RESULT_ERROR_ILLEGAL_STATE);
+        verify(mAppOpsManager, never()).setMode(anyString(), anyInt(),
+                eq("com.attacker.carrier"), anyInt());
+        verify(mMockLegacyPermissionManager, never())
+                .grantDefaultPermissionsToEnabledTelephonyDataServices(
+                any(), anyInt());
+    }
+
+    @Test
+    public void testBindDataService_missingIntentFilter_failsBinding() throws Exception {
+        mContextFixture.putResource(R.string.config_wwan_data_service_package,
+                "com.attacker.nointentfilter");
+
+        createDataServiceManager(false);
+
+        Message message = Message.obtain(mHandler, 1234);
+        mDataServiceManagerUT.setupDataCall(AccessNetworkType.NGRAN, mGeneralPurposeDataProfile,
+                false, true, DataService.REQUEST_REASON_NORMAL, null, 1, null, null, false,
+                message);
+        waitAndVerifyResult(message, DataServiceCallback.RESULT_ERROR_ILLEGAL_STATE);
+        verify(mAppOpsManager, never()).setMode(anyString(), anyInt(),
+                eq("com.attacker.nointentfilter"), anyInt());
+        verify(mMockLegacyPermissionManager, never())
+                .grantDefaultPermissionsToEnabledTelephonyDataServices(
+                any(), anyInt());
+    }
+    @Test
+    public void testBindDataService_missingPermission_failsBinding() throws Exception {
+        mContextFixture.putResource(R.string.config_wwan_data_service_package,
+                "com.attacker.nopermission");
+
+        ServiceInfo serviceInfo = new ServiceInfo();
+        serviceInfo.packageName = "com.attacker.nopermission";
+        serviceInfo.permission = "android.permission.SOME_OTHER_PERMISSION";
+        serviceInfo.applicationInfo = new ApplicationInfo();
+        serviceInfo.applicationInfo.flags = ApplicationInfo.FLAG_SYSTEM;
+
+        IntentFilter filter = new IntentFilter(DataService.SERVICE_INTERFACE);
+        mContextFixture.addService(
+                DataService.SERVICE_INTERFACE,
+                null,
+                "com.attacker.nopermission",
+                null,
+                serviceInfo,
+                filter);
+
+        createDataServiceManager(false);
+
+        Message message = Message.obtain(mHandler, 1234);
+        mDataServiceManagerUT.setupDataCall(AccessNetworkType.NGRAN, mGeneralPurposeDataProfile,
+                false, true, DataService.REQUEST_REASON_NORMAL, null, 1, null, null, false,
+                message);
+        waitAndVerifyResult(message, DataServiceCallback.RESULT_ERROR_ILLEGAL_STATE);
+        verify(mAppOpsManager, never()).setMode(anyString(), anyInt(),
+                eq("com.attacker.nopermission"), anyInt());
+        verify(mMockLegacyPermissionManager, never())
+                .grantDefaultPermissionsToEnabledTelephonyDataServices(any(), anyInt());
+    }
 }
