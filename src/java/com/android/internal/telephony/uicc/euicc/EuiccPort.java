@@ -16,6 +16,8 @@
 
 package com.android.internal.telephony.uicc.euicc;
 
+import static com.android.internal.telephony.uicc.UiccConstants.AID_ISDR;
+
 import android.annotation.Nullable;
 import android.content.Context;
 import android.content.res.Resources;
@@ -68,7 +70,6 @@ public class EuiccPort extends UiccPort {
     private static final String LOG_TAG = "EuiccPort";
     private static final boolean DBG = true;
 
-    private static final String ISD_R_AID = "A0000005591010FFFFFFFF8900000100";
     private static final int ICCID_LENGTH = 20;
 
     // APDU status for SIM refresh
@@ -133,7 +134,7 @@ public class EuiccPort extends UiccPort {
             UiccCard card, MultipleEnabledProfilesMode supportedMepMode) {
         super(c, ci, ics, phoneId, lock, card);
         // TODO: Set supportExtendedApdu based on ATR.
-        mApduSender = new ApduSender(c, phoneId, ci, ISD_R_AID,
+        mApduSender = new ApduSender(c, phoneId, ci, AID_ISDR,
                               false /* supportExtendedApdu */);
         if (TextUtils.isEmpty(ics.eid)) {
             loge("no eid given in constructor for phone " + phoneId);

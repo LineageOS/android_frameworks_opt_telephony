@@ -16,6 +16,9 @@
 
 package com.android.internal.telephony.uicc;
 
+import static com.android.internal.telephony.uicc.UiccConstants.AID_ARAD;
+import static com.android.internal.telephony.uicc.UiccConstants.AID_ARAM;
+
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -59,8 +62,6 @@ public class UiccCarrierPrivilegeRules extends Handler {
     private static final String LOG_TAG = "UiccCarrierPrivilegeRules";
     private static final boolean DBG = false;
 
-    private static final String ARAM_AID = "A00000015141434C00";
-    private static final String ARAD_AID = "A00000015144414300";
     private static final int ARAM = 1;
     private static final int ARAD = 0;
     private static final int CLA = 0x80;
@@ -213,7 +214,7 @@ public class UiccCarrierPrivilegeRules extends Handler {
 
     private void openChannel(int aidId) {
         // Send open logical channel request.
-        String aid = (aidId == ARAD) ? ARAD_AID : ARAM_AID;
+        String aid = (aidId == ARAD) ? AID_ARAD : AID_ARAM;
         int p2 = 0x00;
         mUiccProfile.iccOpenLogicalChannel(aid, p2, /* supported p2 value */
                 obtainMessage(EVENT_OPEN_LOGICAL_CHANNEL_DONE, 0, aidId, null));
