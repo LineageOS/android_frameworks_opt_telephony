@@ -157,6 +157,27 @@ public class CellSignalStrengthNrTest extends TelephonyTest {
     }
 
     @Test
+    public void testTimingAdvanceBoundaries() {
+        // Valid values
+        CellSignalStrengthNr css1 = new CellSignalStrengthNr(CSIRSRP, CSIRSRQ, CSISINR,
+                CSICQI_TABLE_INDEX, CSICQI_REPORT, SSRSRP, SSRSRQ, SSSINR, 0);
+        assertThat(css1.getTimingAdvanceMicros()).isEqualTo(0);
+
+        CellSignalStrengthNr css2 = new CellSignalStrengthNr(CSIRSRP, CSIRSRQ, CSISINR,
+                CSICQI_TABLE_INDEX, CSICQI_REPORT, SSRSRP, SSRSRQ, SSSINR, 3846);
+        assertThat(css2.getTimingAdvanceMicros()).isEqualTo(3846);
+
+        // Invalid values
+        CellSignalStrengthNr css3 = new CellSignalStrengthNr(CSIRSRP, CSIRSRQ, CSISINR,
+                CSICQI_TABLE_INDEX, CSICQI_REPORT, SSRSRP, SSRSRQ, SSSINR, -1);
+        assertThat(css3.getTimingAdvanceMicros()).isEqualTo(CellInfo.UNAVAILABLE);
+
+        CellSignalStrengthNr css4 = new CellSignalStrengthNr(CSIRSRP, CSIRSRQ, CSISINR,
+                CSICQI_TABLE_INDEX, CSICQI_REPORT, SSRSRP, SSRSRQ, SSSINR, 3847);
+        assertThat(css4.getTimingAdvanceMicros()).isEqualTo(CellInfo.UNAVAILABLE);
+    }
+
+    @Test
     public void testEquals_sameParameters() {
         // GIVEN an instance of CellSignalStrengthNr and another object with the same parameters
         CellSignalStrengthNr css = new CellSignalStrengthNr(CSIRSRP, CSIRSRQ, CSISINR,
