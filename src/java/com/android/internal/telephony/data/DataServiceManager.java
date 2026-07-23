@@ -18,6 +18,7 @@ package com.android.internal.telephony.data;
 
 import static android.text.format.DateUtils.SECOND_IN_MILLIS;
 
+import android.Manifest;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.AppOpsManager;
@@ -508,6 +509,34 @@ public class DataServiceManager extends Handler {
             intent = new Intent(DataService.SERVICE_INTERFACE).setComponent(cm);
         }
 
+        // Verify that the target package declares the DataService intent filter AND is a valid
+        // system app before granting permissions or binding. This prevents unauthorized non-system
+        // apps (or apps missing the DataService intent filter) specified via CarrierConfig from
+        // being granted privileged permissions.
+        PackageManager pm = mPhone.getContext().getPackageManager();
+        List<ResolveInfo> resolveInfos = pm.queryIntentServices(
+                intent, PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_DIRECT_BOOT_AWARE
+                        | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
+        if (resolveInfos == null || resolveInfos.isEmpty()) {
+            loge("Data service not found or not a system app in package: " + packageName);
+            return;
+        }
+
+        boolean hasValidService = false;
+        for (ResolveInfo ri : resolveInfos) {
+            if (ri.serviceInfo != null && Manifest.permission.BIND_TELEPHONY_DATA_SERVICE.equals(
+                    ri.serviceInfo.permission)) {
+                hasValidService = true;
+                break;
+            }
+        }
+        if (!hasValidService) {
+            loge("Data service in package " + packageName
+                    + " is missing BIND_TELEPHONY_DATA_SERVICE permission protection.");
+            return;
+        }
+
         // Then pre-emptively grant the permissions to the package we will bind.
         grantPermissionsToService(packageName);
 
@@ -516,11 +545,13 @@ public class DataServiceManager extends Handler {
             if (!mPhone.getContext().bindService(
                     intent, mServiceConnection, Context.BIND_AUTO_CREATE)) {
                 loge("Cannot bind to the data service.");
+                mServiceConnection = null;
                 return;
             }
             mTargetBindingPackageName = packageName;
         } catch (Exception e) {
             loge("Cannot bind to the data service. Exception: " + e);
+            mServiceConnection = null;
         }
     }
 
@@ -546,7 +577,9 @@ public class DataServiceManager extends Handler {
         List<ResolveInfo> dataPackages =
                 mPhone.getContext().getPackageManager().queryIntentServices(
                         new Intent(DataService.SERVICE_INTERFACE),
-                                PackageManager.MATCH_SYSTEM_ONLY);
+                                PackageManager.MATCH_SYSTEM_ONLY
+                                        | PackageManager.MATCH_DIRECT_BOOT_AWARE
+                                        | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
         HashSet<String> packageNames = new HashSet<>();
         for (ResolveInfo info : dataPackages) {
             if (info.serviceInfo == null) continue;
