@@ -203,6 +203,7 @@ public class IccPhoneBookInterfaceManager {
                 android.Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             throw new SecurityException("Requires android.permission.WRITE_CONTACTS permission");
         }
+        checkAdnEfId(efid);
 
         efid = updateEfForIccType(efid);
 
@@ -262,6 +263,10 @@ public class IccPhoneBookInterfaceManager {
             throw new SecurityException(
                     "Requires android.permission.WRITE_CONTACTS permission");
         }
+        checkAdnEfId(efid);
+        if (efid == IccConstants.EF_PBR) {
+            throw new IllegalArgumentException("EF_PBR is not supported for update by index");
+        }
         if (DBG) {
             logd("updateAdnRecordsInEfByIndex: efid=" + efid + ", values = "
                     + Rlog.pii(LOG_TAG, values) + " index=" + index + ", pin2="
@@ -303,6 +308,13 @@ public class IccPhoneBookInterfaceManager {
      *            recordSizes[2]  is the number of records in the EF file
      */
     public int[] getAdnRecordsSize(int efid) {
+        if (mPhone.getContext().checkCallingOrSelfPermission(
+                android.Manifest.permission.READ_CONTACTS)
+                != PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException(
+                    "Requires android.permission.READ_CONTACTS permission");
+        }
+        checkAdnEfId(efid);
         if (DBG) logd("getAdnRecordsSize: efid=" + efid);
         checkThread();
         Request getSizeRequest = new Request();
@@ -337,6 +349,7 @@ public class IccPhoneBookInterfaceManager {
             throw new SecurityException(
                     "Requires android.permission.READ_CONTACTS permission");
         }
+        checkAdnEfId(efid);
 
         efid = updateEfForIccType(efid);
         if (DBG) {
@@ -455,6 +468,26 @@ public class IccPhoneBookInterfaceManager {
             logd("sim state is not ready when getAdnRecordsCapacity.");
         }
         return null;
+    }
+
+    // The 0x4F00 range corresponds to USIM Phonebook EFs (e.g., EF_EMAIL, EF_ANR)
+    // as defined in TS 131.102.
+    private boolean isValidAdnEfId(int efid) {
+        return efid == IccConstants.EF_ADN
+                || efid == IccConstants.EF_FDN
+                || efid == IccConstants.EF_SDN
+                || (((efid & 0xFF00) == 0x4F00)
+                        && efid != IccConstants.EF_IMG
+                        && efid != IccConstants.EF_CSIM_MSPL);
+    }
+
+    private void checkAdnEfId(int efid) {
+        if (!isValidAdnEfId(efid)) {
+            throw new IllegalArgumentException("Unsupported EF ID: "
+                    + String.format(Locale.ROOT, "0x%04X", efid)
+                    + ". Only ADN-like EFs (EF_ADN, EF_FDN, EF_SDN, EF_PBR)"
+                    + " and USIM phonebook EFs are supported.");
+        }
     }
 
     private boolean usesPbCache(int efid) {
