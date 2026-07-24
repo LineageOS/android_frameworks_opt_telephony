@@ -23,8 +23,10 @@ import android.os.Parcel;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 
 import com.android.internal.telephony.flags.Flags;
+import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 
 import org.junit.After;
 import org.junit.Before;
@@ -148,5 +150,85 @@ public class SubscriptionInfoTest {
                         .setServiceCapabilities(
                                 Set.of(SubscriptionManager.SERVICE_CAPABILITY_VOICE - 1))
                         .build());
+    }
+
+    @Test
+    public void testIsActive_mepRules() {
+        SubscriptionInfo embeddedNoPort = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(0)
+                .setEmbedded(true)
+                .setPortIndex(TelephonyManager.INVALID_PORT_INDEX)
+                .build();
+        assertThat(embeddedNoPort.isActive()).isFalse();
+
+        SubscriptionInfo embeddedWithPort = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(0)
+                .setEmbedded(true)
+                .setPortIndex(0)
+                .build();
+        assertThat(embeddedWithPort.isActive()).isTrue();
+
+        SubscriptionInfo physicalNoPort = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(0)
+                .setEmbedded(false)
+                .setPortIndex(TelephonyManager.INVALID_PORT_INDEX)
+                .build();
+        assertThat(physicalNoPort.isActive()).isTrue();
+
+        SubscriptionInfo remoteSim = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(SubscriptionManager.INVALID_SIM_SLOT_INDEX)
+                .setType(SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM)
+                .build();
+        assertThat(remoteSim.isActive()).isTrue();
+    }
+
+    @Test
+    public void testIsActive_parityWithSubscriptionInfoInternal() {
+        // 1. Embedded without port
+        SubscriptionInfo info1 = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(0).setEmbedded(true)
+                .setPortIndex(TelephonyManager.INVALID_PORT_INDEX).build();
+        SubscriptionInfoInternal internal1 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(0).setEmbedded(1)
+                .setPortIndex(TelephonyManager.INVALID_PORT_INDEX).build();
+        assertThat(info1.isActive()).isEqualTo(internal1.isActive());
+
+        // 2. Embedded with port
+        SubscriptionInfo info2 = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(0).setEmbedded(true).setPortIndex(0).build();
+        SubscriptionInfoInternal internal2 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(0).setEmbedded(1).setPortIndex(0).build();
+        assertThat(info2.isActive()).isEqualTo(internal2.isActive());
+
+        // 3. Physical SIM
+        SubscriptionInfo info3 = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(0).setEmbedded(false)
+                .setPortIndex(TelephonyManager.INVALID_PORT_INDEX).build();
+        SubscriptionInfoInternal internal3 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(0).setEmbedded(0)
+                .setPortIndex(TelephonyManager.INVALID_PORT_INDEX).build();
+        assertThat(info3.isActive()).isEqualTo(internal3.isActive());
+
+        // 4. Remote SIM
+        SubscriptionInfo info4 = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(SubscriptionManager.INVALID_SIM_SLOT_INDEX)
+                .setType(SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM)
+                .build();
+        SubscriptionInfoInternal internal4 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(SubscriptionManager.INVALID_SIM_SLOT_INDEX)
+                .setType(SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM)
+                .build();
+        assertThat(info4.isActive()).isEqualTo(internal4.isActive());
+
+        // 5. Inactive slot
+        SubscriptionInfo info5 = new SubscriptionInfo.Builder()
+                .setSimSlotIndex(SubscriptionManager.INVALID_SIM_SLOT_INDEX)
+                .setType(SubscriptionManager.SUBSCRIPTION_TYPE_LOCAL_SIM)
+                .build();
+        SubscriptionInfoInternal internal5 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(SubscriptionManager.INVALID_SIM_SLOT_INDEX)
+                .setType(SubscriptionManager.SUBSCRIPTION_TYPE_LOCAL_SIM)
+                .build();
+        assertThat(info5.isActive()).isEqualTo(internal5.isActive());
     }
 }
