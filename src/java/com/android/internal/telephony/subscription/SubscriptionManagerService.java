@@ -4326,6 +4326,21 @@ public class SubscriptionManagerService extends ISub.Stub {
     }
 
     /**
+     * Check if a subscription is active. Unlike {@link #isActiveSubId(int, String, String)},
+     * this method is for internal system components and does not enforce permissions.
+     *
+     * @return true if the subscription is actively mapped and loaded.
+     */
+    public boolean isActiveSubId(int subId) {
+        if (subId == SubscriptionManager.DEFAULT_SUBSCRIPTION_ID) {
+            subId = getDefaultSubId();
+        }
+        SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternal(subId);
+        return subInfo != null && subInfo.isActive();
+    }
+
+    /**
      * Get active data subscription id. Active data subscription refers to the subscription
      * currently chosen to provide cellular internet connection to the user. This may be
      * different from getDefaultDataSubscriptionId().

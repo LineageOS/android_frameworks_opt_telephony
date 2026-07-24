@@ -1308,7 +1308,8 @@ public class SubscriptionInfoInternal {
      * @return {@code true} if the subscription is from the actively used SIM.
      */
     public boolean isActive() {
-        return mSimSlotIndex >= 0 || mType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM;
+        return (mSimSlotIndex >= 0 && (!isEmbedded() || mPortIndex >= 0))
+                || mType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM;
     }
 
     /**
