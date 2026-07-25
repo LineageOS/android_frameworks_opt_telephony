@@ -117,14 +117,6 @@ flag {
     }
 }
 
-# OWNER=sangyun TARGET=26Q4
-flag {
-  name: "telephony_injection_shared_libraries"
-  namespace: "telephony"
-  description: "Gate the parsing and ClassLoaderFactory integration of shared_libraries in TelephonyComponentFactory."
-  bug: "515610758"
-}
-
 # OWNER=aleksandermj TARGET=27Q1
 flag {
     name: "allow_unsupported_modem_activity_info"
