@@ -103,6 +103,8 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
     private AutoDataSwitchController.AutoDataSwitchControllerCallback mMockedPhoneSwitcherCallback;
     private AlarmManager mMockedAlarmManager;
     private CarrierConfigManager.CarrierConfigChangeListener mCarrierConfigChangeListener;
+    private DataNetworkController mDataNetworkController2;
+    private DataConfigManager mDataConfigManager2;
 
     // Real
     private TelephonyDisplayInfo mGoodTelephonyDisplayInfo;
@@ -126,6 +128,8 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
         mMockedPhoneSwitcherCallback =
                 mock(AutoDataSwitchController.AutoDataSwitchControllerCallback.class);
         mMockedAlarmManager = mock(AlarmManager.class);
+        mDataNetworkController2 = mock(DataNetworkController.class);
+        mDataConfigManager2 = mock(DataConfigManager.class);
 
         doReturn(PHONE_1).when(mPhone).getPhoneId();
         doReturn(SUB_1).when(mPhone).getSubId();
@@ -153,14 +157,19 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
             doReturn(mDisplayInfoController).when(phone).getDisplayInfoController();
             doReturn(mSignalStrengthController).when(phone).getSignalStrengthController();
             doReturn(mSignalStrength).when(phone).getSignalStrength();
-            doReturn(mDataNetworkController).when(phone).getDataNetworkController();
-            doReturn(mDataConfigManager).when(mDataNetworkController).getDataConfigManager();
             doReturn(mDataSettingsManager).when(phone).getDataSettingsManager();
             doAnswer(invocation -> phone.getSubId() == mDefaultDataSub)
                     .when(phone).isUserDataEnabled();
         }
+        doReturn(mDataNetworkController).when(mPhone).getDataNetworkController();
+        doReturn(mDataConfigManager).when(mDataNetworkController).getDataConfigManager();
+        doReturn(mDataNetworkController2).when(mPhone2).getDataNetworkController();
+        doReturn(mDataConfigManager2).when(mDataNetworkController2).getDataConfigManager();
         mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
         doReturn(mDataEvaluation).when(mDataNetworkController).evaluateNetworkRequest(
+                any(TelephonyNetworkRequest.class),
+                eq(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY));
+        doReturn(mDataEvaluation).when(mDataNetworkController2).evaluateNetworkRequest(
                 any(TelephonyNetworkRequest.class),
                 eq(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY));
         doReturn(new int[]{SUB_1, SUB_2}).when(mSubscriptionManagerService)
@@ -339,10 +348,6 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
         clearInvocations(mMockedPhoneSwitcherCallback);
         mDataEvaluation.addDataDisallowedReason(DataEvaluation.DataDisallowedReason
                 .NO_SUITABLE_DATA_PROFILE);
-        doReturn(mDataEvaluation)
-                .when(mDataNetworkController).evaluateNetworkRequest(
-                        any(TelephonyNetworkRequest.class),
-                        eq(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY));
         mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(EVALUATION_REASON_DATA_SETTINGS_CHANGED);
         processAllFutureMessages();
 
@@ -1681,6 +1686,53 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
                 listenerCaptor.capture(), any(Handler.class));
 
         verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+
+        // Manually trigger alarm
+        listenerCaptor.getValue().onAlarm();
+        processAllMessages();
+
+        verify(mMockedPhoneSwitcherCallback).onRequireValidation(PHONE_2, true);
+    }
+
+    @Test
+    public void testPerformanceSwitch_doesNotUseNonDdsDataConfigManager() {
+        final long performanceTimer = 60000L;
+        setupOpportunisticSwitchMode(
+                CarrierConfigManager.OPP_AUTO_DATA_SWITCH_POLICY_FOR_PERFORMANCE);
+        mPersistableBundle.putLong(
+                CarrierConfigManager
+                        .KEY_OPP_AUTO_DATA_SWITCH_PERFORMANCE_STABILITY_MILLIS_LONG,
+                performanceTimer);
+        doReturn(mPersistableBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                any(String[].class));
+
+        // Both are HOME, but opportunistic is better.
+        serviceStateChanged(PHONE_1, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_1, mBadTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_1, SignalStrength.SIGNAL_STRENGTH_POOR);
+
+        serviceStateChanged(PHONE_2, NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        displayInfoChanged(PHONE_2, mGoodTelephonyDisplayInfo);
+        signalStrengthChanged(PHONE_2, SignalStrength.SIGNAL_STRENGTH_GREAT);
+
+        doReturn(true).when(mPhone).isUserDataEnabled();
+        DataSettingsManager dsmPhone2 = mPhone2.getDataSettingsManager();
+        doReturn(true).when(dsmPhone2).isDataEnabled();
+        mDataEvaluation = new DataEvaluation(DataEvaluation.DataEvaluationReason.EXTERNAL_QUERY);
+
+        mAutoDataSwitchControllerUT.evaluateAutoDataSwitch(
+                EVALUATION_REASON_SIGNAL_STRENGTH_CHANGED);
+        processAllMessages();
+
+        ArgumentCaptor<AlarmManager.OnAlarmListener> listenerCaptor =
+                ArgumentCaptor.forClass(AlarmManager.OnAlarmListener.class);
+        verify(mMockedAlarmManager).setExact(anyInt(), anyLong(), anyString(),
+                listenerCaptor.capture(), any(Handler.class));
+
+        verify(mMockedPhoneSwitcherCallback, never()).onRequireValidation(anyInt(), anyBoolean());
+        verify(mDataConfigManager2, never())
+                .getAutoDataSwitchScore(
+                        any(TelephonyDisplayInfo.class), any(SignalStrength.class));
 
         // Manually trigger alarm
         listenerCaptor.getValue().onAlarm();
