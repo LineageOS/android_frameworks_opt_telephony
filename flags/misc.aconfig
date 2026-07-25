@@ -117,6 +117,17 @@ flag {
     }
 }
 
+# OWNER=sangyun TARGET=27Q1
+flag {
+    name: "telephony_injection_single_class_loader"
+    namespace: "telephony"
+    description: "Gate the single PathClassLoader injection for shared_libraries in TelephonyComponentFactory."
+    bug: "538908133"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=aleksandermj TARGET=27Q1
 flag {
     name: "allow_unsupported_modem_activity_info"
