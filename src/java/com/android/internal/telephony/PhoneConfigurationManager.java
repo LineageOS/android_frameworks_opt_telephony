@@ -20,6 +20,7 @@ import static android.telephony.TelephonyManager.ACTION_MULTI_SIM_CONFIG_CHANGED
 import static android.telephony.TelephonyManager.EXTRA_ACTIVE_SIM_SUPPORTED_COUNT;
 
 import android.annotation.NonNull;
+import android.annotation.UserIdInt;
 import android.content.Context;
 import android.content.Intent;
 import android.os.AsyncResult;
@@ -755,8 +756,8 @@ public class PhoneConfigurationManager {
      * This is invoked from shell commands during CTS testing only.
      * @return true if the modem service is set successfully, false otherwise.
      */
-    public boolean setModemService(String serviceName) {
-        log("setModemService: " + serviceName);
+    public boolean setModemService(String serviceName, @UserIdInt int userId) {
+        log("setModemService: " + serviceName + " for user " + userId);
         boolean statusRadioConfig = false;
         boolean statusRil = false;
         final boolean isAllowed = SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, true);
@@ -766,7 +767,7 @@ public class PhoneConfigurationManager {
         // Check for ALLOW_MOCK_MODEM_PROPERTY and BOOT_ALLOW_MOCK_MODEM_PROPERTY on user builds
         if (isAllowed || isAllowedForBoot || DEBUG) {
             if (mRadioConfig != null) {
-                statusRadioConfig = mRadioConfig.setModemService(serviceName);
+                statusRadioConfig = mRadioConfig.setModemService(serviceName, userId);
             }
 
             if (!statusRadioConfig) {
@@ -776,16 +777,16 @@ public class PhoneConfigurationManager {
 
             for (int i = 0; i < getPhoneCount(); i++) {
                 if (mPhones[i] != null) {
-                    statusRil = mPhones[i].mCi.setModemService(serviceName);
+                    statusRil = mPhones[i].mCi.setModemService(serviceName, userId);
                 }
 
                 if (!statusRil) {
                     loge("setModemService: switch modem for radio " + i + " fail");
 
                     // Disconnect the switched service
-                    mRadioConfig.setModemService(null);
+                    mRadioConfig.setModemService(null, userId);
                     for (int t = 0; t < i; t++) {
-                        mPhones[t].mCi.setModemService(null);
+                        mPhones[t].mCi.setModemService(null, userId);
                     }
                     return false;
                 }
