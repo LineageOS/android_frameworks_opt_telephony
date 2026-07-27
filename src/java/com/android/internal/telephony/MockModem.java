@@ -24,6 +24,7 @@ import static android.telephony.TelephonyManager.HAL_SERVICE_NETWORK;
 import static android.telephony.TelephonyManager.HAL_SERVICE_SIM;
 import static android.telephony.TelephonyManager.HAL_SERVICE_VOICE;
 
+import android.annotation.UserIdInt;
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -33,8 +34,6 @@ import android.os.IBinder;
 import android.os.UserHandle;
 
 import com.android.telephony.Rlog;
-
-import java.util.List;
 
 /** This class provides wrapper APIs for binding interfaces to mock service. */
 public class MockModem {
@@ -79,14 +78,20 @@ public class MockModem {
     private ServiceConnection mConfigServiceConnection;
 
     private byte mPhoneId;
+    private final @UserIdInt int mUserId;
     private String mTag;
 
     MockModem(Context context, String serviceName) {
-        this(context, serviceName, 0);
+        this(context, serviceName, 0, ActivityManager.getCurrentUser());
     }
 
     MockModem(Context context, String serviceName, int phoneId) {
+        this(context, serviceName, phoneId, ActivityManager.getCurrentUser());
+    }
+
+    MockModem(Context context, String serviceName, int phoneId, @UserIdInt int userId) {
         mPhoneId = (byte) phoneId;
+        mUserId = userId;
         mTag = TAG + "-" + mPhoneId;
         mContext = context;
         String[] componentInfo = serviceName.split("/", 2);
@@ -162,22 +167,8 @@ public class MockModem {
         intent.setAction(actionName + phoneId);
         intent.putExtra(PHONE_ID, phoneId);
 
-        UserHandle targetUser = UserHandle.of(ActivityManager.getCurrentUser());
-        ActivityManager am = mContext.getSystemService(ActivityManager.class);
-        if (am != null) {
-            List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
-            if (procs != null) {
-                for (ActivityManager.RunningAppProcessInfo proc : procs) {
-                    if (mPackageName.equals(proc.processName)) {
-                        targetUser = UserHandle.getUserHandleForUid(proc.uid);
-                        break;
-                    }
-                }
-            }
-        }
-
         status = mContext.bindServiceAsUser(intent, serviceConnection, Context.BIND_AUTO_CREATE,
-                targetUser);
+                UserHandle.of(mUserId));
         return status;
     }
 

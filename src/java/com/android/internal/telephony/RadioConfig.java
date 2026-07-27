@@ -32,6 +32,7 @@ import static com.android.internal.telephony.RILConstants.RIL_REQUEST_SET_PREFER
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_SET_SIM_TYPE;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_SWITCH_DUAL_SIM_CONFIG;
 
+import android.annotation.UserIdInt;
 import android.content.Context;
 import android.os.AsyncResult;
 import android.os.Handler;
@@ -233,14 +234,14 @@ public class RadioConfig extends Handler {
      *
      * @param serviceName the service name we want to bind to
      */
-    public boolean setModemService(String serviceName) {
+    public boolean setModemService(String serviceName, @UserIdInt int userId) {
         boolean serviceBound = true;
 
         if (serviceName != null) {
             logd("Overriding connected service to MockModemService");
             mMockModem = null;
 
-            mMockModem = new MockModem(sContext, serviceName);
+            mMockModem = new MockModem(sContext, serviceName, 0, userId);
             if (mMockModem == null) {
                 loge("MockModem creation failed.");
                 return false;
