@@ -31,9 +31,16 @@ import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.Flags;
 
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_CARRIER_CONFIG;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_POWER;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER;
+
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
@@ -48,6 +55,10 @@ public class AutoEnablementController extends Handler implements SatelliteEnable
     @NonNull private final Context mContext;
 
     private static AutoEnablementController sInstance;
+
+    private final RestrictionStore mRestrictionStore =
+            new RestrictionStore(this::isRestrictionApplicable);
+
 
     /**
      * @return The singleton instance of AutoEnablementController.
@@ -236,6 +247,60 @@ public class AutoEnablementController extends Handler implements SatelliteEnable
             return 0;
         }
         return bundle.getInt(String.valueOf(reason), 0);
+    }
+
+    /**
+     * Add a restriction reason if it is applicable for the auto enablement strategy.
+     * Applicable restrictions are USER, ENTITLEMENT, POWER, and CARRIER_CONFIG.
+     *
+     * @param subId The subId of the subscription.
+     * @param restrictionReason The restriction reason to add.
+     * @return {@code true} if the restriction was added, {@code false} otherwise.
+     */
+    @Override
+    public boolean addRestriction(int subId, int restrictionReason) {
+        return mRestrictionStore.addRestriction(subId, restrictionReason);
+    }
+
+    /**
+     * Remove a restriction reason if it is applicable for the auto enablement strategy.
+     * Applicable restrictions are USER, ENTITLEMENT, POWER, and CARRIER_CONFIG.
+     *
+     * @param subId The subId of the subscription.
+     * @param restrictionReason The restriction reason to remove.
+     * @return {@code true} if the restriction was removed, {@code false} otherwise.
+     */
+    @Override
+    public boolean removeRestriction(int subId, int restrictionReason) {
+        return mRestrictionStore.removeRestriction(subId, restrictionReason);
+    }
+
+    /**
+     * Get the active restriction reasons for the given subscription.
+     *
+     * @param subId The subId of the subscription.
+     * @return An unmodifiable set of active restriction reasons.
+     */
+    @NonNull
+    @Override
+    public Set<Integer> getRestrictions(int subId) {
+        return mRestrictionStore.getRestrictions(subId);
+    }
+
+    /**
+     * Check if the given restriction reason is dynamically applicable for the auto enablement
+     * strategy.
+     *
+     * Only USER, ENTITLEMENT, POWER, and CARRIER_CONFIG restrictions are dynamically managed by the
+     * auto enablement controller. Other restrictions (GEOLOCATION, PROVISION) are handled at a
+     * higher level (e.g., based on location or provisioning status) and are not applicable for
+     * dynamic carrier-initiated enablement control.
+     */
+    public boolean isRestrictionApplicable(int reason) {
+        return reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_POWER
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_CARRIER_CONFIG;
     }
 
     private static void loge(@NonNull String log) {

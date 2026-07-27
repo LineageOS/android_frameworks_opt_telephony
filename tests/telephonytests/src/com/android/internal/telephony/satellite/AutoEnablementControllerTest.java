@@ -16,6 +16,9 @@
 
 package com.android.internal.telephony.satellite;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
@@ -47,6 +50,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
@@ -225,5 +229,77 @@ public class AutoEnablementControllerTest extends TelephonyTest {
 
         verify(mResultListener)
                 .accept(eq(SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE));
+    }
+
+    @Test
+    public void testAddRestriction_applicableReasons() {
+        // Initially empty
+        assertTrue(mAutoEnablementController.getRestrictions(SUB_ID).isEmpty());
+
+        // Add USER (applicable)
+        assertTrue(mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+        Set<Integer> expected = new HashSet<>();
+        expected.add(SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER);
+        assertEquals(expected, mAutoEnablementController.getRestrictions(SUB_ID));
+
+        // Add USER again (already present)
+        assertFalse(mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+
+        // Add ENTITLEMENT (applicable)
+        assertTrue(mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT));
+        expected.add(SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT);
+        assertEquals(expected, mAutoEnablementController.getRestrictions(SUB_ID));
+
+        // Add POWER (applicable)
+        assertTrue(mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_POWER));
+        expected.add(SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_POWER);
+        assertEquals(expected, mAutoEnablementController.getRestrictions(SUB_ID));
+
+        // Add CARRIER_CONFIG (applicable)
+        assertTrue(mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_CARRIER_CONFIG));
+        expected.add(SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_CARRIER_CONFIG);
+        assertEquals(expected, mAutoEnablementController.getRestrictions(SUB_ID));
+    }
+
+    @Test
+    public void testAddRestriction_nonApplicableReasons() {
+        assertTrue(mAutoEnablementController.getRestrictions(SUB_ID).isEmpty());
+
+        // Add GEOLOCATION (non-applicable)
+        assertFalse(mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_GEOLOCATION));
+        assertTrue(mAutoEnablementController.getRestrictions(SUB_ID).isEmpty());
+
+        // Add PROVISION (non-applicable)
+        assertFalse(mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_PROVISION));
+        assertTrue(mAutoEnablementController.getRestrictions(SUB_ID).isEmpty());
+    }
+
+    @Test
+    public void testRemoveRestriction() {
+        assertTrue(mAutoEnablementController.getRestrictions(SUB_ID).isEmpty());
+
+        // Remove non-existent
+        assertFalse(mAutoEnablementController.removeRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+
+        // Remove non-applicable
+        assertFalse(mAutoEnablementController.removeRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_GEOLOCATION));
+
+        // Add USER
+        assertTrue(mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+
+        // Remove USER
+        assertTrue(mAutoEnablementController.removeRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+        assertTrue(mAutoEnablementController.getRestrictions(SUB_ID).isEmpty());
     }
 }
