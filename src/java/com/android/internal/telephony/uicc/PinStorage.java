@@ -524,6 +524,8 @@ public class PinStorage extends Handler {
         String iccid = getIccid(slotId);
 
         if (!validateSlotId(slotId) || !validateIccid(iccid)) {
+            logw("clearPlatformManagedPin: Invalid slot %d or ICCID %s",
+                    slotId, Rlog.pii(VDBG, iccid));
             return false;
         }
 
@@ -720,6 +722,34 @@ public class PinStorage extends Handler {
         saveNumberOfCachedPins(storedCount);
 
         return result;
+    }
+
+    /**
+     * Handle the edge case where a SIM had its PIN managed by the platform on this device but the
+     * user moved the SIM to another device and then turned off ICC lock.
+     * In that scenario it's considered that the SIM no longer has its PIN managed by the
+     * platform.
+     */
+    private void checkSimPinStillPlatformManaged(int slotId) {
+        String slotIccid = getIccid(slotId);
+
+        UiccProfile profile = UiccController.getInstance().getUiccProfileForPhone(slotId);
+        if (profile == null) {
+            logd("Null profile, returning");
+            return;
+        }
+
+        String profileIccid = profile.getIccId();
+        if (isPinPlatformManaged(slotIccid)
+                // Ensure the currently-inserted SIM card has the same ICCID as read from the
+                // profile to avoid clearing the platform-managed PIN status for the wrong SIM.
+                && (profileIccid != null)
+                && (IccUtils.compareIgnoreTrailingFs(profileIccid, slotIccid))
+                && (!profile.getIccLockEnabled())) {
+            logw("Sim %s in slot %d marked as platform-managed, but ICC lock is"
+                    + " off, clearing.", Rlog.pii(VDBG, slotIccid), slotId);
+            clearPlatformManagedPin(slotId);
+        }
     }
 
     /**
@@ -972,9 +1002,11 @@ public class PinStorage extends Handler {
                 // Delete the cached PIN regardless of its state.
                 clearPin(slotId);
                 break;
+            case TelephonyManager.SIM_STATE_LOADED:
+                checkSimPinStillPlatformManaged(slotId);
+                // Fall through to SIM_STATE_READY work.
             case TelephonyManager.SIM_STATE_NETWORK_LOCKED:
             case TelephonyManager.SIM_STATE_CARD_RESTRICTED:
-            case TelephonyManager.SIM_STATE_LOADED:
             case TelephonyManager.SIM_STATE_READY: {
                 // These states can occur after successful PIN caching, so we don't clear cached
                 // PINs in AVAILABLE state, as they need to be retained. We clear any PIN in

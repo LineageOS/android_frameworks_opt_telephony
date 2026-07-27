@@ -891,4 +891,47 @@ public class PinStorageTest extends TelephonyTest {
         assertThat(mPinStorage.getPin(-1, ICCID_1)).isEqualTo("1234");
         assertThat(mPinStorage.getPin(mPhones.length, ICCID_1)).isEqualTo("1234");
     }
+
+    @Test
+    public void checkSimPinStillPlatformManaged_iccLockOn() {
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+
+        when(mUiccController.getUiccProfileForPhone(anyInt())).thenReturn(mUiccProfile);
+        when(mUiccProfile.getIccId()).thenReturn(ICCID_1);
+        when(mUiccProfile.getIccLockEnabled()).thenReturn(true);
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(1 /* ICC_CHANGED_EVENT */, /*slotId=*/0,
+                TelephonyManager.SIM_STATE_LOADED));
+        processAllMessages();
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isTrue();
+    }
+
+    @Test
+    public void checkSimPinStillPlatformManaged_iccLockOff() {
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+
+        when(mUiccController.getUiccProfileForPhone(anyInt())).thenReturn(mUiccProfile);
+        when(mUiccProfile.getIccId()).thenReturn(ICCID_1);
+        when(mUiccProfile.getIccLockEnabled()).thenReturn(false);
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(1 /* ICC_CHANGED_EVENT */, /*slotId=*/0,
+                TelephonyManager.SIM_STATE_LOADED));
+        processAllMessages();
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isFalse();
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("");
+    }
+
+    @Test
+    public void checkSimPinStillPlatformManaged_iccLockOffButIccidMismatch() {
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+
+        when(mUiccController.getUiccProfileForPhone(anyInt())).thenReturn(mUiccProfile);
+        when(mUiccProfile.getIccId()).thenReturn(ICCID_2);
+        when(mUiccProfile.getIccLockEnabled()).thenReturn(false);
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(1 /* ICC_CHANGED_EVENT */, /*slotId=*/0,
+                TelephonyManager.SIM_STATE_LOADED));
+        processAllMessages();
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isTrue();
+    }
 }
