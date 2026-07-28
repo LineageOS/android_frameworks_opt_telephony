@@ -74,10 +74,40 @@ public class SatelliteEnablementController extends Handler {
             new ConcurrentHashMap<>();
     private final ManualEnablementController mManualSatelliteController;
     private final AutoEnablementController mAutoSatelliteController;
+    private final Set<RestrictionChangeListener> mRestrictionChangeListeners =
+            ConcurrentHashMap.newKeySet();
 
     @NonNull private final FeatureFlags mFeatureFlags;
     @NonNull private final Context mContext;
     @NonNull private final CarrierConfigManager mCarrierConfigManager;
+
+    /** Listener for restriction changes. */
+    public interface RestrictionChangeListener {
+        /** Called when restriction changes. */
+        void onRestrictionChanged(int subId);
+    }
+
+    /**
+     * Register a listener to receive notifications when satellite attach restrictions change
+     * for any subscription.
+     *
+     * @param listener The listener to register.
+     */
+    public void registerRestrictionChangeListener(@NonNull RestrictionChangeListener listener) {
+        logd("registerRestrictionChangeListener: listener=" + listener);
+        mRestrictionChangeListeners.add(listener);
+    }
+
+    /**
+     * Unregister a listener so it no longer receives notifications when satellite attach
+     * restrictions change.
+     *
+     * @param listener The listener to unregister.
+     */
+    public void unregisterRestrictionChangeListener(@NonNull RestrictionChangeListener listener) {
+        logd("unregisterRestrictionChangeListener: listener=" + listener);
+        mRestrictionChangeListeners.remove(listener);
+    }
 
     /**
      * Create the SatelliteEnablementController singleton instance.
@@ -367,6 +397,15 @@ public class SatelliteEnablementController extends Handler {
                         CARRIER_ROAMING_NTN_CONNECT_UNKNOWN);
         logd("getSubscriptionConnectType: subId=" + subId + ", connectType=" + connectType);
         return connectType;
+    }
+
+    private void notifyRestrictionChanged(int subId) {
+        Set<Integer> currentRestrictions = getRestrictions(subId);
+        logd("notifyRestrictionChanged: subId=" + subId + ", restrictions=" + currentRestrictions
+                + ", notifying " + mRestrictionChangeListeners.size() + " listeners");
+        for (RestrictionChangeListener listener : mRestrictionChangeListeners) {
+            listener.onRestrictionChanged(subId);
+        }
     }
 
     private SatelliteEnablementStrategy getEnablementController(

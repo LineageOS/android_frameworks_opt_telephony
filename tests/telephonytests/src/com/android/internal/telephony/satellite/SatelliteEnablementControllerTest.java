@@ -309,6 +309,32 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
         assertEquals(autoRestrictions, mSatelliteEnablementController.getRestrictions(SUB_ID));
     }
 
+    @Test
+    public void testRegisterRestrictionChangeListener() throws Exception {
+        SatelliteEnablementController.RestrictionChangeListener listener = subId -> {};
+        mSatelliteEnablementController.registerRestrictionChangeListener(listener);
+
+        Set<?> listeners = getListeners();
+        assertTrue(listeners.contains(listener));
+    }
+
+    @Test
+    public void testUnregisterRestrictionChangeListener() throws Exception {
+        SatelliteEnablementController.RestrictionChangeListener listener = subId -> {};
+        mSatelliteEnablementController.registerRestrictionChangeListener(listener);
+        mSatelliteEnablementController.unregisterRestrictionChangeListener(listener);
+
+        Set<?> listeners = getListeners();
+        assertFalse(listeners.contains(listener));
+    }
+
+    private Set<?> getListeners() throws Exception {
+        java.lang.reflect.Field field = SatelliteEnablementController.class
+                .getDeclaredField("mRestrictionChangeListeners");
+        field.setAccessible(true);
+        return (Set<?>) field.get(mSatelliteEnablementController);
+    }
+
     @After
     public void tearDown() throws Exception {
         SatelliteEnablementController.setInstance(null);
