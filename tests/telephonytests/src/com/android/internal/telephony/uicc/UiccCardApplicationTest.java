@@ -25,6 +25,7 @@ import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 
 import android.os.AsyncResult;
@@ -164,7 +165,12 @@ public class UiccCardApplicationTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testGetSetIccLockedEnabled() {
+        // Start with PIN disabled
+        mUiccCardAppStatus.pin1 = IccCardStatus.PinState.PINSTATE_DISABLED;
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
         assertFalse(mUiccCardApplication.getIccLockEnabled());
+
         Message mLockEnabled = mHandler.obtainMessage(UICCCARDAPP_ENABLE_LOCK_EVENT);
         mUiccCardApplication.setIccLockEnabled(true, "XXXX", mLockEnabled);
         processAllMessages();
@@ -174,8 +180,53 @@ public class UiccCardApplicationTest extends TelephonyTest {
         mUiccCardApplication.setIccLockEnabled(true, mSimulatedCommands.DEFAULT_SIM_PIN_CODE,
                 mLockEnabled);
         processAllMessages();
+        // Simulate the RIL updating the PIN state after successful enable
+        mUiccCardAppStatus.pin1 = IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED;
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
         assertTrue(mUiccCardApplication.getIccLockEnabled());
     }
+
+    @Test
+    @SmallTest
+    public void testGetIccLockEnabled_flagDisabled() {
+        doReturn(false).when(mFeatureFlags).usePinStateForGetIccLockEnabled();
+
+        // Start with PIN disabled in status, but mIccLockEnabled is false
+        mUiccCardAppStatus.pin1 = IccCardStatus.PinState.PINSTATE_DISABLED;
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+        assertFalse(mUiccCardApplication.getIccLockEnabled());
+
+        // Simulate PIN state change to ENABLED, but mIccLockEnabled remains false (out of sync)
+        mUiccCardAppStatus.pin1 = IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED;
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+
+        // Since flag is disabled, it should return mIccLockEnabled (false)
+        assertFalse(mUiccCardApplication.getIccLockEnabled());
+    }
+
+    @Test
+    @SmallTest
+    public void testGetIccLockEnabled_flagEnabled() {
+        doReturn(true).when(mFeatureFlags).usePinStateForGetIccLockEnabled();
+
+        // Start with PIN disabled in status, but mIccLockEnabled is false
+        mUiccCardAppStatus.pin1 = IccCardStatus.PinState.PINSTATE_DISABLED;
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+        assertFalse(mUiccCardApplication.getIccLockEnabled());
+
+        // Simulate PIN state change to ENABLED, but mIccLockEnabled remains false (out of sync)
+        mUiccCardAppStatus.pin1 = IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED;
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+
+        // Since flag is enabled, it should return true based on pin1 state
+        assertTrue(mUiccCardApplication.getIccLockEnabled());
+    }
+
 
     @Test
     @SmallTest
