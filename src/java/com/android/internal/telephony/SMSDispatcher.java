@@ -1672,7 +1672,7 @@ public abstract class SMSDispatcher extends Handler {
                     persistMessage, priority, validityPeriod, isForVvm, messageId, messageRef,
                     skipShortCodeCheck, uniqueMessageId, uid);
 
-            if (mFeatureFlags.messagePromotion() && persistMessage) {
+            if (mFeatureFlags.messagePromotion() && persistMessage && !isInSatelliteSmsMode()) {
                 tracker.persistPendingMessageIfRequired(mContext);
                 if (tracker.mMessageUri != null) {
                     boolean upgradeMessage =
@@ -1969,7 +1969,7 @@ public abstract class SMSDispatcher extends Handler {
             trackers[i].mPersistMessage = persistMessage;
         }
 
-        if (mFeatureFlags.messagePromotion() && persistMessage) {
+        if (mFeatureFlags.messagePromotion() && persistMessage && !isInSatelliteSmsMode()) {
             // Persist the message in OUTBOX before attempting upgrade.
             // To ensure a single message entry in the db, we persist the message using the last
             // part and use the message uri to request upgrade via default SMS app.
@@ -2026,6 +2026,11 @@ public abstract class SMSDispatcher extends Handler {
                     + SmsController.formatCrossStackMessageId(getMultiTrackermessageId(trackers)));
             sendSubmitPdu(trackers);
         }
+    }
+
+    private boolean isInSatelliteSmsMode() {
+        SatelliteController sc = SatelliteController.getInstance();
+        return sc != null && sc.shouldSendSmsToDatagramDispatcher(mPhone);
     }
 
     private long getMultiTrackermessageId(SmsTracker[] trackers) {
