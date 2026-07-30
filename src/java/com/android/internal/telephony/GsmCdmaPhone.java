@@ -4339,20 +4339,36 @@ public class GsmCdmaPhone extends Phone {
 
         boolean mIsVonrEnabledByCarrier =
                 config.getBoolean(CarrierConfigManager.KEY_VONR_ENABLED_BOOL);
+        boolean mIsVonrVisibleByCarrier =
+                config.getBoolean(CarrierConfigManager.KEY_VONR_SETTING_VISIBILITY_BOOL);
         boolean mDefaultVonr =
                 config.getBoolean(CarrierConfigManager.KEY_VONR_ON_BY_DEFAULT_BOOL);
 
         int setting = -1;
-        SubscriptionInfoInternal subInfo = mSubscriptionManagerService
-                .getSubscriptionInfoInternal(getSubId());
-        if (subInfo != null) {
-            setting = subInfo.getNrAdvancedCallingEnabled();
+        if (mFeatureFlags.ignoreVonrUserPreferenceWhenToggleHidden()) {
+            if (mIsVonrEnabledByCarrier && mIsVonrVisibleByCarrier) {
+                SubscriptionInfoInternal subInfo = mSubscriptionManagerService
+                        .getSubscriptionInfoInternal(getSubId());
+                if (subInfo != null) {
+                    setting = subInfo.getNrAdvancedCallingEnabled();
+                }
+            } else if (mIsVonrEnabledByCarrier && !mIsVonrVisibleByCarrier) {
+                logd("updateVoNrSettings: visibility is false, skip reading user preference");
+            }
+        } else {
+            SubscriptionInfoInternal subInfo = mSubscriptionManagerService
+                    .getSubscriptionInfoInternal(getSubId());
+            if (subInfo != null) {
+                setting = subInfo.getNrAdvancedCallingEnabled();
+            }
         }
 
-        logd("VoNR setting from telephony.db:"
+        logd("VoNR setting:"
                 + setting
                 + " ,vonr_enabled_bool:"
                 + mIsVonrEnabledByCarrier
+                + " ,vonr_setting_visibility_bool:"
+                + mIsVonrVisibleByCarrier
                 + " ,vonr_on_by_default_bool:"
                 + mDefaultVonr);
 
