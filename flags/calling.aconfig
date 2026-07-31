@@ -251,3 +251,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=dylanchung TARGET=27Q1
+flag {
+    name: "ignore_vonr_user_preference_when_toggle_hidden"
+    namespace: "telephony"
+    description: "Ignoring the user preference when the VoNR setting is hidden by the carrier."
+    bug: "514779897"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
