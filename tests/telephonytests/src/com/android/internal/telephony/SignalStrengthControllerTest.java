@@ -31,6 +31,7 @@ import static android.telephony.TelephonyManager.HAL_SERVICE_NETWORK;
 import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
@@ -2265,6 +2266,44 @@ public class SignalStrengthControllerTest extends TelephonyTest {
     }
 
     @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_RETURN_SIGNAL_STRENGTH_COPY)
+    public void testRequestSignalStrengthUpdate_returnsStaticCopy() throws Exception {
+        SignalStrength ss = new SignalStrength(
+                new CellSignalStrengthCdma(),
+                new CellSignalStrengthGsm(-53, 0, SignalStrength.INVALID),
+                new CellSignalStrengthWcdma(),
+                new CellSignalStrengthTdscdma(),
+                new CellSignalStrengthLte(),
+                new CellSignalStrengthNr());
+        sendSignalStrength(ss);
+
+        // Get the SignalStrength and then update it in place.
+        Message originalResponse = Message.obtain(mHandler);
+        WorkSource workSource = new WorkSource(CALLING_UID, "com.test");
+        mSsc.requestSignalStrengthUpdate(originalResponse, workSource);
+        processAllMessages();
+        AsyncResult originalResult = (AsyncResult) originalResponse.obj;
+        SignalStrength originalSignalStrength = (SignalStrength) originalResult.result;
+        PersistableBundle carrierConfig = new PersistableBundle();
+        carrierConfig.putIntArray(CarrierConfigManager.KEY_GSM_RSSI_THRESHOLDS_INT_ARRAY,
+                new int[] {
+                        -109, /* SIGNAL_STRENGTH_POOR */
+                        -103, /* SIGNAL_STRENGTH_MODERATE */
+                        -40, /* SIGNAL_STRENGTH_GOOD */
+                        -30,  /* SIGNAL_STRENGTH_GREAT */
+                });
+        originalSignalStrength.updateLevel(carrierConfig, /* ss= */ null);
+
+        // Get the SignalStrength again and verify it was not updated.
+        Message maybeUpdatedResponse = Message.obtain(mHandler);
+        mSsc.requestSignalStrengthUpdate(maybeUpdatedResponse, workSource);
+        processAllMessages();
+        AsyncResult maybeUpdatedResult = (AsyncResult) maybeUpdatedResponse.obj;
+        SignalStrength maybeUpdatedSignalStrength = (SignalStrength) maybeUpdatedResult.result;
+        assertThat(originalSignalStrength).isNotEqualTo(maybeUpdatedSignalStrength);
+    }
+
+    @Test
     public void testOnSignalStrengthResult_withMessageUserObj() {
         Message response = Message.obtain(mHandler);
         SignalStrength ss = new SignalStrength();
@@ -2821,6 +2860,33 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         verify(mSimulatedCommandsVerifier, org.mockito.Mockito.times(1))
                 .setSignalStrengthReportingCriteria(anyList(), isNull());
     }
+
+    @Test
+    @EnableFlags(com.android.internal.telephony.flags.Flags.FLAG_RETURN_SIGNAL_STRENGTH_COPY)
+    public void testGetSignalStrengthIsStaticCopy() {
+        SignalStrength ss = new SignalStrength(
+                new CellSignalStrengthCdma(),
+                new CellSignalStrengthGsm(-53, 0, SignalStrength.INVALID),
+                new CellSignalStrengthWcdma(),
+                new CellSignalStrengthTdscdma(),
+                new CellSignalStrengthLte(),
+                new CellSignalStrengthNr());
+        sendSignalStrength(ss);
+
+        // Get the original SignalStrength and then update it in place.
+        SignalStrength originalSignalStrength = mSsc.getSignalStrength();
+        PersistableBundle carrierConfig = new PersistableBundle();
+        carrierConfig.putIntArray(CarrierConfigManager.KEY_GSM_RSSI_THRESHOLDS_INT_ARRAY,
+                new int[] {
+                        -109, /* SIGNAL_STRENGTH_POOR */
+                        -103, /* SIGNAL_STRENGTH_MODERATE */
+                        -40, /* SIGNAL_STRENGTH_GOOD */
+                        -30,  /* SIGNAL_STRENGTH_GREAT */
+                });
+        originalSignalStrength.updateLevel(carrierConfig, /* ss= */ null);
+
+        // Get the SignalStrength again and verify it was not updated.
+        SignalStrength maybeUpdateSignalStrength = mSsc.getSignalStrength();
+        assertNotEquals(originalSignalStrength, maybeUpdateSignalStrength);
+    }
 }
-
-

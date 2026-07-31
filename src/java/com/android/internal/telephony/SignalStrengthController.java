@@ -336,7 +336,11 @@ public class SignalStrengthController extends Handler {
                         + " dB, re-evaluating thresholds");
                 scheduleEvaluateReportingCriteria();
                 if (mSignalStrength != null) {
-                    updateSignalStrength(new SignalStrength(mSignalStrength));
+                    if (Flags.returnSignalStrengthCopy()) {
+                        updateSignalStrength();
+                    } else {
+                        updateSignalStrength(new SignalStrength(mSignalStrength));
+                    }
                 }
                 break;
             }
@@ -348,7 +352,11 @@ public class SignalStrengthController extends Handler {
                         + " dB, re-evaluating thresholds");
                 scheduleEvaluateReportingCriteria();
                 if (mSignalStrength != null) {
-                    updateSignalStrength(new SignalStrength(mSignalStrength));
+                    if (Flags.returnSignalStrengthCopy()) {
+                        updateSignalStrength();
+                    } else {
+                        updateSignalStrength(new SignalStrength(mSignalStrength));
+                    }
                 }
                 break;
             }
@@ -397,6 +405,10 @@ public class SignalStrengthController extends Handler {
             signalStrength = new SignalStrength();
         }
 
+        if (Flags.returnSignalStrengthCopy()) {
+            updateSignalStrength(new SignalStrength(signalStrength));
+        }
+
         if (ar.userObj instanceof Message) {
             Message response = (Message) ar.userObj;
             AsyncResult.forMessage(response, ar.result, ar.exception);
@@ -405,7 +417,16 @@ public class SignalStrengthController extends Handler {
             loge("onSignalStrengthResult() Unexpected user obj: " + ar.userObj);
         }
 
-        updateSignalStrength(signalStrength);
+        if (!Flags.returnSignalStrengthCopy()) {
+            updateSignalStrength(signalStrength);
+        }
+    }
+
+    /**
+     * Trigger all of {@code updateSignalStrength} logic using the current mSignalStrength.
+     */
+    private void updateSignalStrength() {
+        updateSignalStrength(new SignalStrength(mSignalStrength));
     }
 
     /**
@@ -415,14 +436,26 @@ public class SignalStrengthController extends Handler {
      * @param signalStrength The new SignalStrength used for updating {@code mSignalStrength}.
      */
     private void updateSignalStrength(@NonNull SignalStrength signalStrength) {
-        mSignalStrength = maybeOverrideSignalStrengthForTest(signalStrength);
+        if (Flags.returnSignalStrengthCopy()) {
+            signalStrength = maybeOverrideSignalStrengthForTest(signalStrength);
+        } else {
+            mSignalStrength = maybeOverrideSignalStrengthForTest(signalStrength);
+        }
         ServiceStateTracker serviceStateTracker = mPhone.getServiceStateTracker();
         if (serviceStateTracker != null) {
             PersistableBundle config = getCarrierConfigForSignalStrengthLevel();
-            mSignalStrength.updateLevel(config, serviceStateTracker.mSS,
-                    isInNtnCarrierRoamingMode());
+            if (Flags.returnSignalStrengthCopy()) {
+                signalStrength.updateLevel(config, serviceStateTracker.mSS,
+                                           isInNtnCarrierRoamingMode());
+            } else {
+                mSignalStrength.updateLevel(config, serviceStateTracker.mSS,
+                                           isInNtnCarrierRoamingMode());
+            }
         } else {
             loge("updateSignalStrength: serviceStateTracker is null");
+        }
+        if (Flags.returnSignalStrengthCopy()) {
+            mSignalStrength = signalStrength;
         }
         mSignalStrengthUpdatedTime = System.currentTimeMillis();
         notifySignalStrength();
@@ -486,7 +519,14 @@ public class SignalStrengthController extends Handler {
             log("getSignalStrength() refreshing signal strength.");
             obtainMessage(EVENT_POLL_SIGNAL_STRENGTH).sendToTarget();
         }
-        return mSignalStrength;
+        if (Flags.returnSignalStrengthCopy()) {
+            // It is imperative that mSignalStrength is not returned directly since it can be
+            // modified in-place. Doing so can cause inconsistent behavior in both
+            // SignalStrengthController and callers that have cached the value returned here.
+            return new SignalStrength(mSignalStrength);
+        } else {
+            return mSignalStrength;
+        }
     }
 
     /**
@@ -499,7 +539,11 @@ public class SignalStrengthController extends Handler {
     public void requestSignalStrengthUpdate(
             @Nullable Message response, @Nullable WorkSource workSource) {
         if (!isRefreshAllowed()) {
-            AsyncResult.forMessage(response, mSignalStrength, null);
+            if (Flags.returnSignalStrengthCopy()) {
+                AsyncResult.forMessage(response, new SignalStrength(mSignalStrength), null);
+            } else {
+                AsyncResult.forMessage(response, mSignalStrength, null);
+            }
             response.sendToTarget();
             return;
         }
@@ -1522,7 +1566,11 @@ public class SignalStrengthController extends Handler {
 
         updateArfcnLists();
         scheduleEvaluateReportingCriteria();
-        updateSignalStrength(new SignalStrength(mSignalStrength));
+        if (Flags.returnSignalStrengthCopy()) {
+            updateSignalStrength();
+        } else {
+            updateSignalStrength(new SignalStrength(mSignalStrength));
+        }
     }
 
     private void scheduleEvaluateReportingCriteria() {
@@ -1780,7 +1828,11 @@ public class SignalStrengthController extends Handler {
             mIsCarrierRoamingNtnModeActive.set(active);
             scheduleEvaluateReportingCriteria();
             if (mSignalStrength != null) {
-                updateSignalStrength(mSignalStrength);
+                if (Flags.returnSignalStrengthCopy()) {
+                    updateSignalStrength();
+                } else {
+                    updateSignalStrength(mSignalStrength);
+                }
             }
         }
     }
