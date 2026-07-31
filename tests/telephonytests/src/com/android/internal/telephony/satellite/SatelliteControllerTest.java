@@ -2210,6 +2210,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         errorCode = mSatelliteControllerUT.registerForSatelliteModemStateChanged(callback);
         assertEquals(SATELLITE_RESULT_SUCCESS, errorCode);
+        processAllMessages();
         verify(mMockSatelliteSessionController).registerForSatelliteModemStateChanged(callback);
     }
 
@@ -2243,6 +2244,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         resetSatelliteControllerUTToSupportedAndProvisionedState();
         mSatelliteControllerUT.setSatelliteSessionController(mMockSatelliteSessionController);
         mSatelliteControllerUT.unregisterForModemStateChanged(callback);
+        processAllMessages();
         verify(mMockSatelliteSessionController).unregisterForSatelliteModemStateChanged(callback);
     }
 
@@ -5855,6 +5857,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         int RegisterErrorCode = mSatelliteControllerUT.registerForSatelliteModemStateChanged(
                 callback);
         assertEquals(SATELLITE_RESULT_SUCCESS, RegisterErrorCode);
+        processAllMessages();
         verify(mMockSatelliteSessionController).registerForSatelliteModemStateChanged(callback);
 
         int expectedErrorCode = 100;
@@ -5978,6 +5981,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         int RegisterErrorCode = mSatelliteControllerUT.registerForSatelliteModemStateChanged(
                 callback);
         assertEquals(SATELLITE_RESULT_SUCCESS, RegisterErrorCode);
+        processAllMessages();
         verify(mMockSatelliteSessionController).registerForSatelliteModemStateChanged(callback);
 
         int expectedErrorCode = 1;

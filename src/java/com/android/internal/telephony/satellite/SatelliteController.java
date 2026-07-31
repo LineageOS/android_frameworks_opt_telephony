@@ -427,7 +427,7 @@ public class SatelliteController extends Handler {
     @NonNull private final Context mContext;
     @NonNull private final SatelliteModemInterface mSatelliteModemInterface;
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
-    @NonNull protected SatelliteSessionController mSatelliteSessionController;
+    @NonNull protected volatile SatelliteSessionController mSatelliteSessionController;
     @NonNull private final PointingAppController mPointingAppController;
     @NonNull private final DatagramController mDatagramController;
     @NonNull private final ControllerMetricsStats mControllerMetricsStats;
@@ -3783,17 +3783,18 @@ public class SatelliteController extends Handler {
      */
     @SatelliteManager.SatelliteResult public int registerForSatelliteModemStateChanged(
             @NonNull ISatelliteModemStateCallback callback) {
-        plogd("registerForSatelliteModemStateChanged: add Listeners for ModemState");
-        mSatelliteRegistrationFailureListeners.put(callback.asBinder(), callback);
-        mTerrestrialNetworkAvailableChangedListeners.put(callback.asBinder(), callback);
-
-        if (mSatelliteSessionController != null) {
-            mSatelliteSessionController.registerForSatelliteModemStateChanged(callback);
-        } else {
-            ploge("registerForSatelliteModemStateChanged: mSatelliteSessionController"
-                    + " is not initialized yet");
+        if (mSatelliteSessionController == null) {
+            plogd("registerForSatelliteModemStateChanged: invalid Telephony state");
             return SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE;
         }
+
+        post(() -> {
+            plogd("registerForSatelliteModemStateChanged: add Listeners for ModemState");
+            mSatelliteRegistrationFailureListeners.put(callback.asBinder(), callback);
+            mTerrestrialNetworkAvailableChangedListeners.put(callback.asBinder(), callback);
+            mSatelliteSessionController.registerForSatelliteModemStateChanged(callback);
+        });
+
         return SATELLITE_RESULT_SUCCESS;
     }
 
@@ -3806,15 +3807,19 @@ public class SatelliteController extends Handler {
      */
     public void unregisterForModemStateChanged(
             @NonNull ISatelliteModemStateCallback callback) {
-        if (mSatelliteSessionController != null) {
-            mSatelliteSessionController.unregisterForSatelliteModemStateChanged(callback);
-        } else {
+        if (mSatelliteSessionController == null) {
             ploge("unregisterForModemStateChanged: mSatelliteSessionController"
                     + " is not initialized yet");
+            return;
         }
-        plogd("unregisterForModemStateChanged: remove Listeners for ModemState");
-        mSatelliteRegistrationFailureListeners.remove(callback.asBinder());
-        mTerrestrialNetworkAvailableChangedListeners.remove(callback.asBinder());
+
+        post(() -> {
+            plogd("unregisterForModemStateChanged: remove Listeners for ModemState");
+            mSatelliteRegistrationFailureListeners.remove(callback.asBinder());
+            mTerrestrialNetworkAvailableChangedListeners.remove(callback.asBinder());
+            mSatelliteSessionController
+                    .unregisterForSatelliteModemStateChanged(callback);
+        });
     }
 
     /**
@@ -5936,6 +5941,7 @@ public class SatelliteController extends Handler {
         setIsSatelliteSupported(supported);
         mSatelliteSessionController = SatelliteSessionController.make(
                 mContext, getLooper(), mFeatureFlags, supported);
+
         plogd("updateSatelliteSupportedState: create a new SatelliteSessionController because "
                 + "satellite supported state has changed to " + supported);
 
