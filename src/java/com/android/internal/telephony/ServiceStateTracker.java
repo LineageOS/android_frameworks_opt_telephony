@@ -1218,9 +1218,11 @@ public class ServiceStateTracker extends Handler {
                     ar = (AsyncResult) msg.obj;
                     if (ar.exception != null) {
                         log("EVENT_GET_CELL_INFO_LIST: error ret null, e=" + ar.exception);
+                        mLastCellInfoList = null;
                         ex = ar.exception;
                     } else if (ar.result == null) {
                         loge("Invalid CellInfo result");
+                        mLastCellInfoList = null;
                     } else {
                         cellInfo = (List<CellInfo>) ar.result;
                         updateOperatorNameForCellInfo(cellInfo);
@@ -2778,6 +2780,8 @@ public class ServiceStateTracker extends Handler {
         mPhone.getSignalStrengthController().setSignalStrengthDefaultValues();
         mLastNitzData = null;
         mNitzState.handleNetworkUnavailable();
+        mLastCellInfoList = null;
+        mLastPhysicalChannelConfigList = null;
     }
 
     /**
