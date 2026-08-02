@@ -230,6 +230,16 @@ flag {
     }
 }
 
+# OWNER=tgunn TARGET=27Q1
+flag {
+    name: "propagate_sip_invite_extras_synchronously"
+    namespace: "telephony"
+    description: "Synchronously copy SIP INVITE extras into ConnectionRequest when notifying Telecom of an incoming IMS call."
+    bug: "538660534"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
 # OWNER=tjstuart TARGET=26Q4
 flag {
     name: "rtt_termination_async"
