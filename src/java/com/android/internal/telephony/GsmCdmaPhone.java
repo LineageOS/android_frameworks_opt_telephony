@@ -404,6 +404,12 @@ public class GsmCdmaPhone extends Phone {
             public void onUiccApplicationsEnabledChanged(int subId) {
                 reapplyUiccAppsEnablementIfNeeded(ENABLE_UICC_APPS_MAX_RETRIES);
             }
+            @Override
+            public void onSubscriptionChanged(int subId) {
+                if (SubscriptionManager.isValidSubscriptionId(subId) && subId == getSubId()) {
+                    loadAllowedNetworksFromSubscriptionDatabase();
+                }
+            }
         });
 
         mLinkBandwidthEstimator = mTelephonyComponentFactory
