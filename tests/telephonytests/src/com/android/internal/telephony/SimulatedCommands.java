@@ -212,6 +212,11 @@ public class SimulatedCommands extends BaseCommands
         Rlog.d(LOG_TAG, str);
     }
 
+    @Override
+    public void setRadioState(int newState, boolean forceNotifyRegistrants) {
+        super.setRadioState(newState, forceNotifyRegistrants);
+    }
+
     //***** CommandsInterface implementation
 
     @Override

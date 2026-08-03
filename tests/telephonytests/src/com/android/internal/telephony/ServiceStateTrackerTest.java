@@ -24,6 +24,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -952,6 +953,95 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         sst.requestAllCellInfo(null, null);
         processAllMessages();
         assertEquals(sst.getAllCellInfo(), list);
+    }
+
+    @Test
+    public void testClearCellInfoListOnRadioOffOrUnavailable() {
+        sst.setCellInfoMinInterval(0);
+        ArrayList<CellInfo> list = new ArrayList();
+        list.add(getCellInfoGsm());
+        mSimulatedCommands.setCellInfoList(list);
+
+        // Populate cache
+        sst.requestAllCellInfo(null, null);
+        processAllMessages();
+        assertEquals(list, sst.getAllCellInfo());
+
+        // Simulate radio power off
+        sst.setRadioPower(false);
+        processAllMessages();
+        assertNull(sst.getAllCellInfo());
+
+        // Repopulate cache and verify unavailable
+        sst.setRadioPower(true);
+        processAllMessages();
+        sst.requestAllCellInfo(null, null);
+        processAllMessages();
+        assertEquals(list, sst.getAllCellInfo());
+
+        sst.setRadioPower(false);
+        mSimulatedCommands.setRadioState(TelephonyManager.RADIO_POWER_UNAVAILABLE, true);
+        processAllMessages();
+        assertNull(sst.getAllCellInfo());
+    }
+
+    @Test
+    public void testClearCellInfoListOnNullResult() {
+        ArrayList<CellInfo> list = new ArrayList();
+        list.add(getCellInfoGsm());
+        mSimulatedCommands.setCellInfoList(list);
+
+        // Populate cache
+        sst.requestAllCellInfo(null, null);
+        processAllMessages();
+        assertEquals(list, sst.getAllCellInfo());
+
+        // Set cell info list result to null and verify cache is cleared on next query response
+        sst.sendMessage(sst.obtainMessage(ServiceStateTracker.EVENT_GET_CELL_INFO_LIST,
+                new AsyncResult(null, null, null)));
+        processAllMessages();
+        assertNull(sst.getAllCellInfo());
+    }
+
+    @Test
+    public void testClearCellInfoListOnError() {
+        ArrayList<CellInfo> list = new ArrayList();
+        list.add(getCellInfoGsm());
+        mSimulatedCommands.setCellInfoList(list);
+
+        // Populate cache
+        sst.requestAllCellInfo(null, null);
+        processAllMessages();
+        assertEquals(list, sst.getAllCellInfo());
+
+        // Simulate RIL query failure with exception and verify cache is cleared
+        sst.sendMessage(sst.obtainMessage(ServiceStateTracker.EVENT_GET_CELL_INFO_LIST,
+                new AsyncResult(null, null,
+                        new CommandException(CommandException.Error.RADIO_NOT_AVAILABLE))));
+        processAllMessages();
+        assertNull(sst.getAllCellInfo());
+    }
+
+    @Test
+    public void testClearPhysicalChannelConfigListOnRadioOffOrUnavailable() {
+        sendPhyChanConfigChange(new int[]{10000}, TelephonyManager.NETWORK_TYPE_LTE, 1);
+        assertNotNull(sst.getPhysicalChannelConfigList());
+
+        // Simulate radio power off
+        sst.setRadioPower(false);
+        processAllMessages();
+        assertNull(sst.getPhysicalChannelConfigList());
+
+        // Repopulate and test unavailable
+        sst.setRadioPower(true);
+        processAllMessages();
+        sendPhyChanConfigChange(new int[]{10000}, TelephonyManager.NETWORK_TYPE_LTE, 1);
+        assertNotNull(sst.getPhysicalChannelConfigList());
+
+        sst.setRadioPower(false);
+        mSimulatedCommands.setRadioState(TelephonyManager.RADIO_POWER_UNAVAILABLE, true);
+        processAllMessages();
+        assertNull(sst.getPhysicalChannelConfigList());
     }
 
     @Test
