@@ -19,9 +19,12 @@ package com.android.internal.telephony.satellite;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import android.os.Looper;
@@ -46,6 +49,7 @@ import org.mockito.MockitoAnnotations;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -109,6 +113,7 @@ public class AutoEnablementControllerTest extends TelephonyTest {
                 validDurationBundle);
 
         doReturn(carrierConfig).when(mCarrierConfigManager).getConfigForSubId(anyInt());
+        doReturn(carrierConfig).when(mCarrierConfigManager).getConfigForSubId(anyInt(), any());
     }
 
     @After
@@ -131,12 +136,14 @@ public class AutoEnablementControllerTest extends TelephonyTest {
         mAutoEnablementController.enableSatellite(SUB_ID, attributes, mExecutor, mResultListener);
 
         ArgumentCaptor<Consumer> captor = ArgumentCaptor.forClass(Consumer.class);
+        // TODO(b/539218055): Update PLMN assertion only PLMN tracking is added in satellite
+        // enablement controller path.
         verify(mMockConnectionController)
                 .setupSatelliteConnection(
                         eq(SUB_ID),
                         eq(true),
-                        eq(mAllPlmnList),
-                        eq(mAllowedPlmnList),
+                        eq(Collections.emptyList()),
+                        eq(Collections.emptyList()),
                         eq(true),
                         eq(10000),
                         eq(300),
@@ -156,12 +163,14 @@ public class AutoEnablementControllerTest extends TelephonyTest {
         mAutoEnablementController.disableSatellite(SUB_ID, attributes, mExecutor, mResultListener);
 
         ArgumentCaptor<Consumer> captor = ArgumentCaptor.forClass(Consumer.class);
+        // TODO(b/539218055): Update PLMN assertion only PLMN tracking is added in satellite
+        // enablement controller path.
         verify(mMockConnectionController)
                 .setupSatelliteConnection(
                         eq(SUB_ID),
                         eq(false),
-                        eq(mAllPlmnList),
-                        eq(mAllowedPlmnList),
+                        eq(Collections.emptyList()),
+                        eq(Collections.emptyList()),
                         eq(false),
                         eq(10000),
                         eq(300),
@@ -187,12 +196,14 @@ public class AutoEnablementControllerTest extends TelephonyTest {
         mAutoEnablementController.enableSatellite(SUB_ID, attributes, mExecutor, mResultListener);
 
         ArgumentCaptor<Consumer> captor = ArgumentCaptor.forClass(Consumer.class);
+        // TODO(b/539218055): Update PLMN assertion only PLMN tracking is added in satellite
+        // enablement controller path.
         verify(mMockConnectionController)
                 .setupSatelliteConnection(
                         eq(SUB_ID),
                         eq(true),
-                        eq(mAllPlmnList),
-                        eq(mAllowedPlmnList),
+                        eq(Collections.emptyList()),
+                        eq(Collections.emptyList()),
                         eq(true),
                         eq(-1),
                         eq(0),
@@ -301,5 +312,125 @@ public class AutoEnablementControllerTest extends TelephonyTest {
         assertTrue(mAutoEnablementController.removeRestriction(SUB_ID,
                 SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
         assertTrue(mAutoEnablementController.getRestrictions(SUB_ID).isEmpty());
+    }
+
+    @Test
+    public void testOnRestrictionChanged_AutomaticConnect() {
+        PersistableBundle config = new PersistableBundle();
+        config.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        doReturn(config).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        mAutoEnablementController.onRestrictionChanged(SUB_ID);
+
+        ArgumentCaptor<Consumer> captor = ArgumentCaptor.forClass(Consumer.class);
+        verify(mMockConnectionController).setupSatelliteConnection(
+                eq(SUB_ID),
+                eq(true),
+                eq(Collections.emptyList()),
+                eq(Collections.emptyList()),
+                eq(false),
+                anyInt(),
+                anyInt(),
+                eq(mSupportedTechMap),
+                eq(""),
+                captor.capture()
+        );
+    }
+
+    @Test
+    public void testOnRestrictionChanged_HybridConnect() {
+        PersistableBundle config = new PersistableBundle();
+        config.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+        doReturn(config).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        mAutoEnablementController.onRestrictionChanged(SUB_ID);
+
+        ArgumentCaptor<Consumer> captor = ArgumentCaptor.forClass(Consumer.class);
+        verify(mMockConnectionController).setupSatelliteConnection(
+                eq(SUB_ID),
+                eq(true),
+                eq(Collections.emptyList()),
+                eq(Collections.emptyList()),
+                eq(false),
+                anyInt(),
+                anyInt(),
+                eq(mSupportedTechMap),
+                eq(""),
+                captor.capture()
+        );
+    }
+
+    @Test
+    public void testOnRestrictionChanged_ManualConnect() {
+        PersistableBundle config = new PersistableBundle();
+        config.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+        doReturn(config).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        mAutoEnablementController.onRestrictionChanged(SUB_ID);
+
+        verify(mMockConnectionController, never()).setupSatelliteConnection(
+                anyInt(),
+                anyBoolean(),
+                any(),
+                any(),
+                anyBoolean(),
+                anyInt(),
+                anyInt(),
+                any(),
+                any(),
+                any()
+        );
+    }
+
+    @Test
+    public void testOnRestrictionChanged_NoCarrierConfig() {
+        doReturn(null).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID));
+        doReturn(null).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        mAutoEnablementController.onRestrictionChanged(SUB_ID);
+
+        // With no carrier config, should fallback to defaults (AUTOMATIC) and trigger evaluation
+        verify(mMockConnectionController).setupSatelliteConnection(
+                eq(SUB_ID),
+                eq(true), // No restrictions, so expected to be enabled
+                eq(Collections.emptyList()),
+                eq(Collections.emptyList()),
+                eq(false),
+                eq(-1), // Default search interval when config is null
+                eq(0),  // Default valid duration when config is null
+                eq(mSupportedTechMap),
+                eq(""),
+                any()
+        );
+    }
+
+    @Test
+    public void testOnRestrictionChanged_AutomaticConnect_WithRestrictions() {
+        PersistableBundle config = new PersistableBundle();
+        config.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        doReturn(config).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        mAutoEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER);
+
+        mAutoEnablementController.onRestrictionChanged(SUB_ID);
+
+        ArgumentCaptor<Consumer> captor = ArgumentCaptor.forClass(Consumer.class);
+        verify(mMockConnectionController).setupSatelliteConnection(
+                eq(SUB_ID),
+                eq(false),
+                eq(Collections.emptyList()),
+                eq(Collections.emptyList()),
+                eq(false),
+                anyInt(),
+                anyInt(),
+                eq(mSupportedTechMap),
+                eq(""),
+                captor.capture()
+        );
     }
 }

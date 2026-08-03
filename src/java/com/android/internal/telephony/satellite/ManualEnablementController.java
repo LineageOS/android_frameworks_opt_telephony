@@ -42,7 +42,8 @@ import java.util.function.Consumer;
  * Manages satellite enablement for manual connections.
  */
 @FlaggedApi(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class ManualEnablementController extends Handler implements SatelliteEnablementStrategy {
+public class ManualEnablementController extends Handler implements SatelliteEnablementStrategy,
+        SatelliteEnablementController.RestrictionChangeListener {
 
     private static final String TAG = "ManualEnableController";
 
@@ -163,5 +164,10 @@ public class ManualEnablementController extends Handler implements SatelliteEnab
 
     private static void loge(@NonNull String log) {
         Log.e(TAG, log);
+    }
+
+    @Override
+    public void onRestrictionChanged(int subId) {
+        // TODO(b/538536911): Handle manual restriction changes.
     }
 }

@@ -28,12 +28,12 @@ import java.util.function.Predicate;
 /**
  * Helper class to manage and store attach restrictions for satellite enablement strategies.
  */
-class RestrictionStore {
+public class RestrictionStore {
     private final String TAG = "RestrictionStore";
     private final Map<Integer, Set<Integer>> mAttachRestrictionsMap = new ConcurrentHashMap<>();
     private final Predicate<Integer> mApplicabilityCheck;
 
-    RestrictionStore(@NonNull Predicate<Integer> applicabilityCheck) {
+    public RestrictionStore(@NonNull Predicate<Integer> applicabilityCheck) {
         mApplicabilityCheck = applicabilityCheck;
     }
 
@@ -53,7 +53,10 @@ class RestrictionStore {
         }
         Set<Integer> restrictions = mAttachRestrictionsMap.computeIfAbsent(subId,
                 k -> ConcurrentHashMap.newKeySet());
-        return restrictions.add(restrictionReason);
+        Log.d(TAG, "addRestriction: restrictions=" + restrictions);
+        boolean added = restrictions.add(restrictionReason);
+        Log.d(TAG, "addRestriction: after adding: restrictions=" + restrictions);
+        return added;
     }
 
     /**
@@ -72,9 +75,13 @@ class RestrictionStore {
         }
         Set<Integer> restrictions = mAttachRestrictionsMap.get(subId);
         if (restrictions == null) {
+            Log.d(TAG, "removeRestriction: no restrictions found for subId=" + subId);
             return false;
         }
-        return restrictions.remove(restrictionReason);
+        Log.d(TAG, "removeRestriction: restrictions=" + restrictions);
+        boolean removed = restrictions.remove(restrictionReason);
+        Log.d(TAG, "removeRestriction: after removing: restrictions=" + restrictions);
+        return removed;
     }
 
     /**

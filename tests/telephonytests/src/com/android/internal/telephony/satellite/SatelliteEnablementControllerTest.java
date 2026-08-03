@@ -328,6 +328,13 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
         assertFalse(listeners.contains(listener));
     }
 
+    @Test
+    public void testConstructor_registersListeners() throws Exception {
+        Set<?> listeners = getListeners();
+        assertTrue(listeners.contains(mAutoEnablementController));
+        assertTrue(listeners.contains(mManualEnablementController));
+    }
+
     private Set<?> getListeners() throws Exception {
         java.lang.reflect.Field field = SatelliteEnablementController.class
                 .getDeclaredField("mRestrictionChangeListeners");

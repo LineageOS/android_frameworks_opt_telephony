@@ -2148,8 +2148,8 @@ public class SatelliteController extends Handler {
                 plogd("EVENT_EVALUATE_SATELLITE_ATTACH_RESTRICTION_CHANGE_DONE: subId="
                         + subId + " error:" + error);
                 if (error == SATELLITE_RESULT_SUCCESS) {
-                    boolean enableSatellite = mSatelliteAttachRestrictionForCarrierArray
-                            .getOrDefault(argument.subId, Collections.emptySet()).isEmpty();
+                    boolean enableSatellite = getAttachRestrictionReasonsForCarrier(subId)
+                            .isEmpty();
                     plogd("EVENT_EVALUATE_SATELLITE_ATTACH_RESTRICTION_CHANGE_DONE: "
                             + "satelliteAttachEnabledForCarrier=" + enableSatellite);
                     mIsSatelliteAttachEnabledForCarrierArrayPerSub.put(subId, enableSatellite);
@@ -4012,6 +4012,31 @@ public class SatelliteController extends Handler {
             @SatelliteManager.SatelliteCommunicationRestrictionReason int reason,
             @NonNull IIntegerConsumer callback) {
         logd("addAttachRestrictionForCarrier(" + subId + ", " + reason + ")");
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            SatelliteEnablementController enablementController =
+                    SatelliteEnablementController.getInstance();
+            if (enablementController != null) {
+                plogd("addAttachRestrictionForCarrier: "
+                        + "delegating to SatelliteEnablementController");
+                enablementController.addAttachRestrictionForCarrier(subId, reason,
+                        Runnable::run, result -> {
+                            plogd("addAttachRestrictionForCarrier: result=" + result);
+                            try {
+                                callback.accept(result);
+                            } catch (RemoteException e) {
+                                ploge("addAttachRestrictionForCarrier: " + e);
+                            }
+                        });
+            } else {
+                ploge("addAttachRestrictionForCarrier: SatelliteEnablementController is null");
+                try {
+                    callback.accept(SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE);
+                } catch (RemoteException e) {
+                    ploge("addAttachRestrictionForCarrier: " + e);
+                }
+            }
+            return;
+        }
         if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
             SomeArgs args = SomeArgs.obtain();
             args.arg1 = subId;
@@ -4062,6 +4087,31 @@ public class SatelliteController extends Handler {
             @SatelliteManager.SatelliteCommunicationRestrictionReason int reason,
             @NonNull IIntegerConsumer callback) {
         logd("removeAttachRestrictionForCarrier(" + subId + ", " + reason + ")");
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            SatelliteEnablementController enablementController =
+                    SatelliteEnablementController.getInstance();
+            if (enablementController != null) {
+                plogd("removeAttachRestrictionForCarrier: "
+                        + "delegating to SatelliteEnablementController");
+                enablementController.removeAttachRestrictionForCarrier(subId, reason,
+                        Runnable::run, result -> {
+                            plogd("removeAttachRestrictionForCarrier: result=" + result);
+                            try {
+                                callback.accept(result);
+                            } catch (RemoteException e) {
+                                ploge("removeAttachRestrictionForCarrier: " + e);
+                            }
+                        });
+            } else {
+                ploge("removeAttachRestrictionForCarrier: SatelliteEnablementController is null");
+                try {
+                    callback.accept(SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE);
+                } catch (RemoteException e) {
+                    ploge("removeAttachRestrictionForCarrier: " + e);
+                }
+            }
+            return;
+        }
         if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
             SomeArgs args = SomeArgs.obtain();
             args.arg1 = subId;
@@ -4107,6 +4157,24 @@ public class SatelliteController extends Handler {
      * @return Set of reasons for disallowing satellite attach for carrier.
      */
     @NonNull public Set<Integer> getAttachRestrictionReasonsForCarrier(int subId) {
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            plogd("getAttachRestrictionReasonsForCarrier: subId=" + subId
+                    + ", using SatelliteEnablementController");
+            SatelliteEnablementController enablementController =
+                    SatelliteEnablementController.getInstance();
+            Set<Integer> result = new HashSet<>();
+            if (enablementController != null) {
+                plogd("getAttachRestrictionReasonsForCarrier: "
+                        + "delegating to SatelliteEnablementController");
+                result = enablementController.getRestrictions(subId);
+                plogd("getAttachRestrictionReasonsForCarrier: delegated result=" + result
+                        + " for subId=" + subId);
+            } else {
+                ploge("getAttachRestrictionReasonsForCarrier: "
+                        + "SatelliteEnablementController is null, cannot get restrictions");
+            }
+            return result;
+        }
         Set<Integer> resultSet =
                 mSatelliteAttachRestrictionForCarrierArray.get(subId);
         if (resultSet == null) {
@@ -6535,7 +6603,9 @@ public class SatelliteController extends Handler {
     }
 
     private void configureSatellitePlmnForCarrier(int subId) {
-        logd("configureSatellitePlmnForCarrier");
+        plogd("configureSatellitePlmnForCarrier: subId=" + subId
+                + ", isRestricted=" + isSatelliteRestrictedForCarrier(subId)
+                + ", allowedPlmns=" + getAllowedCarrierPlmnListForModem(subId));
         Phone phone = SatelliteServiceUtils.getPhone(subId);
         if (phone == null) {
             ploge("configureSatellitePlmnForCarrier: phone is null for subId=" + subId);
@@ -7367,9 +7437,8 @@ public class SatelliteController extends Handler {
     }
 
     private boolean isSatelliteEntitlementEnabled(int subId) {
-        return !mSatelliteAttachRestrictionForCarrierArray
-                .getOrDefault(subId, Collections.emptySet()).contains(
-                        SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT);
+        return !getAttachRestrictionReasonsForCarrier(subId)
+                .contains(SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT);
     }
 
     private boolean isOnlyEmergencyServiceSupported(int subId) {
@@ -7661,6 +7730,12 @@ public class SatelliteController extends Handler {
      * {@code false} otherwise.
      */
     private boolean isSatelliteAttachEnabledForCarrierByUser(int subId) {
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            ploge("isSatelliteAttachEnabledForCarrierByUser: using SatelliteEnablementController"
+                    + " for subId=" + subId);
+            return !SatelliteEnablementController.getInstance().getRestrictions(subId).contains(
+                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER);
+        }
         Set<Integer> cachedRestrictionSet =
                 mSatelliteAttachRestrictionForCarrierArray.get(subId);
         if (cachedRestrictionSet != null) {
@@ -7725,8 +7800,7 @@ public class SatelliteController extends Handler {
      * @return {@code true} when there is at least on reason, {@code false} otherwise.
      */
     private boolean hasReasonToRestrictSatelliteCommunicationForCarrier(int subId) {
-        final Set<Integer> restrictionSet = mSatelliteAttachRestrictionForCarrierArray
-                .getOrDefault(subId, Collections.emptySet());
+        final Set<Integer> restrictionSet = getAttachRestrictionReasonsForCarrier(subId);
         final boolean hasReasonToRestrict = !restrictionSet.isEmpty();
         if (hasReasonToRestrict) {
             plogd("hasReasonToRestrictSatelliteCommunicationForCarrier: subId=" + subId
@@ -7832,6 +7906,15 @@ public class SatelliteController extends Handler {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     public boolean isSatelliteEnabledForCarrierAtModem(int subId) {
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            plogd("isSatelliteEnabledForCarrierAtModem: using AutoModeConnectionController"
+                    + " for subId=" + subId);
+            AutoModeConnectionController connectionController =
+                    AutoModeConnectionController.getInstance();
+            if (connectionController != null) {
+                return connectionController.isSatelliteEnabledForCarrierAtModem(subId);
+            }
+        }
         return mIsSatelliteAttachEnabledForCarrierArrayPerSub.getOrDefault(subId, false);
     }
 
