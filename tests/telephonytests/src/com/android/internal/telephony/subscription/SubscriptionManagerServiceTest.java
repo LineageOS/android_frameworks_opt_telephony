@@ -117,9 +117,12 @@ import android.telephony.TelephonyManager;
 import android.telephony.UiccAccessRule;
 import android.test.mock.MockContentProvider;
 import android.test.mock.MockContentResolver;
+import android.platform.test.annotations.EnableFlags;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.util.ArraySet;
+
+import com.android.internal.telephony.flags.Flags;
 
 import com.android.internal.R;
 import com.android.internal.telephony.ContextFixture;
@@ -1255,6 +1258,91 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     }
 
     @Test
+    @EnableFlags(Flags.FLAG_REENABLE_UICC_APPLICATIONS_ON_EMBEDDED_SUBSCRIPTIONS)
+    public void testUpdateEmbeddedSubscriptions_reenableUiccApplications() throws Exception {
+        doReturn(true).when(mFeatureFlags)
+                .reenableUiccApplicationsOnEmbeddedSubscriptions();
+
+        EuiccProfileInfo profileInfo1 = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setState(EuiccProfileInfo.PROFILE_STATE_ENABLED)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .build();
+        GetEuiccProfileInfoListResult result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo1}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+        doReturn(0).when(mUiccSlot)
+                .getPortIndexFromIccId(eq(FAKE_ICCID1));
+        doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
+
+        // Initial update to populate subscription #1
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isTrue();
+
+        // Simulate an external caller disabling UICC applications on the eSIM profile
+        getSubscriptionDatabaseManager().setUiccApplicationsEnabled(1, false);
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isFalse();
+
+        // Calling updateEmbeddedSubscriptions should restore areUiccApplicationsEnabled to true
+        // and notify callbacks so radio/modem is enabled immediately on Boot #1
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isTrue();
+        verify(mMockedSubscriptionManagerServiceCallback).onUiccApplicationsEnabledChanged(eq(1));
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_REENABLE_UICC_APPLICATIONS_ON_EMBEDDED_SUBSCRIPTIONS)
+    public void testUpdateEmbeddedSubscriptions_reenableUiccApplications_profileDisabled()
+            throws Exception {
+        doReturn(true).when(mFeatureFlags)
+                .reenableUiccApplicationsOnEmbeddedSubscriptions();
+
+        EuiccProfileInfo profileInfo1 = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setState(EuiccProfileInfo.PROFILE_STATE_DISABLED)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .build();
+        GetEuiccProfileInfoListResult result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo1}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+        doReturn(0).when(mUiccSlot)
+                .getPortIndexFromIccId(eq(FAKE_ICCID1));
+        doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
+
+        // Initial update to populate subscription #1
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        // Simulate an external caller disabling UICC applications on the eSIM profile
+        getSubscriptionDatabaseManager().setUiccApplicationsEnabled(1, false);
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isFalse();
+
+        Mockito.clearInvocations(mMockedSubscriptionManagerServiceCallback);
+
+        // When profile is disabled on chip, database flag is restored to 1,
+        // but callback is not sent
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isTrue();
+        verify(mMockedSubscriptionManagerServiceCallback, never())
+                .onUiccApplicationsEnabledChanged(eq(1));
+    }
+
+    @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testGetActiveSubscriptionInfo() {
         insertSubscription(FAKE_SUBSCRIPTION_INFO1);
@@ -2307,6 +2395,21 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(false, 1);
         processAllMessages();
 
+        verify(mMockedSubscriptionManagerServiceCallback, never()).onSubscriptionChanged(eq(1));
+        verify(mMockedSubscriptionManagerServiceCallback, never())
+                .onUiccApplicationsEnabledChanged(eq(1));
+
+        Mockito.clearInvocations(mMockedSubscriptionManagerServiceCallback);
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, 1);
+        processAllMessages();
+        verify(mMockedSubscriptionManagerServiceCallback).onSubscriptionChanged(eq(1));
+        verify(mMockedSubscriptionManagerServiceCallback).onUiccApplicationsEnabledChanged(eq(1));
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isTrue();
+
+        Mockito.clearInvocations(mMockedSubscriptionManagerServiceCallback);
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, 1);
+        processAllMessages();
         verify(mMockedSubscriptionManagerServiceCallback, never()).onSubscriptionChanged(eq(1));
         verify(mMockedSubscriptionManagerServiceCallback, never())
                 .onUiccApplicationsEnabledChanged(eq(1));
