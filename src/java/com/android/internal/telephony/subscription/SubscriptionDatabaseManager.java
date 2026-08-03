@@ -628,7 +628,8 @@ public class SubscriptionDatabaseManager extends Handler {
             SimInfo.COLUMN_SATELLITE_ENABLED,
             SimInfo.COLUMN_SATELLITE_ATTACH_ENABLED_FOR_CARRIER,
             SimInfo.COLUMN_STREAMING_APP_MAX_DOWNLINK_KBPS,
-            SimInfo.COLUMN_STREAMING_APP_MAX_UPLINK_KBPS
+            SimInfo.COLUMN_STREAMING_APP_MAX_UPLINK_KBPS,
+            SimInfo.COLUMN_ALLOWED_NETWORK_TYPES_FOR_REASONS
     );
 
     /**
@@ -1066,8 +1067,6 @@ public class SubscriptionDatabaseManager extends Handler {
             @Nullable T newValue,
             BiFunction<SubscriptionInfoInternal.Builder, T, SubscriptionInfoInternal.Builder>
                     builderSetMethod) {
-        ContentValues contentValues = new ContentValues();
-
         // Grab the write lock so no other threads can read or write the cache.
         mReadWriteLock.writeLock().lock();
         try {
@@ -1102,12 +1101,13 @@ public class SubscriptionDatabaseManager extends Handler {
                         builder = builderSetMethod.apply(builder, newValue);
 
                         // Prepare the content value for update.
+                        ContentValues contentValues = new ContentValues();
                         contentValues.putObject(columnName, newValue);
                         if (updateDatabase(id, contentValues) > 0) {
                             // Update the subscription database cache.
                             mAllSubscriptionInfoInternalCache.put(id, builder.build());
                             mCallback.invokeFromExecutor(()
-                                    -> mCallback.onSubscriptionChanged(subId));
+                                    -> mCallback.onSubscriptionChanged(id));
                         }
                     }
                 }
