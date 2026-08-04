@@ -53,6 +53,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 
 @RunWith(AndroidTestingRunner.class)
@@ -721,6 +723,78 @@ public class DataConfigManagerTest extends TelephonyTest {
                 DataFailCause.USER_AUTHENTICATION)).isTrue();
         assertThat(mDataConfigManagerUT.shouldIgnoreNetworkSuggestedRetry(
                 DataFailCause.SERVICE_OPTION_NOT_SUBSCRIBED)).isFalse();
+    }
+
+    private void sendMockConfigUpdate(DataConfig mockDataConfig) {
+        ArgumentCaptor<ConfigProviderAdaptor.Callback> captor =
+                ArgumentCaptor.forClass(ConfigProviderAdaptor.Callback.class);
+        verify(mMockConfigReceiver).registerCallback(any(), captor.capture());
+
+        ConfigParser parser = mock(DataConfigParser.class);
+        doReturn(mockDataConfig).when(parser).getConfig();
+
+        captor.getValue().onChanged(parser);
+    }
+
+    @Test
+    public void testNetworkCapabilityToConnectionCapability_NullValueInMap() {
+        TelephonyConfigData.DataConfigProto proto =
+                TelephonyConfigData.DataConfigProto.newBuilder().build();
+        DataConfig realDataConfig = new DataConfig(proto);
+        DataConfig spyDataConfig = org.mockito.Mockito.spy(realDataConfig);
+        Map<Integer, Integer> map = new HashMap<>();
+        map.put(NetworkCapabilities.NET_CAPABILITY_MMS, null);
+        doReturn(map).when(spyDataConfig).getConnectionCapabilities(anyInt());
+
+        sendMockConfigUpdate(spyDataConfig);
+
+        int result = mDataConfigManagerUT.networkCapabilityToConnectionCapability(
+                NetworkCapabilities.NET_CAPABILITY_MMS);
+        assertThat(result).isEqualTo(TrafficDescriptor.CONNECTION_CAPABILITY_MMS);
+    }
+
+    @Test
+    public void testConnectionCapabilityToNetworkCapability_NullValueInMap() {
+        TelephonyConfigData.DataConfigProto proto =
+                TelephonyConfigData.DataConfigProto.newBuilder().build();
+        DataConfig realDataConfig = new DataConfig(proto);
+        DataConfig spyDataConfig = org.mockito.Mockito.spy(realDataConfig);
+        Map<Integer, Integer> map = new HashMap<>();
+        map.put(NetworkCapabilities.NET_CAPABILITY_MMS, null);
+        map.put(NetworkCapabilities.NET_CAPABILITY_SUPL,
+                TrafficDescriptor.CONNECTION_CAPABILITY_SUPL);
+        doReturn(map).when(spyDataConfig).getConnectionCapabilities(anyInt());
+
+        sendMockConfigUpdate(spyDataConfig);
+
+        int result = mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
+                TrafficDescriptor.CONNECTION_CAPABILITY_SUPL);
+        assertThat(result).isEqualTo(NetworkCapabilities.NET_CAPABILITY_SUPL);
+
+        int resultMms = mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
+                TrafficDescriptor.CONNECTION_CAPABILITY_MMS);
+        assertThat(resultMms).isEqualTo(NetworkCapabilities.NET_CAPABILITY_MMS);
+    }
+
+    @Test
+    public void testIsApnMatchedRequired_NullValueInMap() {
+        mBundle.putBoolean(CarrierConfigManager.KEY_APN_MATCHED_REQUIRED, true);
+        mDataConfigManagerUT.sendEmptyMessage(1/*EVENT_CARRIER_CONFIG_CHANGED*/);
+        processAllMessages();
+
+        TelephonyConfigData.DataConfigProto proto =
+                TelephonyConfigData.DataConfigProto.newBuilder().build();
+        DataConfig realDataConfig = new DataConfig(proto);
+        DataConfig spyDataConfig = org.mockito.Mockito.spy(realDataConfig);
+        Map<Integer, Boolean> map = new HashMap<>();
+        map.put(NetworkCapabilities.NET_CAPABILITY_MMS, null);
+        doReturn(map).when(spyDataConfig).getApnRequired(anyInt());
+
+        sendMockConfigUpdate(spyDataConfig);
+
+        boolean result = mDataConfigManagerUT.isApnMatchedRequired(
+                NetworkCapabilities.NET_CAPABILITY_MMS);
+        assertThat(result).isTrue();
     }
 
     @Test

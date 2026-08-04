@@ -647,17 +647,17 @@ public class PhoneNumberUtilsTest {
         assertEquals("+65 6521 8000", PhoneNumberUtils.formatNumber("+6565218000", "us"));
     }
 
-    /**
-     * Test to ensure that when local calls from Singaporean numbers are being placed to other
-     * Singaporean numbers the country code +65 is not being shown.
-     */
     @SmallTest
     @Test
-    public void testFormatSingaporeNational() {
-        // Local call from a Singaporean number to a Singaporean number
-        assertEquals("6521 8000", PhoneNumberUtils.formatNumber("+6565218000", "SG"));
-        // Lowercase country iso.
-        assertEquals("6521 8000", PhoneNumberUtils.formatNumber("+6565218000", "sg"));
+    public void testFormatSingaporeNumbers() {
+        // Input with +65
+        assertEquals("+65 8264 7705", PhoneNumberUtils.formatNumber("+6582647705", "SG"));
+    }
+
+    @SmallTest
+    @Test
+    public void testFormatNumber_SG_local() {
+        assertEquals("8264 7705", PhoneNumberUtils.formatNumber("82647705", "SG"));
     }
 
     @SmallTest

@@ -1716,7 +1716,10 @@ public class DataConfigManager extends Handler {
             Map<Integer, Integer> map = mDataConfig.getConnectionCapabilities(
                     mPhone.getCarrierId());
             if (map != null && map.containsKey(netCap)) {
-                return map.get(netCap);
+                Integer connectionCapability = map.get(netCap);
+                if (connectionCapability != null) {
+                    return connectionCapability;
+                }
             }
         }
         // Fallback to static logic
@@ -1736,7 +1739,8 @@ public class DataConfigManager extends Handler {
             // Reverse lookup
             if (map != null) {
                 for (Map.Entry<Integer, Integer> entry : map.entrySet()) {
-                    if (entry.getValue() == connCap) {
+                    Integer value = entry.getValue();
+                    if (value != null && value == connCap) {
                         return entry.getKey();
                     }
                 }
@@ -1753,7 +1757,10 @@ public class DataConfigManager extends Handler {
         if (mDataConfig != null) {
             Map<Integer, Boolean> map = mDataConfig.getApnRequired(mPhone.getCarrierId());
             if (map != null && map.containsKey(netCap)) {
-                return map.get(netCap);
+                Boolean apnRequired = map.get(netCap);
+                if (apnRequired != null) {
+                    return apnRequired;
+                }
             }
         }
         // Default to carrier config value if no config found
