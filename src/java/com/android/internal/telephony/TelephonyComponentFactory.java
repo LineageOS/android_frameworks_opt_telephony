@@ -41,6 +41,7 @@ import com.android.internal.telephony.data.PhoneSwitcher;
 import com.android.internal.telephony.emergency.EmergencyNumberTracker;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.FeatureFlagsImpl;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsExternalCallTracker;
 import com.android.internal.telephony.imsphone.ImsNrSaModeHandler;
 import com.android.internal.telephony.imsphone.ImsPhone;
@@ -63,6 +64,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -124,18 +126,26 @@ public class TelephonyComponentFactory {
                     .collect(Collectors.joining(File.pathSeparator));
         }
 
-        private void makeInjectedInstance() {
+        private void makeInjectedInstance(@Nullable Context context) {
             String validatedPaths = getValidatedPaths();
             Rlog.d(TAG, "validated paths: " + validatedPaths);
             if (!TextUtils.isEmpty(validatedPaths)) {
                 try {
-                    PathClassLoader classLoader = new PathClassLoader(validatedPaths,
-                            ClassLoader.getSystemClassLoader());
+                    ClassLoader parent;
+                    if (Flags.telephonyInjectionSingleClassLoader()) {
+                        parent = (context == null || context.getClassLoader() == null
+                                || validatedPaths.contains(File.pathSeparator))
+                                ? ClassLoader.getSystemClassLoader() : context.getClassLoader();
+                    } else {
+                        parent = ClassLoader.getSystemClassLoader();
+                    }
+                    PathClassLoader classLoader = new PathClassLoader(validatedPaths, parent);
                     Class<?> cls = classLoader.loadClass(mPackageName);
-                    mInjectedInstance = (TelephonyComponentFactory) cls.newInstance();
+                    mInjectedInstance = (TelephonyComponentFactory)
+                            cls.getDeclaredConstructor().newInstance();
                 } catch (ClassNotFoundException e) {
                     Rlog.e(TAG, "failed: " + e.getMessage());
-                } catch (IllegalAccessException | InstantiationException e) {
+                } catch (Exception e) {
                     Rlog.e(TAG, "injection failed: " + e.getMessage());
                 }
             }
@@ -247,9 +257,31 @@ public class TelephonyComponentFactory {
      *         <component>example.package.ComponentXyz</component>
      *         <!-- e.g. com.android.internal.telephony.GsmCdmaPhone -->
      *     </components>
+    /**
+     * Inject TelephonyComponentFactory using a xml config file.
+     * @param parser a nullable {@link XmlResourceParser} created with the injection config file.
+     * @deprecated Use {@link #injectTheComponentFactory(XmlResourceParser, Context)} instead.
+     */
+    @Deprecated
+    public void injectTheComponentFactory(XmlResourceParser parser) {
+        injectTheComponentFactory(parser, null);
+    }
+
+    /**
+     * Inject TelephonyComponentFactory using a xml config file.
+     * @param parser a nullable {@link XmlResourceParser} created with the injection config file.
+     * @param context a nullable context.
+     * The config xml should has below formats:
+     * <injection package="package.InjectedTelephonyComponentFactory" jar="path to jar file">
+     *     <components>
+     *         <component>example.package.ComponentAbc</component>
+     *         <component>example.package.ComponentXyz</component>
+     *         <!-- e.g. com.android.internal.telephony.GsmCdmaPhone -->
+     *     </components>
      * </injection>
      */
-    public void injectTheComponentFactory(XmlResourceParser parser) {
+    public void injectTheComponentFactory(@Nullable XmlResourceParser parser,
+            @Nullable Context context) {
         if (mInjectedComponents != null) {
             Rlog.d(TAG, "Already injected.");
             return;
@@ -258,7 +290,7 @@ public class TelephonyComponentFactory {
         if (parser != null) {
             mInjectedComponents = new InjectedComponents();
             mInjectedComponents.parseXml(parser);
-            mInjectedComponents.makeInjectedInstance();
+            mInjectedComponents.makeInjectedInstance(context);
             boolean injectSuccessful = !TextUtils.isEmpty(mInjectedComponents.getValidatedPaths());
             Rlog.d(TAG, "Total components injected: " + (injectSuccessful
                     ? mInjectedComponents.mComponentNames.size() : 0));
