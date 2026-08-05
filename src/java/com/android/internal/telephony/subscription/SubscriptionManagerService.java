@@ -872,7 +872,12 @@ public class SubscriptionManagerService extends ISub.Stub {
 
         mUiccController = UiccController.getInstance();
         mHandler = new Handler(looper);
-        mBackgroundHandler = new Handler(WorkerThread.get().getLooper());
+        // TODO(b/542285259): Remove this thread by fixing the EuiccController not to
+        // block on external components.
+        HandlerThread backgroundThread = new HandlerThread(LOG_TAG);
+        backgroundThread.start();
+
+        mBackgroundHandler = new Handler(backgroundThread.getLooper());
 
         mDefaultVoiceSubId = new WatchedInt(Settings.Global.getInt(mContext.getContentResolver(),
                 Settings.Global.MULTI_SIM_VOICE_CALL_SUBSCRIPTION,
