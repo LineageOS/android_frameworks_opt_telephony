@@ -112,6 +112,8 @@ public class SignalStrengthController extends Handler {
     public static final int EVENT_POLL_SIGNAL_STRENGTH_DONE                = 9;
     private static final int EVENT_NR_RSRP_BOOST_CHANGED                    = 10;
     private static final int EVENT_LTE_RSRP_BOOST_CHANGED                   = 11;
+    private static final int EVENT_EVALUATE_REPORTING_CRITERIA             = 12;
+    private static final long REPORTING_CRITERIA_DEBOUNCE_TIMEOUT_MS        = 100L;
 
     private static final int EXPECTED_NUM_SIGNAL_THRESHOLD_SIZE = 4;
 
@@ -288,7 +290,7 @@ public class SignalStrengthController extends Handler {
             }
 
             case EVENT_ON_DEVICE_IDLE_STATE_CHANGED: {
-                updateReportingCriteria();
+                scheduleEvaluateReportingCriteria();
                 // Rationale: Poll signal strength upon waking from Doze mode to update signal
                 // bars. msg.obj is false when exiting Doze.
                 // We intentionally only poll on wake, rather than on sleep, to conserve battery
@@ -332,7 +334,7 @@ public class SignalStrengthController extends Handler {
                 mBoostedCarrierConfig = null; // Invalidate cache safely on handler thread
                 localLog("EVENT_NR_RSRP_BOOST_CHANGED: NR boost changed to " + mActiveNrRsrpBoost
                         + " dB, re-evaluating thresholds");
-                updateReportingCriteria();
+                scheduleEvaluateReportingCriteria();
                 if (mSignalStrength != null) {
                     updateSignalStrength(new SignalStrength(mSignalStrength));
                 }
@@ -344,10 +346,15 @@ public class SignalStrengthController extends Handler {
                 mBoostedCarrierConfig = null; // Invalidate cache safely on handler thread
                 localLog("EVENT_LTE_RSRP_BOOST_CHANGED: LTE boost changed to " + mActiveLteRsrpBoost
                         + " dB, re-evaluating thresholds");
-                updateReportingCriteria();
+                scheduleEvaluateReportingCriteria();
                 if (mSignalStrength != null) {
                     updateSignalStrength(new SignalStrength(mSignalStrength));
                 }
+                break;
+            }
+
+            case EVENT_EVALUATE_REPORTING_CRITERIA: {
+                updateReportingCriteria();
                 break;
             }
 
@@ -1514,8 +1521,14 @@ public class SignalStrengthController extends Handler {
         log("Carrier Config changed.");
 
         updateArfcnLists();
-        updateReportingCriteria();
+        scheduleEvaluateReportingCriteria();
         updateSignalStrength(new SignalStrength(mSignalStrength));
+    }
+
+    private void scheduleEvaluateReportingCriteria() {
+        removeMessages(EVENT_EVALUATE_REPORTING_CRITERIA);
+        sendEmptyMessageDelayed(EVENT_EVALUATE_REPORTING_CRITERIA,
+                REPORTING_CRITERIA_DEBOUNCE_TIMEOUT_MS);
     }
 
     private static SignalThresholdInfo createSignalThresholdsInfo(
@@ -1765,7 +1778,7 @@ public class SignalStrengthController extends Handler {
         public void onCarrierRoamingNtnModeChanged(boolean active) {
             localLog("onCarrierRoamingNtnModeChanged: active=" + active);
             mIsCarrierRoamingNtnModeActive.set(active);
-            updateReportingCriteria();
+            scheduleEvaluateReportingCriteria();
             if (mSignalStrength != null) {
                 updateSignalStrength(mSignalStrength);
             }

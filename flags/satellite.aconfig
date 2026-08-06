@@ -327,3 +327,14 @@ flag {
   }
   is_exported: true
 }
+
+# OWNER=paulsoumyadeep TARGET=27Q1
+flag {
+  name: "satellite_data_saver_mode"
+  namespace: "telephony"
+  description: "This flag controls the satellite data saver mode."
+  bug: "542941367"
+  metadata {
+    purpose: PURPOSE_FEATURE
+  }
+}
