@@ -46,6 +46,7 @@ import com.android.internal.R;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 import com.android.internal.telephony.subscription.SubscriptionManagerService;
+import com.android.telephony.Rlog;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -62,6 +63,7 @@ import java.util.stream.Stream;
  * network security.
  */
 public class CellularNetworkSecuritySafetySource {
+    private static final String TAG = "CellularNetSafetySource";
     private static final String SAFETY_SOURCE_ID = "AndroidCellularNetworkSecurity";
 
     private static final String NULL_CIPHER_ISSUE_NON_ENCRYPTED_ID = "null_cipher_non_encrypted";
@@ -423,7 +425,12 @@ public class CellularNetworkSecuritySafetySource {
         private final SafetyCenterManager mSafetyCenterManager;
 
         public SafetyCenterManagerWrapper(Context context) {
-            mSafetyCenterManager = context.getSystemService(SafetyCenterManager.class);
+            this(context.getSystemService(SafetyCenterManager.class));
+        }
+
+        @VisibleForTesting
+        public SafetyCenterManagerWrapper(SafetyCenterManager safetyCenterManager) {
+            mSafetyCenterManager = safetyCenterManager;
         }
 
         /** Retrieve a {@link PendingIntent} that will start a new activity. */
@@ -433,21 +440,29 @@ public class CellularNetworkSecuritySafetySource {
 
         /** Set the {@link SafetySourceData} for this safety source. */
         public void setSafetySourceData(SafetySourceData safetySourceData) {
-            mSafetyCenterManager.setSafetySourceData(
-                    SAFETY_SOURCE_ID,
-                    safetySourceData,
-                    new SafetyEvent.Builder(SAFETY_EVENT_TYPE_SOURCE_STATE_CHANGED).build());
+            try {
+                mSafetyCenterManager.setSafetySourceData(
+                        SAFETY_SOURCE_ID,
+                        safetySourceData,
+                        new SafetyEvent.Builder(SAFETY_EVENT_TYPE_SOURCE_STATE_CHANGED).build());
+            } catch (Exception e) {
+                Rlog.e(TAG, "Failed to set safety source data", e);
+            }
         }
 
         /** Sets the {@link SafetySourceData} in response to a refresh request. */
         public void setRefreshedSafetySourceData(
                 String refreshBroadcastId, SafetySourceData safetySourceData) {
-            mSafetyCenterManager.setSafetySourceData(
-                    SAFETY_SOURCE_ID,
-                    safetySourceData,
-                    new SafetyEvent.Builder(SAFETY_EVENT_TYPE_REFRESH_REQUESTED)
-                            .setRefreshBroadcastId(refreshBroadcastId)
-                            .build());
+            try {
+                mSafetyCenterManager.setSafetySourceData(
+                        SAFETY_SOURCE_ID,
+                        safetySourceData,
+                        new SafetyEvent.Builder(SAFETY_EVENT_TYPE_REFRESH_REQUESTED)
+                                .setRefreshBroadcastId(refreshBroadcastId)
+                                .build());
+            } catch (Exception e) {
+                Rlog.e(TAG, "Failed to set refreshed safety source data", e);
+            }
         }
     }
 
