@@ -51,6 +51,7 @@ import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.WorkSource;
 import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellSignalStrength;
@@ -72,7 +73,6 @@ import androidx.test.filters.MediumTest;
 
 import com.android.internal.util.ArrayUtils;
 
-import android.platform.test.flag.junit.SetFlagsRule;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -246,7 +246,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
                             "mCarrierRoamingNtnListener", Object.class);
             listener.onCarrierRoamingNtnModeChanged(active);
             doReturn(active).when(mServiceState).isUsingNonTerrestrialNetwork();
-            processAllMessages();
+            processAllFutureMessages();
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -1010,7 +1010,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         reset(mSimulatedCommandsVerifier);
         when(mPhone.isDeviceIdle()).thenReturn(true);
         mSsc.onDeviceIdleStateChanged(true /* isDeviceIdle */);
-        processAllMessages();
+        processAllFutureMessages();
 
         // Expect 1 non-empty threshold left (EUTRAN/RSRP set by the SignalStrengthUpdateRequest)
         verifyAllEmptyThresholdAreDisabledWhenSetSignalStrengthReportingCriteria(
@@ -1105,7 +1105,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         when(mPhone.isDeviceIdle()).thenReturn(false);
         mSsc.onDeviceIdleStateChanged(false);
-        processAllMessages();
+        processAllFutureMessages();
 
         verify(mSimulatedCommandsVerifier).getSignalStrength(any(Message.class));
     }
@@ -1116,7 +1116,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         when(mPhone.isDeviceIdle()).thenReturn(true);
         mSsc.onDeviceIdleStateChanged(true /* isDeviceIdle */);
-        processAllMessages();
+        processAllFutureMessages();
 
         verify(mSimulatedCommandsVerifier, never()).getSignalStrength(any(Message.class));
     }
@@ -1899,7 +1899,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         mCarrierConfigChangeListener.onCarrierConfigChanged(PHONE_ID, ACTIVE_SUB_ID,
                 TelephonyManager.UNKNOWN_CARRIER_ID, TelephonyManager.UNKNOWN_CARRIER_ID);
-        processAllMessages();
+        processAllFutureMessages();
     }
 
     private void sendSignalStrength(SignalStrength ss) {
@@ -2323,7 +2323,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         // Trigger a threshold registration criteria update by simulating exiting device idle state
         mSsc.onDeviceIdleStateChanged(false);
-        processAllMessages();
+        processAllFutureMessages();
 
         // Capture setSignalStrengthReportingCriteria call and verify standard thresholds
         // are registered
@@ -2360,7 +2360,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         // Trigger a threshold registration criteria update
         mSsc.onDeviceIdleStateChanged(false);
-        processAllMessages();
+        processAllFutureMessages();
 
         // Capture criteria and verify offset raw thresholds are registered
         verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
@@ -2408,7 +2408,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         // Trigger a threshold registration criteria update
         mSsc.onDeviceIdleStateChanged(false);
-        processAllMessages();
+        processAllFutureMessages();
 
         // Capture setSignalStrengthReportingCriteria call and verify standard thresholds
         ArgumentCaptor<List<SignalThresholdInfo>> thresholdCaptor =
@@ -2443,7 +2443,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         // Trigger a threshold registration criteria update
         mSsc.onDeviceIdleStateChanged(false);
-        processAllMessages();
+        processAllFutureMessages();
 
         // Capture criteria and verify offset raw thresholds are registered
         verify(mSimulatedCommandsVerifier, atLeastOnce()).setSignalStrengthReportingCriteria(
@@ -2489,7 +2489,7 @@ public class SignalStrengthControllerTest extends TelephonyTest {
 
         // Trigger a threshold registration criteria update
         mSsc.onDeviceIdleStateChanged(false);
-        processAllMessages();
+        processAllFutureMessages();
 
         // Capture criteria and verify offset raw thresholds are registered with clamping
         ArgumentCaptor<List<SignalThresholdInfo>> thresholdCaptor =
@@ -2796,5 +2796,31 @@ public class SignalStrengthControllerTest extends TelephonyTest {
         assertThat(mSsc.isSignificantChange(null, null)).isFalse();
         assertThat(mSsc.isSignificantChange(null, ss1)).isTrue();
     }
+
+    @Test
+    public void testCarrierConfigChange_debounced() {
+        mBundle.putIntArray(CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY,
+                new int[]{-128, -118, -108, -98});
+        sendCarrierConfigUpdate();
+        org.mockito.Mockito.reset(mSimulatedCommandsVerifier);
+
+        // Update bundle with new thresholds so criteria changes and passes duplicate check
+        mBundle.putIntArray(CarrierConfigManager.KEY_LTE_RSRP_THRESHOLDS_INT_ARRAY,
+                new int[]{-125, -115, -105, -95});
+
+        // Fire 5 carrier config changes in rapid succession
+        for (int i = 0; i < 5; i++) {
+            mCarrierConfigChangeListener.onCarrierConfigChanged(PHONE_ID, ACTIVE_SUB_ID,
+                    TelephonyManager.UNKNOWN_CARRIER_ID, TelephonyManager.UNKNOWN_CARRIER_ID);
+        }
+
+        // Process all delayed messages (past the 100ms debounce window)
+        processAllFutureMessages();
+
+        // Verify setSignalStrengthReportingCriteria was called exactly once
+        verify(mSimulatedCommandsVerifier, org.mockito.Mockito.times(1))
+                .setSignalStrengthReportingCriteria(anyList(), isNull());
+    }
 }
+
 
