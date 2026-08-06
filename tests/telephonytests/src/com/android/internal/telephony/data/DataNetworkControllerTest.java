@@ -4267,6 +4267,25 @@ public class DataNetworkControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testTacChangesWhenUnthrottleOnTacDisabled_doesNotInjectRedundantSetup()
+            throws Exception {
+        doReturn(false).when(mDataConfigManager).shouldResetDataThrottlingWhenTacChanges();
+
+        testSetupDataNetworkNetworkSuggestedRetryTimerDataThrottled();
+        processAllFutureMessages();
+
+        clearInvocations(mMockedWwanDataServiceManager);
+
+        logd("Sending TAC_CHANGED event when unthrottle on TAC is false");
+        mDataNetworkControllerUT.obtainMessage(25/*EVENT_TAC_CHANGED*/).sendToTarget();
+        processAllFutureMessages();
+
+        verify(mMockedWwanDataServiceManager, never()).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+    }
+
+    @Test
     public void testNrAdvancedByPco() throws Exception {
         testSetupDataNetwork();
         verify(mMockedDataNetworkControllerCallback, never())

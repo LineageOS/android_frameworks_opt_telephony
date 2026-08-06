@@ -1747,7 +1747,11 @@ public class DataNetworkController extends Handler {
                     && mDataRetryManager.isDataProfileThrottled(emergencyProfile, transport)) {
                 evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_THROTTLED);
                 log("Emergency network request is throttled by the previous setup data "
-                            + "call response.");
+                        + "call response.");
+            } else if (isRetryScheduledOnTacChange(networkRequest, transport, reason)) {
+                evaluation.addDataDisallowedReason(DataDisallowedReason.RETRY_SCHEDULED);
+                log("Emergency network request retry is already scheduled. "
+                        + "Ignoring the TAC change.");
             }
 
             if (!evaluation.containsDisallowedReasons()) {
@@ -1954,8 +1958,10 @@ public class DataNetworkController extends Handler {
         } else if (// Check for new requests if we already self-scheduled(as opposed to modem
             // demanded) retry for similar requests.
                 reason == DataEvaluationReason.NEW_REQUEST
-                        &&  mDataRetryManager.isSimilarNetworkRequestRetryScheduled(
+                        && mDataRetryManager.isSimilarNetworkRequestRetryScheduled(
                         networkRequest, transport)) {
+            evaluation.addDataDisallowedReason(DataDisallowedReason.RETRY_SCHEDULED);
+        } else if (isRetryScheduledOnTacChange(networkRequest, transport, reason)) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.RETRY_SCHEDULED);
         } else if (mDataRetryManager.isDataProfileThrottled(candidateDataProfile, transport)) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_THROTTLED);
@@ -1989,6 +1995,24 @@ public class DataNetworkController extends Handler {
                     + ", " + networkRequest);
         }
         return evaluation;
+    }
+
+    /**
+     * Check if a retry is scheduled for a similar network request when evaluating due to TAC change
+     * and unthrottling on TAC change is disabled.
+     *
+     * @param networkRequest The network request to check.
+     * @param transport The transport type.
+     * @param reason The evaluation reason.
+     * @return {@code true} if evaluation reason is TAC_CHANGED, unthrottling on TAC change is
+     * disabled, and a similar network request retry is already scheduled.
+     */
+    private boolean isRetryScheduledOnTacChange(@NonNull TelephonyNetworkRequest networkRequest,
+            @TransportType int transport, @NonNull DataEvaluationReason reason) {
+        return reason == DataEvaluationReason.TAC_CHANGED
+                && !mDataConfigManager.shouldResetDataThrottlingWhenTacChanges()
+                && mDataRetryManager.isSimilarNetworkRequestRetryScheduled(
+                        networkRequest, transport);
     }
 
     /**
