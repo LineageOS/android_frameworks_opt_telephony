@@ -811,6 +811,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
         verify(mMockTelephonyConfigUpdateInstallReceiver)
                 .registerCallback(any(Executor.class), mConfigUpdateCallbackCaptor.capture());
+        processAllMessages();
         verify(mMockSatelliteModemInterface).registerForPendingDatagrams(
                 any(Handler.class),
                 eq(27) /* EVENT_PENDING_DATAGRAMS */,
