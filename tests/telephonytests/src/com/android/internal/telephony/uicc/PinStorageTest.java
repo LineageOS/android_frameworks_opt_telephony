@@ -747,9 +747,40 @@ public class PinStorageTest extends TelephonyTest {
         byte[] blobToRestore = StoredPinProto.PlatformManagedPins.toByteArray(pinsToRestore);
 
         mPinStorage.restorePlatformManagedPinsFromBackup(blobToRestore);
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isTrue();
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_2)).isTrue();
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_3)).isTrue();
         assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo(PIN_1);
         assertThat(mPinStorage.getPin(0, ICCID_2)).isEqualTo(PIN_2);
         assertThat(mPinStorage.getPin(0, ICCID_3)).isEqualTo(PIN_3);
+    }
+
+    @Test
+    public void testRestorePlatformManagedPinsFromBackup_validatesIsPinPlatformManagedAndGetPin() {
+        StoredPinProto.PlatformManagedPin pin1 = new StoredPinProto.PlatformManagedPin();
+        pin1.iccid = ICCID_1;
+        pin1.pin = PIN_1;
+        pin1.oldPin = "0000";
+
+        StoredPinProto.PlatformManagedPin pin2 = new StoredPinProto.PlatformManagedPin();
+        pin2.iccid = ICCID_2;
+        pin2.pin = PIN_2;
+        pin2.oldPin = "1111";
+
+        StoredPinProto.PlatformManagedPins platformManagedPins =
+                new StoredPinProto.PlatformManagedPins();
+        platformManagedPins.pins = new StoredPinProto.PlatformManagedPin[]{pin1, pin2};
+        byte[] serializedData = StoredPinProto.PlatformManagedPins.toByteArray(platformManagedPins);
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isFalse();
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_2)).isFalse();
+
+        mPinStorage.restorePlatformManagedPinsFromBackup(serializedData);
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isTrue();
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_2)).isTrue();
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo(PIN_1);
+        assertThat(mPinStorage.getPin(1, ICCID_2)).isEqualTo(PIN_2);
     }
 
     @Test
