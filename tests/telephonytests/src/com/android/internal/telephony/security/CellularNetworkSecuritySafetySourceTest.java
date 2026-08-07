@@ -41,6 +41,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.safetycenter.SafetyCenterManager;
 import android.safetycenter.SafetySourceData;
 import android.safetycenter.SafetySourceIssue;
 import android.telephony.CellularIdentifierDisclosure;
@@ -369,5 +370,27 @@ public final class CellularNetworkSecuritySafetySourceTest extends TelephonyTest
                 "001001",
                 false,
                 System.currentTimeMillis());
+    }
+
+    @Test
+    public void safetyCenterManagerWrapper_setSafetySourceData_catchesException() {
+        SafetyCenterManagerWrapper wrapper =
+                new SafetyCenterManagerWrapper((SafetyCenterManager) null);
+        SafetySourceData data = new SafetySourceData.Builder().build();
+
+        // Calling setSafetySourceData with a null SafetyCenterManager will cause a
+        // NullPointerException inside the try block, which should be caught.
+        wrapper.setSafetySourceData(data);
+    }
+
+    @Test
+    public void safetyCenterManagerWrapper_setRefreshedSafetySourceData_catchesException() {
+        SafetyCenterManagerWrapper wrapper =
+                new SafetyCenterManagerWrapper((SafetyCenterManager) null);
+        SafetySourceData data = new SafetySourceData.Builder().build();
+
+        // Calling setRefreshedSafetySourceData with a null SafetyCenterManager will cause a
+        // NullPointerException inside the try block, which should be caught.
+        wrapper.setRefreshedSafetySourceData("refresh_id", data);
     }
 }
