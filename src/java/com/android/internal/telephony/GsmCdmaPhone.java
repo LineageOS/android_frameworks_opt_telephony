@@ -4505,6 +4505,9 @@ public class GsmCdmaPhone extends Phone {
             mIdentifierDisclosureNotifier.disable(mContext);
         }
 
+        if (mFeatureFlags.keyEnableCellularSecurityApi()) {
+            prefEnabled = true;
+        }
         mCi.setCellularIdentifierTransparencyEnabled(prefEnabled,
                 obtainMessage(EVENT_SET_IDENTIFIER_DISCLOSURE_ENABLED_DONE));
     }
@@ -4521,6 +4524,9 @@ public class GsmCdmaPhone extends Phone {
             mNullCipherNotifier.disable(mContext);
         }
 
+        if (mFeatureFlags.keyEnableCellularSecurityApi()) {
+            prefEnabled = true;
+        }
         mCi.setSecurityAlgorithmsUpdatedEnabled(prefEnabled,
                 obtainMessage(EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE));
     }

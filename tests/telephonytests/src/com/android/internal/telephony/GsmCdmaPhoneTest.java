@@ -71,6 +71,9 @@ import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
 import android.os.WorkSource;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.preference.PreferenceManager;
 import android.provider.DeviceConfig;
 import android.telecom.TelecomManager;
@@ -100,6 +103,7 @@ import androidx.test.filters.SmallTest;
 
 import com.android.internal.telephony.domainselection.DomainSelectionResolver;
 import com.android.internal.telephony.emergency.EmergencyStateTracker;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsPhone;
 import com.android.internal.telephony.imsphone.ImsPhoneCall;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
@@ -118,6 +122,7 @@ import com.android.internal.telephony.uicc.UiccSlot;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -151,6 +156,9 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     // we reset the cellular_security namespace property to its pre-test value after every test.
     private DeviceConfig.Properties mPreTestProperties;
     private CarrierConfigManager.CarrierConfigChangeListener mCarrierConfigChangeListener;
+
+    @Rule
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     @Before
     public void setUp() throws Exception {
@@ -3035,7 +3043,44 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testCellularIdentifierDisclosure_unsupportedByModemOnRadioAvailable() {
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testCellularIdentifier_unsupportedByModemOnRadioAvailable_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+        assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
+
+        // The following block emulates incoming messages from the modem in the case that
+        // the modem does not support the new HAL APIs. We expect the phone instance to attempt
+        // to set cipher-identifier-transparency-enabled state when the radio becomes available.
+        sendRadioAvailableToPhone(phoneUT);
+        verify(mMockCi, times(1)).setCellularIdentifierTransparencyEnabled(eq(true),
+                any(Message.class));
+        sendRequestNotSupportedToPhone(phoneUT, EVENT_SET_IDENTIFIER_DISCLOSURE_ENABLED_DONE);
+
+        assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testCellularIdentifier_supportedByModem_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+        assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
+
+        // The following block emulates incoming messages from the modem in the case that
+        // the modem supports the new HAL APIs. We expect the phone instance to attempt
+        // to set cipher-identifier-transparency-enabled state when the radio becomes available.
+        sendRadioAvailableToPhone(phoneUT);
+        verify(mMockCi, times(1)).setCellularIdentifierTransparencyEnabled(eq(true),
+                any(Message.class));
+        sendRequestSuccessToPhone(phoneUT, EVENT_SET_IDENTIFIER_DISCLOSURE_ENABLED_DONE);
+
+        assertTrue(phoneUT.isIdentifierDisclosureTransparencySupported());
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testCellularIdentifier_unsupportedByModemOnRadioAvailable_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
         assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
 
@@ -3051,7 +3096,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testCellularIdentifierDisclosure_supportedByModem() {
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testCellularIdentifier_supportedByModem_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
         assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
 
@@ -3267,7 +3313,63 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNullCipherNotification_unsupportedByModemOnRadioAvailable() {
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_unsupportedByModemOnRadioAvailable_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+        assertFalse(phoneUT.isNullCipherNotificationSupported());
+
+        sendRadioAvailableToPhone(phoneUT);
+        verify(mMockCi, times(1)).setSecurityAlgorithmsUpdatedEnabled(eq(true), any(Message.class));
+        sendRequestNotSupportedToPhone(phoneUT, EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE);
+
+        assertFalse(phoneUT.isNullCipherNotificationSupported());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_supportedByModem_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+        assertFalse(phoneUT.isNullCipherNotificationSupported());
+
+        sendRadioAvailableToPhone(phoneUT);
+        verify(mMockCi, times(1)).setSecurityAlgorithmsUpdatedEnabled(eq(true), any(Message.class));
+        sendRequestSuccessToPhone(phoneUT, EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE);
+
+        assertTrue(phoneUT.isNullCipherNotificationSupported());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_preferenceEnabled_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+
+        setNullCipherNotificationPreferenceEnabled(true);
+        phoneUT.handleNullCipherNotificationPreferenceChanged();
+
+        verify(mNullCipherNotifier, times(1)).enable(eq(mContext));
+        verify(mMockCi, times(1)).setSecurityAlgorithmsUpdatedEnabled(eq(true), any(Message.class));
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_preferenceDisabled_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        Mockito.reset(mNullCipherNotifier);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+
+        setNullCipherNotificationPreferenceEnabled(false);
+        phoneUT.handleNullCipherNotificationPreferenceChanged();
+
+        verify(mNullCipherNotifier, times(1)).disable(eq(mContext));
+        verify(mMockCi, times(1)).setSecurityAlgorithmsUpdatedEnabled(eq(true), any(Message.class));
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_unsupportedByModemOnRadioAvailable_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
         assertFalse(phoneUT.isNullCipherNotificationSupported());
 
@@ -3280,7 +3382,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNullCipherNotification_supportedByModem() {
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_supportedByModem_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
         assertFalse(phoneUT.isNullCipherNotificationSupported());
 
@@ -3293,7 +3396,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNullCipherNotification_preferenceEnabled() {
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_preferenceEnabled_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
 
         setNullCipherNotificationPreferenceEnabled(true);
@@ -3305,7 +3409,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNullCipherNotification_preferenceDisabled() {
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_preferenceDisabled_diableCellularApi() {
         Mockito.reset(mNullCipherNotifier);
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
 
