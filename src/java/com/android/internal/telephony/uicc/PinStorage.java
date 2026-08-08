@@ -557,6 +557,15 @@ public class PinStorage extends Handler {
         return "";
     }
 
+    private static Set<String> extractIccids(List<PlatformManagedPin> platformManagedPins) {
+        Set<String> platformManagedIccids = new HashSet<>();
+        for (PlatformManagedPin pin : platformManagedPins) {
+            platformManagedIccids.add(pin.iccid);
+        }
+
+        return platformManagedIccids;
+    }
+
     /**
      * Returns the platform-managed PINs in an opaque byte array for backing up.
      * As it contains the PINs in cleartext, must only be called if the user's backup
@@ -575,7 +584,7 @@ public class PinStorage extends Handler {
      *
      * @param data the data to restore from.
      */
-    public void restorePlatformManagedPinsFromBackup(byte[] data) {
+    public synchronized void restorePlatformManagedPinsFromBackup(byte[] data) {
         if (data == null || data.length == 0) {
             loge("Restoring of platform-managed PINs backup failed: data is null or empty.");
             return;
@@ -592,12 +601,19 @@ public class PinStorage extends Handler {
         List<PlatformManagedPin> mergedPins = mergeExistingAndBackupPins(existingPins,
                 pinsFromBackup);
 
+        Set<String> platformManagedIccids = extractIccids(mergedPins);
+
         SharedPreferences.Editor editor =
                 mContext.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE)
                         .edit();
-        savePlatformManagedPins(editor, mergedPins);
-        editor.commit();
-        logi("Restored %d pins", mergedPins.size() - existingPins.pins.length);
+        if (savePlatformManagedPins(editor, mergedPins)) {
+            savePlatformManagedIccids(editor, platformManagedIccids);
+            editor.commit();
+            logi("Restored %d pins", mergedPins.size() - existingPins.pins.length);
+        } else {
+            logi("Failed restoring %d pins", mergedPins.size() - existingPins.pins.length);
+        }
+        changeKeyguardListenerIfNecessary();
     }
 
     /**
@@ -1306,10 +1322,7 @@ public class PinStorage extends Handler {
             currentPins.remove(modifiedPinIndex);
         }
 
-        Set<String> platformManagedIccids = new HashSet();
-        for (PlatformManagedPin pin : currentPins) {
-            platformManagedIccids.add(pin.iccid);
-        }
+        Set<String> platformManagedIccids = extractIccids(currentPins);
 
         if (!savePlatformManagedPins(editor, currentPins)) {
             return false;
