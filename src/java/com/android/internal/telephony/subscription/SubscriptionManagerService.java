@@ -1611,6 +1611,19 @@ public class SubscriptionManagerService extends ISub.Stub {
 
                     builder.setEmbedded(1);
 
+                    if (mFeatureFlags.reenableUiccApplicationsOnEmbeddedSubscriptions()
+                            && !subInfo.areUiccApplicationsEnabled()) {
+                        logl("updateEmbeddedSubscriptions: UICC applications were unexpectedly "
+                                + "disabled for embedded subscription subId="
+                                + subInfo.getSubscriptionId()
+                                + ". Re-enabling UICC applications.");
+                        builder.setUiccApplicationsEnabled(1);
+                        if (embeddedProfile.getState()
+                                == EuiccProfileInfo.PROFILE_STATE_ENABLED) {
+                            setUiccApplicationsEnabledInternal(subInfo, true);
+                        }
+                    }
+
                     List<UiccAccessRule> ruleList = embeddedProfile.getUiccAccessRules();
                     if (ruleList != null && !ruleList.isEmpty()) {
                         builder.setNativeAccessRules(ruleList);
@@ -4400,7 +4413,6 @@ public class SubscriptionManagerService extends ISub.Stub {
 
         final long identity = Binder.clearCallingIdentity();
         try {
-
             SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
                     .getSubscriptionInfoInternal(subId);
             if (subInfo == null) {
@@ -4408,14 +4420,26 @@ public class SubscriptionManagerService extends ISub.Stub {
                         + "doesn't exist. subId=" + subId);
             }
 
-            if (subInfo.areUiccApplicationsEnabled() != enabled) {
-                mSubscriptionDatabaseManager.setUiccApplicationsEnabled(subId, enabled);
-                mSubscriptionManagerServiceCallbacks.forEach(
-                        callback -> callback.invokeFromExecutor(
-                                () -> callback.onUiccApplicationsEnabledChanged(subId)));
-            }
+            setUiccApplicationsEnabledInternal(subInfo, enabled);
         } finally {
             Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    /**
+     * Internal helper to set UICC applications enabled status in database and notify callbacks.
+     *
+     * @param subInfo SubscriptionInfoInternal object.
+     * @param enabled {@code true} if UICC applications are enabled.
+     */
+    private void setUiccApplicationsEnabledInternal(
+            @NonNull SubscriptionInfoInternal subInfo, boolean enabled) {
+        if (subInfo.areUiccApplicationsEnabled() != enabled) {
+            int subId = subInfo.getSubscriptionId();
+            mSubscriptionDatabaseManager.setUiccApplicationsEnabled(subId, enabled);
+            mSubscriptionManagerServiceCallbacks.forEach(
+                    callback -> callback.invokeFromExecutor(
+                            () -> callback.onUiccApplicationsEnabledChanged(subId)));
         }
     }
 
