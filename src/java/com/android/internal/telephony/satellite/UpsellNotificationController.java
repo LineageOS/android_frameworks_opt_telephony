@@ -31,11 +31,14 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.StatusBarManager;
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.ConnectivityManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerExecutor;
@@ -45,7 +48,7 @@ import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
-import android.service.notification.StatusBarNotification;
+import android.provider.Settings;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellIdentity;
 import android.telephony.CellInfo;
@@ -241,9 +244,9 @@ public class UpsellNotificationController extends Handler {
                 if (oldSubId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
                         && oldSubId != newSubId) {
                     plogd("EVENT_ACTIVE_DATA_SUB_CHANGED: DDS swapped. "
-                            + "Aborting active scan and clearing retry states for oldSubId="
+                            + "Aborting active scan and cancelling notification for oldSubId="
                             + oldSubId);
-                    stopSatelliteNetworkScan();
+                    cancelSatelliteUpsellNotification(oldSubId);
                 }
                 evaluateSatelliteUpsellNotification();
             }
@@ -263,13 +266,11 @@ public class UpsellNotificationController extends Handler {
             }
 
             case EVENT_ACTION_UPSELL_CLICKED -> {
-                if (msg.obj instanceof Integer) {
-                    int subId = (int) msg.obj;
-                    logd("EVENT_ACTION_UPSELL_CLICKED: subId=" + subId);
-                    handleUpsellClicked(subId);
-                } else {
-                    loge("EVENT_ACTION_UPSELL_CLICKED: Invalid or null subId object");
-                }
+                Intent targetIntent = msg.obj instanceof Intent ? (Intent) msg.obj : new Intent();
+                int subId = msg.arg1;
+                logd("EVENT_ACTION_UPSELL_CLICKED: subId=" + subId
+                        + ", targetIntent=" + targetIntent);
+                handleUpsellClicked(subId, targetIntent);
             }
             case EVENT_ACTION_UPSELL_DISMISSED -> {
                 if (msg.obj instanceof Integer) {
@@ -453,7 +454,7 @@ public class UpsellNotificationController extends Handler {
         }
     }
 
-    /**  A broadcast receiver that handles user interactions with the upsell notification */
+    /** A broadcast receiver that handles user interactions with the upsell notification */
     private final BroadcastReceiver mNotificationInteractionBroadcastReceiver =
             new BroadcastReceiver() {
                 @Override
@@ -474,14 +475,17 @@ public class UpsellNotificationController extends Handler {
                         return;
                     }
                     switch (intentAction) {
-                        case ACTION_UPSELL_CLICKED ->
-                                sendMessageAsync(EVENT_ACTION_UPSELL_CLICKED, subId);
-                        case ACTION_UPSELL_DISMISSED ->
-                                sendMessageAsync(EVENT_ACTION_UPSELL_DISMISSED, subId);
-                        case ACTION_UPSELL_SUPPRESSED ->
-                                sendMessageAsync(EVENT_ACTION_UPSELL_SUPPRESSED, subId);
-                        default ->
-                                plogd("Unknown notification action: " + intentAction);
+                        case ACTION_UPSELL_CLICKED -> {
+                            Intent targetIntent = receivedIntent.getParcelableExtra(
+                                    "target_intent", Intent.class);
+                            sendMessage(obtainMessage(EVENT_ACTION_UPSELL_CLICKED, subId, 0,
+                                    targetIntent));
+                        }
+                        case ACTION_UPSELL_DISMISSED -> sendMessageAsync(
+                                EVENT_ACTION_UPSELL_DISMISSED, subId);
+                        case ACTION_UPSELL_SUPPRESSED -> sendMessageAsync(
+                                EVENT_ACTION_UPSELL_SUPPRESSED, subId);
+                        default -> plogd("Unknown notification action: " + intentAction);
                     }
                 }
             };
@@ -600,6 +604,7 @@ public class UpsellNotificationController extends Handler {
     /**
      * Returns the duration (in milliseconds) for which the terrestrial network must remain stable
      * before the upsell notification is automatically dismissed.
+     *
      * @return The stability duration in milliseconds. Default is 1800 (30 minutes).
      */
     private long getTnStabilityDurationMillis() {
@@ -918,25 +923,38 @@ public class UpsellNotificationController extends Handler {
         logd("createSatelliteUpsellNotificationChannel: success");
     }
 
+    /**
+     * Builds and displays the Satellite Upsell notification to the user for the given
+     * subscription.
+     *
+     * <p>Configures the notification channel, resolves redirection intents (Carrier App, Web URL,
+     * or Settings fallback), and binds interactive actions:
+     * <ul>
+     *   <li><b>Content & Action 1 ("Learn More")</b>: Triggers {@link #ACTION_UPSELL_CLICKED}
+     *       carrying the target purchase redirection intent.</li>
+     *   <li><b>Action 2 ("Don't show again")</b>: Triggers {@link #ACTION_UPSELL_SUPPRESSED}
+     *       to permanently suppress future notifications for this subscription.</li>
+     *   <li><b>Delete Intent (Swipe Out)</b>: Triggers {@link #ACTION_UPSELL_DISMISSED}
+     *       to synchronize internal showing state when user dismisses the notification.</li>
+     * </ul>
+     *
+     * <p>All {@link PendingIntent} instances are parameterized with {@code subId} as the
+     * requestCode
+     * to prevent PendingIntent collision on Multi-SIM (DSDS) devices under {@code
+     * FLAG_UPDATE_CURRENT}.
+     *
+     * @param subId Subscription ID for which the notification should be displayed.
+     */
     private void displaySatelliteUpsellNotification(int subId) {
-        logd("displaySatelliteUpsellNotification: " + subId);
+        logd("displaySatelliteUpsellNotification: subId=" + subId);
+
+        // Ensure system notification channel exists for satellite upsell
         createSatelliteUpsellNotificationChannel();
 
-        String satellitePurchaseAppPackage = getSatellitePurchaseAppPackage();
-        logd("displaySatelliteUpsellNotification:"
-                + " satellitePurchaseAppPackage=" + satellitePurchaseAppPackage);
+        // Resolve landing page target intent (Carrier App > Web URL > Settings)
+        Intent targetIntent = getSatellitePurchaseIntent(subId);
 
-        Intent intent = null;
-        if (!TextUtils.isEmpty(satellitePurchaseAppPackage)) {
-            intent = mContext.getPackageManager()
-                    .getLaunchIntentForPackage(satellitePurchaseAppPackage);
-            if (intent != null) {
-                intent.putExtra(EXTRA_SUB_ID, subId);
-            } else {
-                loge("displaySatelliteUpsellNotification: Failed to resolve launch intent for: "
-                        + satellitePurchaseAppPackage);
-            }
-        }
+        // Initialize base notification builder with title, summary, icon and public visibility
         Notification.Builder builder = new Notification.Builder(mContext, NOTIFICATION_CHANNEL_ID)
                 // TODO (b/473657577): Update with final strings once available.
                 .setContentTitle(mContext.getString(R.string.satellite_upsell_notification_title))
@@ -946,16 +964,111 @@ public class UpsellNotificationController extends Handler {
                 .setColor(mContext.getColor(
                         com.android.internal.R.color.system_notification_accent_color))
                 .setVisibility(Notification.VISIBILITY_PUBLIC);
-        if (intent != null) {
-            PendingIntent contentIntent = getActivityPendingIntent(intent);
+
+        // Bind primary click action ("Learn More") if target intent was resolved
+        if (targetIntent != null) {
+            Intent clickIntent = new Intent(ACTION_UPSELL_CLICKED);
+            clickIntent.putExtra(EXTRA_SUBSCRIPTION_ID, subId);
+            clickIntent.putExtra("target_intent", targetIntent);
+
+            // Parameterize PendingIntent requestCode with subId to avoid DSDS collisions
+            PendingIntent contentIntent = getBroadcastPendingIntent(subId, clickIntent);
             builder.setContentIntent(contentIntent);
+
+            // "Learn More" action button launching landing page redirection
+            Notification.Action learnMoreAction = new Notification.Action.Builder(0,
+                    mContext.getText(R.string.satellite_upsell_notification_learn_more),
+                    contentIntent).build();
+            builder.addAction(learnMoreAction);
         }
-        // TODO (b/473922125) :
-        //  Action 1: 'Learn More', Action 2: 'Don't show again', Action 3: Dismissing/swiping out
+
+        // "Don't show again" to suppress future upsell notifications
+        Intent suppressIntent = new Intent(ACTION_UPSELL_SUPPRESSED);
+        suppressIntent.putExtra(EXTRA_SUBSCRIPTION_ID, subId);
+        PendingIntent suppressPendingIntent = getBroadcastPendingIntent(subId, suppressIntent);
+        Notification.Action suppressAction = new Notification.Action.Builder(0,
+                mContext.getText(R.string.satellite_upsell_notification_suppress),
+                suppressPendingIntent).build();
+        builder.addAction(suppressAction);
+
+        // Bind Delete Intent to synchronize internal showing state when user swipes notification
+        // away
+        Intent dismissIntent = new Intent(ACTION_UPSELL_DISMISSED);
+        dismissIntent.putExtra(EXTRA_SUBSCRIPTION_ID, subId);
+        PendingIntent deleteIntent = getBroadcastPendingIntent(subId, dismissIntent);
+        builder.setDeleteIntent(deleteIntent);
+
+        // Post notification to system NotificationManager and record showing state
         mNotificationManager.notifyAsUser(
                 NOTIFICATION_TAG, NOTIFICATION_ID, builder.build(), UserHandle.ALL);
         mIsSatelliteUpsellNotificationShowing.set(true);
         recordNotificationSent(subId);
+    }
+
+    /**
+     * Resolves the target {@link Intent} used to redirect the user when interacting with
+     * the satellite upsell notification.
+     *
+     * <p>Redirection follows a strict 3-tier fallback hierarchy:
+     * <ol>
+     *   <li><b>Carrier Purchase App</b>: Highest priority. Attempts to launch an explicit
+     *   carrier app.</li>
+     *   <li><b>Carrier Redirect URL</b>: Second priority. Launches default web browser with
+     *   carrier web page.</li>
+     *   <li><b>Settings Fallback</b>: Lowest priority. Directs user to core Satellite Settings
+     *   screen.</li>
+     * </ol>
+     *
+     * @param subId Subscription ID to resolve the purchase intent for.
+     * @return Resolved {@link Intent} ready to be launched via {@code startActivity}.
+     */
+    @VisibleForTesting
+    public Intent getSatellitePurchaseIntent(int subId) {
+        // Check for custom carrier purchase app package defined in system/carrier properties.
+        String satellitePurchaseAppPackage = getSatellitePurchaseAppPackage();
+        logd("getSatellitePurchaseIntent: satellitePurchaseAppPackage="
+                + satellitePurchaseAppPackage);
+
+        if (!TextUtils.isEmpty(satellitePurchaseAppPackage)) {
+            Intent intent = mContext.getPackageManager()
+                    .getLaunchIntentForPackage(satellitePurchaseAppPackage);
+            if (intent != null) {
+                intent.putExtra(EXTRA_SUB_ID, subId);
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return intent;
+            } else {
+                loge("getSatellitePurchaseIntent: Failed to resolve launch intent for: "
+                        + satellitePurchaseAppPackage);
+            }
+        }
+
+        // Check for carrier-specific web redirect URL configured in CarrierConfig.
+        String redirectUrl = getSatelliteUpsellRedirectUrl(subId);
+        logd("getSatellitePurchaseIntent: redirectUrl=" + redirectUrl);
+        if (!TextUtils.isEmpty(redirectUrl)) {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(redirectUrl));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            return intent;
+        }
+
+        // Fallback to the platform-default Satellite Settings page.
+        logd("getSatellitePurchaseIntent: Fallback to Settings.ACTION_SATELLITE_SETTING");
+        Intent intent = new Intent(Settings.ACTION_SATELLITE_SETTING);
+        intent.putExtra(EXTRA_SUB_ID, subId);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return intent;
+    }
+
+    private String getSatelliteUpsellRedirectUrl(int subId) {
+        PersistableBundle config = mCarrierConfigMap.get(subId);
+        logd("getSatelliteUpsellRedirectUrl: config=" + config);
+        if (config != null) {
+            String url = config.getString(
+                    CarrierConfigManager.KEY_SATELLITE_INFORMATION_REDIRECT_URL_STRING, "");
+            logd("getSatelliteUpsellRedirectUrl: url=" + url);
+            return url;
+        }
+        return "";
     }
 
     /**
@@ -1001,6 +1114,12 @@ public class UpsellNotificationController extends Handler {
     protected PendingIntent getActivityPendingIntent(Intent intent) {
         return PendingIntent.getActivity(
                 mContext, 0, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    protected PendingIntent getBroadcastPendingIntent(int requestCode, Intent intent) {
+        return PendingIntent.getBroadcast(
+                mContext, requestCode, intent,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
@@ -1062,7 +1181,7 @@ public class UpsellNotificationController extends Handler {
         SatelliteUpsellNotificationEligibility eligibilityStatus =
                 getUpsellEligibilityStatus(satelliteUpsellNotificationSubId);
         plogd("evaluateSatelliteUpsellNotification: eligibilityStatus=" + eligibilityStatus);
-        switch(eligibilityStatus) {
+        switch (eligibilityStatus) {
             case INELIGIBLE_AIRPLANE_MODE:
                 removeMessages(EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
                         Integer.valueOf(satelliteUpsellNotificationSubId));
@@ -1094,7 +1213,7 @@ public class UpsellNotificationController extends Handler {
                 logd("evaluateSatelliteUpsellNotification: eligible");
                 break;
 
-            default :
+            default:
                 logd("evaluateSatelliteUpsellNotification: default do nothing");
                 break;
         }
@@ -1288,6 +1407,7 @@ public class UpsellNotificationController extends Handler {
                     EVENT_SATELLITE_UPSELL_NOTIFICATION_SCAN_ERROR, errorCode, mSubId));
         }
     }
+
     private static final int MAX_SCAN_ATTEMPTS = 5;
 
     private void handleScanFailureAndScheduleRetry(int subId) {
@@ -1336,6 +1456,7 @@ public class UpsellNotificationController extends Handler {
             logd("Device is no longer eligible for upsell notification. Skipping retry.");
         }
     }
+
     /**
      * Processes the expiration of the stability timer by validating eligibility and
      * triggering either an immediate cancellation of the satellite upsell notification
@@ -1364,9 +1485,60 @@ public class UpsellNotificationController extends Handler {
                 Integer.valueOf(subId));
     }
 
-    private void handleUpsellClicked(int subId) {
+    /**
+     * Handles user tap events on the satellite upsell notification or its action buttons.
+     *
+     * <p>Executes user interaction logging, dismisses active notification state, and launches
+     * the resolved landing page intent.
+     *
+     * @param subId        Subscription ID associated with the interaction.
+     * @param targetIntent Pre-resolved or fallback {@link Intent} to launch.
+     */
+    private void handleUpsellClicked(int subId, @NonNull Intent targetIntent) {
+        logd("handleUpsellClicked: subId=" + subId + ", targetIntent=" + targetIntent);
+        if (subId == INVALID_SUBSCRIPTION_ID) {
+            loge("handleUpsellClicked: subId is INVALID_SUBSCRIPTION_ID");
+            return;
+        }
+
+        // Record interaction timestamp for frequency cap / cooldown calculations
         recordUserInteraction(subId);
+
+        // Immediately cancel active notification UI and update showing state flag
         cancelSatelliteUpsellNotification(subId);
+
+        // Fall back to resolving purchase intent if passed targetIntent is uninitialized
+        if (targetIntent.getAction() == null && targetIntent.getComponent() == null) {
+            logd("handleUpsellClicked: targetIntent is empty, falling back");
+            targetIntent = getSatellitePurchaseIntent(subId);
+        }
+
+        // Launch landing page activity if intent resolution succeeded
+        if (targetIntent != null
+                && (targetIntent.getAction() != null || targetIntent.getComponent() != null)) {
+            collapseStatusBar();
+            try {
+                targetIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                mContext.startActivityAsUser(targetIntent, UserHandle.CURRENT);
+                logd("handleUpsellClicked: Successfully launched landing page");
+            } catch (ActivityNotFoundException | SecurityException
+                     | android.util.AndroidRuntimeException e) {
+                loge("handleUpsellClicked: Failed to launch activity: " + e);
+            }
+        } else {
+            loge("handleUpsellClicked: empty or invalid targetIntent, skip startActivityAsUser.");
+        }
+    }
+
+    private void collapseStatusBar() {
+        try {
+            StatusBarManager statusBarManager = mContext.getSystemService(StatusBarManager.class);
+            if (statusBarManager != null) {
+                statusBarManager.collapsePanels();
+            }
+        } catch (Exception e) {
+            loge("collapseStatusBar: Fail to collapse status bar. Exception=" + e);
+        }
     }
 
     private void handleUpsellDismissed(int subId) {
