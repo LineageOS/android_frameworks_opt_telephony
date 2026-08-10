@@ -23,6 +23,7 @@ import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLI
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL;
 import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 
+import static com.android.internal.telephony.satellite.UpsellNotificationController.EXTRA_SUB_ID;
 import static com.android.internal.telephony.satellite.UpsellNotificationController.KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE;
 
 import static org.junit.Assert.assertEquals;
@@ -48,6 +49,8 @@ import android.annotation.Nullable;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.StatusBarManager;
+import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -55,12 +58,13 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.res.Resources;
-import android.os.Bundle;
+import android.net.Uri;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.UserHandle;
-import android.service.notification.StatusBarNotification;
+import android.provider.Settings;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellIdentityLte;
 import android.telephony.CellInfoLte;
@@ -89,6 +93,7 @@ import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.Mockito;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -152,11 +157,14 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         doReturn(mTelephonyManager).when(mTelephonyManager).createForSubscriptionId(anyInt());
         doReturn(true).when(mTelephonyManager).isRadioOn();
         replaceInstance(SatelliteController.class, "sInstance", null, mMockSatelliteController);
-
+        Mockito.doNothing().when(mCarrierConfigManager)
+                .registerCarrierConfigChangeListener(any(), any());
+        doReturn(SUB_ID).when(mPhone).getSubId();
         mUpsellNotificationController = new TestUpsellNotificationController(
                 mContext, mTestableLooper.getLooper(), mFeatureFlags);
 
         syncInternalFields();
+        setActiveDataSubId(SUB_ID);
 
         Field instance = UpsellNotificationController.class.getDeclaredField("sInstance");
         instance.setAccessible(true);
@@ -172,6 +180,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 mTelephonyManager);
         setPrivateField(mUpsellNotificationController, "mSatelliteController",
                 mMockSatelliteController);
+        setPrivateField(mUpsellNotificationController, "mCarrierConfigManager",
+                mCarrierConfigManager);
     }
 
     @After
@@ -304,8 +314,8 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testDisplayUpsellNotification_NoPackage_NoPendingIntent() throws Exception {
-        logd("testDisplayUpsellNotification_NoPackage_NoPendingIntent");
+    public void testDisplayUpsellNotification_NoPackage_FallbackToSettings() throws Exception {
+        logd("testDisplayUpsellNotification_NoPackage_FallbackToSettings");
         ((TestUpsellNotificationController) mUpsellNotificationController)
                 .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE, null);
 
@@ -320,7 +330,11 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         Intent capturedIntent = ((TestUpsellNotificationController) mUpsellNotificationController)
                 .mLastTargetIntent;
-        assertNull(capturedIntent);
+        assertNotNull(capturedIntent);
+        assertEquals(Settings.ACTION_SATELLITE_SETTING, capturedIntent.getAction());
+        assertEquals(SUB_ID, capturedIntent.getIntExtra(
+                UpsellNotificationController.EXTRA_SUB_ID, -1));
+        assertTrue((capturedIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
 
         logd("Check if notifyAsUser is called.");
         verify(mMockNotificationManager).notifyAsUser(
@@ -329,9 +343,9 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testDisplayUpsellNotification_RedirectionResolutionFailed_NoPendingIntent()
+    public void testDisplayUpsellNotification_RedirectionResolutionFailed_FallbackToSettings()
             throws Exception {
-        logd("testDisplayUpsellNotification_RedirectionResolutionFailed_NoPendingIntent");
+        logd("testDisplayUpsellNotification_RedirectionResolutionFailed_FallbackToSettings");
         ((TestUpsellNotificationController) mUpsellNotificationController)
                 .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE,
                         TEST_PURCHASE_APP_PACKAGE);
@@ -354,12 +368,85 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
 
         Intent capturedIntent = ((TestUpsellNotificationController) mUpsellNotificationController)
                 .mLastTargetIntent;
-        assertNull(capturedIntent);
+        assertNotNull(capturedIntent);
+        assertEquals(Settings.ACTION_SATELLITE_SETTING, capturedIntent.getAction());
+        assertEquals(SUB_ID, capturedIntent.getIntExtra(
+                UpsellNotificationController.EXTRA_SUB_ID, -1));
+        assertTrue((capturedIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
 
         logd("Check if notifyAsUser is called.");
         verify(mMockNotificationManager).notifyAsUser(
                 eq(UPSELL_NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
                 any(), eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testDisplayUpsellNotification_CarrierRedirectUrl() throws Exception {
+        logd("testDisplayUpsellNotification_CarrierRedirectUrl");
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE, null);
+
+        setupEligibleState(true);
+        setupCarrierConfig(SUB_ID, true, "https://example.com/upsell");
+
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED,
+                        Integer.valueOf(SUB_ID)));
+        processAllMessages();
+
+        Intent capturedIntent = ((TestUpsellNotificationController) mUpsellNotificationController)
+                .mLastTargetIntent;
+        assertNotNull(capturedIntent);
+        assertEquals(Intent.ACTION_VIEW, capturedIntent.getAction());
+        assertEquals("https://example.com/upsell", capturedIntent.getDataString());
+        assertTrue((capturedIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
+        logd("Check if notifyAsUser is called.");
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(UPSELL_NOTIFICATION_TAG), eq(SatelliteController.NOTIFICATION_ID),
+                any(), eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testGetSatellitePurchaseIntent_Resolution() throws Exception {
+        logd("testGetSatellitePurchaseIntent_Resolution");
+
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "getSatellitePurchaseIntent", int.class);
+        method.setAccessible(true);
+
+        // 1st Priority: Carrier Test App Package
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE,
+                        TEST_PURCHASE_APP_PACKAGE);
+        Intent mockLaunchIntent = new Intent("mock.action.LAUNCH");
+        doReturn(mockLaunchIntent).when(mPackageManager)
+                .getLaunchIntentForPackage(TEST_PURCHASE_APP_PACKAGE);
+
+        Intent intent = (Intent) method.invoke(mUpsellNotificationController, SUB_ID);
+        assertNotNull(intent);
+        assertEquals("mock.action.LAUNCH", intent.getAction());
+        assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
+        // 2nd Priority: Carrier Redirect URL (when package is null/empty)
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE, null);
+        setupCarrierConfig(SUB_ID, true, "https://example.com/upsell");
+
+        intent = (Intent) method.invoke(mUpsellNotificationController, SUB_ID);
+        assertNotNull(intent);
+        assertEquals(Intent.ACTION_VIEW, intent.getAction());
+        assertEquals("https://example.com/upsell", intent.getDataString());
+        assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
+        // 3rd Priority (Fallback): Settings Screen (when both package and URL are empty)
+        setupCarrierConfig(SUB_ID, true, (String) null); // Clear redirect URL
+
+        intent = (Intent) method.invoke(mUpsellNotificationController, SUB_ID);
+        assertNotNull(intent);
+        assertEquals(Settings.ACTION_SATELLITE_SETTING, intent.getAction());
+        assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
     }
 
     @Test
@@ -722,11 +809,21 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     private void setupCarrierConfig(int subId, boolean supported) throws Exception {
-        setupCarrierConfig(subId, supported, 24, 5, 20);
+        setupCarrierConfig(subId, supported, 24, 5, 20, null);
+    }
+
+    private void setupCarrierConfig(int subId, boolean supported, String redirectUrl)
+            throws Exception {
+        setupCarrierConfig(subId, supported, 24, 5, 20, redirectUrl);
     }
 
     private void setupCarrierConfig(int subId, boolean supported, int throttleHours, int maxDaily,
             int maxMonthly) throws Exception {
+        setupCarrierConfig(subId, supported, throttleHours, maxDaily, maxMonthly, null);
+    }
+
+    private void setupCarrierConfig(int subId, boolean supported, int throttleHours, int maxDaily,
+            int maxMonthly, String redirectUrl) throws Exception {
         PersistableBundle config = new PersistableBundle();
         config.putBoolean(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL, supported);
         config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_HYSTERESIS_SEC_INT, 900);
@@ -736,6 +833,10 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 maxDaily);
         config.putInt(KEY_CARRIER_ROAMING_SATELLITE_UPSELL_NOTIFICATION_MAXIMUM_MONTHLY_COUNT_INT,
                 maxMonthly);
+        if (redirectUrl != null) {
+            config.putString(CarrierConfigManager.KEY_SATELLITE_INFORMATION_REDIRECT_URL_STRING,
+                    redirectUrl);
+        }
 
         Field mapField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
                 "mCarrierConfigMap");
@@ -747,6 +848,11 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
             mapField.set(mUpsellNotificationController, map);
         }
         map.put(subId, config);
+        doReturn(config).when(mCarrierConfigManager).getConfigForSubId(anyInt());
+        doReturn(config).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                (String[]) any());
+        doReturn(config).when(mCarrierConfigManager).getConfigForSubId(anyInt(),
+                anyString(), anyString(), anyString(), anyString(), anyString());
     }
 
     private void setupCarrierConfigManagerForScan(int subId, String plmn, int tech, int[] freqs)
@@ -930,6 +1036,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         Intent intent =
                 new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
         intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        intent.putExtra("target_intent", new Intent("mock.action.TEST_LANDING"));
         getBroadcastReceiver().onReceive(mContext, intent);
         processAllMessages();
 
@@ -1113,6 +1220,7 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         Intent intent =
                 new Intent("com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
         intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        intent.putExtra("target_intent", new Intent("mock.action.TEST_LANDING"));
         getBroadcastReceiver().onReceive(mContext, intent);
         processAllMessages();
 
@@ -1123,6 +1231,63 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
                 eq(UserHandle.ALL));
 
         // Verify cooldown is active
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testHandleActionUpsellClicked_NullTargetIntentExtra() throws Exception {
+        logd("testHandleActionUpsellClicked_NullTargetIntentExtra");
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        sFakeElapsedRealtime = 1000;
+
+        // Send broadcast WITHOUT "target_intent" extra
+        Intent intent = new Intent(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Verify notification is cancelled and cooldown is active even without intent
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+        Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "isSatelliteUpsellNotificationThrottled", int.class);
+        throttledMethod.setAccessible(true);
+        assertTrue((boolean) throttledMethod.invoke(mUpsellNotificationController, SUB_ID));
+    }
+
+    @Test
+    public void testHandleActionUpsellClicked_EmptyTargetIntent() throws Exception {
+        logd("testHandleActionUpsellClicked_EmptyTargetIntent");
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+        setPrivateField(mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing",
+                new AtomicBoolean(true));
+
+        sFakeElapsedRealtime = 1000;
+
+        // Send broadcast WITH new Intent() (no action/component)
+        Intent intent = new Intent(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        intent.putExtra("target_intent", new Intent());
+        getBroadcastReceiver().onReceive(mContext, intent);
+        processAllMessages();
+
+        // Verify notification is cancelled and cooldown is active
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
         Method throttledMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
                 "isSatelliteUpsellNotificationThrottled", int.class);
         throttledMethod.setAccessible(true);
@@ -1705,6 +1870,55 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testActiveDataSubChanged_CancelsActiveNotification() throws Exception {
+        logd("testActiveDataSubChanged_CancelsActiveNotification");
+
+        // 1. Setup environment and show notification on SUB_ID
+        setActiveDataSubId(SUB_ID);
+        setupCarrierConfig(SUB_ID, true);
+
+        // Mock resources to return non-null titles
+        doReturn("Title").when(mMockResources).getString(
+                eq(com.android.internal.R.string.satellite_upsell_notification_title));
+        doReturn("Summary").when(mMockResources).getString(
+                eq(com.android.internal.R.string.satellite_upsell_notification_summary));
+        doReturn("Don't show again").when(mMockResources).getText(
+                eq(com.android.internal.R.string.satellite_upsell_notification_suppress));
+
+        // Trigger notification display via reflection
+        Method displayMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "displaySatelliteUpsellNotification", int.class);
+        displayMethod.setAccessible(true);
+        displayMethod.invoke(mUpsellNotificationController, SUB_ID);
+        processAllMessages();
+
+        // Verify showing flag is true and notification is posted
+        AtomicBoolean flag = (AtomicBoolean) getPrivateField(
+                mUpsellNotificationController, "mIsSatelliteUpsellNotificationShowing");
+        assertTrue(flag.get());
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                any(),
+                eq(UserHandle.ALL));
+
+        // 2. Switch Default Data SubId to SUB_ID + 1 (another SIM)
+        int otherSubId = SUB_ID + 1;
+        // Send EVENT_ACTIVE_DATA_SUB_CHANGED to trigger cleanups
+        mUpsellNotificationController.sendMessage(
+                mUpsellNotificationController.obtainMessage(
+                        EVENT_ACTIVE_DATA_SUB_CHANGED, otherSubId, 0));
+        processAllMessages();
+
+        // 3. Verify that old SUB_ID's notification is cancelled
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+        assertFalse(flag.get());
+    }
+
+    @Test
     public void testScanCompleteWithoutMatch_SchedulesRetry() throws Exception {
         logd("testScanCompleteWithoutMatch_SchedulesRetry");
 
@@ -1890,12 +2104,373 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         );
     }
 
+    @Test
+    public void testDisplayUpsellNotification_Actions() throws Exception {
+        logd("testDisplayUpsellNotification_Actions");
+
+        // Mock resources to return non-null action titles
+        doReturn("Learn More").when(mMockResources).getText(anyInt());
+        doReturn("Title").when(mMockResources).getString(anyInt());
+
+        setupCarrierConfig(SUB_ID, true, 2 /* throttleHours */, 5 /* maxDaily */,
+                20 /* maxMonthly */);
+
+        // 1st Priority: Carrier Test App Package
+        ((TestUpsellNotificationController) mUpsellNotificationController)
+                .setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE,
+                        TEST_PURCHASE_APP_PACKAGE);
+        Intent mockLaunchIntent = new Intent("mock.action.LAUNCH");
+        doReturn(mockLaunchIntent).when(mPackageManager)
+                .getLaunchIntentForPackage(TEST_PURCHASE_APP_PACKAGE);
+
+        // Trigger notification display via reflection
+        Method displayMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "displaySatelliteUpsellNotification", int.class);
+        displayMethod.setAccessible(true);
+        displayMethod.invoke(mUpsellNotificationController, SUB_ID);
+        processAllMessages();
+
+        // Capture the notification
+        ArgumentCaptor<Notification> notificationCaptor =
+                ArgumentCaptor.forClass(Notification.class);
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                notificationCaptor.capture(),
+                eq(UserHandle.ALL));
+
+        Notification notification = notificationCaptor.getValue();
+        assertNotNull(notification);
+
+        // Verify actions
+        assertNotNull(notification.actions);
+        assertEquals(2, notification.actions.length);
+
+        // Verify Action 1: Learn More
+        Notification.Action action1 = notification.actions[0];
+        assertNotNull(action1.title);
+        assertNotNull(action1.actionIntent);
+
+        // Verify Action 2: Don't show again
+        Notification.Action action2 = notification.actions[1];
+        assertNotNull(action2.title);
+        assertNotNull(action2.actionIntent);
+    }
+
+    @Test
+    public void testDisplayUpsellNotification_DeleteIntent() throws Exception {
+        logd("testDisplayUpsellNotification_DeleteIntent");
+
+        // Mock resources to return non-null titles
+        doReturn("Title").when(mMockResources).getString(
+                eq(com.android.internal.R.string.satellite_upsell_notification_title));
+        doReturn("Summary").when(mMockResources).getString(
+                eq(com.android.internal.R.string.satellite_upsell_notification_summary));
+        doReturn("Don't show again").when(mMockResources).getText(
+                eq(com.android.internal.R.string.satellite_upsell_notification_suppress));
+
+        // Trigger notification display via reflection
+        Method displayMethod = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "displaySatelliteUpsellNotification", int.class);
+        displayMethod.setAccessible(true);
+        displayMethod.invoke(mUpsellNotificationController, SUB_ID);
+        processAllMessages();
+
+        ArgumentCaptor<Notification> notificationCaptor =
+                ArgumentCaptor.forClass(Notification.class);
+        verify(mMockNotificationManager).notifyAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                notificationCaptor.capture(),
+                eq(UserHandle.ALL));
+
+        Notification notification = notificationCaptor.getValue();
+        assertNotNull(notification);
+        assertNotNull(notification.deleteIntent);
+
+        // Verify captured deleteIntent details
+        TestUpsellNotificationController controller =
+                (TestUpsellNotificationController) mUpsellNotificationController;
+        boolean foundDismissIntent = false;
+        for (Intent intent : controller.mCapturedIntents) {
+            if ("com.android.internal.telephony.satellite.ACTION_UPSELL_DISMISSED"
+                    .equals(intent.getAction())) {
+                assertEquals(SUB_ID, intent.getIntExtra(
+                        TelephonyManager.EXTRA_SUBSCRIPTION_ID,
+                        INVALID_SUBSCRIPTION_ID));
+                foundDismissIntent = true;
+                break;
+            }
+        }
+        assertTrue("Dismiss intent not generated", foundDismissIntent);
+    }
+
+    @Test
+    public void testHandleUpsellClicked_InvalidSubId_ReturnsEarly() throws Exception {
+        logd("testHandleUpsellClicked_InvalidSubId_ReturnsEarly");
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "handleUpsellClicked", int.class, Intent.class);
+        method.setAccessible(true);
+        method.invoke(mUpsellNotificationController, INVALID_SUBSCRIPTION_ID, new Intent());
+
+        verify(mMockNotificationManager, never()).cancelAsUser(any(), anyInt(), any());
+    }
+
+    @Test
+    public void testHandleUpsellClicked_ActivityLaunchException_HandledGracefully()
+            throws Exception {
+        logd("testHandleUpsellClicked_ActivityLaunchException_HandledGracefully");
+        Mockito.doThrow(new ActivityNotFoundException())
+                .when(mContext).startActivityAsUser(any(), any());
+
+        // Set showing state to true so cancelAsUser is executed.
+        Field field = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mIsSatelliteUpsellNotificationShowing");
+        field.setAccessible(true);
+        ((AtomicBoolean) field.get(mUpsellNotificationController)).set(true);
+
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "handleUpsellClicked", int.class, Intent.class);
+        method.setAccessible(true);
+        method.invoke(mUpsellNotificationController, SUB_ID, new Intent("mock.action.LAUNCH"));
+
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testNotificationBroadcastReceiver_ActionUpsellClicked() throws Exception {
+        logd("testNotificationBroadcastReceiver_ActionUpsellClicked");
+        Field receiverField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mNotificationInteractionBroadcastReceiver");
+        receiverField.setAccessible(true);
+        BroadcastReceiver receiver = (BroadcastReceiver) receiverField.get(
+                mUpsellNotificationController);
+
+        Intent intent = new Intent(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+        Intent targetIntent = new Intent("mock.action.PURCHASE");
+        intent.putExtra("target_intent", targetIntent);
+
+        receiver.onReceive(mContext, intent);
+        processAllMessages();
+
+        verify(mContext).startActivityAsUser(any(), eq(UserHandle.CURRENT));
+    }
+
+    @Test
+    public void testNotificationBroadcastReceiver_ActionUpsellDismissed() throws Exception {
+        logd("testNotificationBroadcastReceiver_ActionUpsellDismissed");
+        Field receiverField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mNotificationInteractionBroadcastReceiver");
+        receiverField.setAccessible(true);
+        BroadcastReceiver receiver = (BroadcastReceiver) receiverField.get(
+                mUpsellNotificationController);
+
+        Intent intent = new Intent(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_DISMISSED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+
+        receiver.onReceive(mContext, intent);
+        processAllMessages();
+
+        Field showingField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mIsSatelliteUpsellNotificationShowing");
+        showingField.setAccessible(true);
+        assertFalse(((AtomicBoolean) showingField.get(mUpsellNotificationController)).get());
+    }
+
+    @Test
+    public void testNotificationBroadcastReceiver_ActionUpsellSuppressed() throws Exception {
+        logd("testNotificationBroadcastReceiver_ActionUpsellSuppressed");
+        Field receiverField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mNotificationInteractionBroadcastReceiver");
+        receiverField.setAccessible(true);
+        BroadcastReceiver receiver = (BroadcastReceiver) receiverField.get(
+                mUpsellNotificationController);
+
+        Field showingField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mIsSatelliteUpsellNotificationShowing");
+        showingField.setAccessible(true);
+        ((AtomicBoolean) showingField.get(mUpsellNotificationController)).set(true);
+
+        Intent intent = new Intent(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_SUPPRESSED");
+        intent.putExtra(TelephonyManager.EXTRA_SUBSCRIPTION_ID, SUB_ID);
+
+        receiver.onReceive(mContext, intent);
+        processAllMessages();
+
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testNotificationBroadcastReceiver_InvalidOrEmptyAction_NoOp() throws Exception {
+        logd("testNotificationBroadcastReceiver_InvalidOrEmptyAction_NoOp");
+        Field receiverField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mNotificationInteractionBroadcastReceiver");
+        receiverField.setAccessible(true);
+        BroadcastReceiver receiver = (BroadcastReceiver) receiverField.get(
+                mUpsellNotificationController);
+
+        // Empty Action
+        receiver.onReceive(mContext, new Intent());
+        processAllMessages();
+
+        // Invalid subId
+        Intent intent = new Intent(
+                "com.android.internal.telephony.satellite.ACTION_UPSELL_CLICKED");
+        receiver.onReceive(mContext, intent);
+        processAllMessages();
+
+        verify(mContext, never()).startActivityAsUser(any(), any());
+    }
+
+    @Test
+    public void testGetSatellitePurchaseIntent_3TierFallback() throws Exception {
+        logd("testGetSatellitePurchaseIntent_3TierFallback");
+        TestUpsellNotificationController controller =
+                (TestUpsellNotificationController) mUpsellNotificationController;
+
+        // 1. First Priority: Carrier App Package
+        controller.setSystemProperty(
+                KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE, TEST_PURCHASE_APP_PACKAGE);
+        Intent appLaunchIntent = new Intent("mock.action.APP_LAUNCH");
+        doReturn(appLaunchIntent).when(mPackageManager).getLaunchIntentForPackage(
+                TEST_PURCHASE_APP_PACKAGE);
+
+        Intent intent1 = controller.getSatellitePurchaseIntent(SUB_ID);
+        assertNotNull(intent1);
+        assertEquals(SUB_ID, intent1.getIntExtra(EXTRA_SUB_ID, INVALID_SUBSCRIPTION_ID));
+
+        // 2. Second Priority: Carrier Web Redirect URL
+        controller.setSystemProperty(KEY_SATELLITE_PURCHASE_TEST_APP_PACKAGE, "");
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putString(CarrierConfigManager.KEY_SATELLITE_INFORMATION_REDIRECT_URL_STRING,
+                "https://carrier.com/satellite_plan");
+        Field configMapField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mCarrierConfigMap");
+        configMapField.setAccessible(true);
+        ((Map<Integer, PersistableBundle>) configMapField.get(mUpsellNotificationController))
+                .put(SUB_ID, bundle);
+
+        Intent intent2 = controller.getSatellitePurchaseIntent(SUB_ID);
+        assertNotNull(intent2);
+        assertEquals(Intent.ACTION_VIEW, intent2.getAction());
+        assertEquals(Uri.parse("https://carrier.com/satellite_plan"), intent2.getData());
+
+        // 3. Third Priority: Settings Fallback
+        bundle.putString(CarrierConfigManager.KEY_SATELLITE_INFORMATION_REDIRECT_URL_STRING, "");
+        Intent intent3 = controller.getSatellitePurchaseIntent(SUB_ID);
+        assertNotNull(intent3);
+        assertEquals(Settings.ACTION_SATELLITE_SETTING, intent3.getAction());
+        assertEquals(SUB_ID, intent3.getIntExtra(EXTRA_SUB_ID, INVALID_SUBSCRIPTION_ID));
+    }
+
+    @Test
+    public void testHandleUpsellClicked_FallbackWhenTargetIntentEmpty() throws Exception {
+        logd("testHandleUpsellClicked_FallbackWhenTargetIntentEmpty");
+        Field showingField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mIsSatelliteUpsellNotificationShowing");
+        showingField.setAccessible(true);
+        ((AtomicBoolean) showingField.get(mUpsellNotificationController)).set(true);
+
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "handleUpsellClicked", int.class, Intent.class);
+        method.setAccessible(true);
+
+        // Empty targetIntent triggers fallback to Settings
+        method.invoke(mUpsellNotificationController, SUB_ID, new Intent());
+
+        ArgumentCaptor<Intent> captor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).startActivityAsUser(captor.capture(), eq(UserHandle.CURRENT));
+        assertEquals(Settings.ACTION_SATELLITE_SETTING, captor.getValue().getAction());
+    }
+
+    @Test
+    public void testHandleUpsellClicked_SecurityException_HandledGracefully() throws Exception {
+        logd("testHandleUpsellClicked_SecurityException_HandledGracefully");
+        Mockito.doThrow(new SecurityException()).when(mContext).startActivityAsUser(any(), any());
+
+        Field field = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mIsSatelliteUpsellNotificationShowing");
+        field.setAccessible(true);
+        ((AtomicBoolean) field.get(mUpsellNotificationController)).set(true);
+
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "handleUpsellClicked", int.class, Intent.class);
+        method.setAccessible(true);
+        method.invoke(mUpsellNotificationController, SUB_ID, new Intent("mock.action.LAUNCH"));
+
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    public void testActiveDataSubChanged_DdsSwapped_CancelsPreviousNotification() throws Exception {
+        logd("testActiveDataSubChanged_DdsSwapped_CancelsPreviousNotification");
+        int subId1 = 1;
+        int subId2 = 2;
+
+        Field activeSubField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mActiveDataSubId");
+        activeSubField.setAccessible(true);
+        ((AtomicInteger) activeSubField.get(mUpsellNotificationController)).set(subId1);
+
+        Field showingField = getFieldInHierarchy(mUpsellNotificationController.getClass(),
+                "mIsSatelliteUpsellNotificationShowing");
+        showingField.setAccessible(true);
+        ((AtomicBoolean) showingField.get(mUpsellNotificationController)).set(true);
+
+        // Simulate EVENT_ACTIVE_DATA_SUB_CHANGED with subId2
+        Message msg = mUpsellNotificationController.obtainMessage(
+                2 /* EVENT_ACTIVE_DATA_SUB_CHANGED */, subId2, 0);
+        mUpsellNotificationController.sendMessage(msg);
+        processAllMessages();
+
+        // Verify previous subId1 notification is cancelled
+        verify(mMockNotificationManager).cancelAsUser(
+                eq(UPSELL_NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID),
+                eq(UserHandle.ALL));
+        assertEquals(subId2,
+                ((AtomicInteger) activeSubField.get(mUpsellNotificationController)).get());
+    }
+
+    @Test
+    public void testCollapseStatusBar_InvokesStatusBarManager() throws Exception {
+        logd("testCollapseStatusBar_InvokesStatusBarManager");
+        StatusBarManager mockStatusBarManager = mock(StatusBarManager.class);
+        doReturn(Context.STATUS_BAR_SERVICE).when(mContext)
+                .getSystemServiceName(StatusBarManager.class);
+        doReturn(mockStatusBarManager).when(mContext)
+                .getSystemService(Context.STATUS_BAR_SERVICE);
+
+        Method method = getMethodInHierarchy(mUpsellNotificationController.getClass(),
+                "collapseStatusBar");
+        method.setAccessible(true);
+        method.invoke(mUpsellNotificationController);
+
+        verify(mockStatusBarManager).collapsePanels();
+    }
+
+
+
     public static class TestUpsellNotificationController extends UpsellNotificationController {
         private Intent mLastTargetIntent = null;
         private boolean mIsDebuggable = true;
         private Map<String, String> mSystemProperties = new HashMap<>();
         public boolean mStartSatelliteNetworkScanCalled = false;
         public int mStartSatelliteNetworkScanSubId = INVALID_SUBSCRIPTION_ID;
+        public List<Intent> mCapturedIntents = new ArrayList<>();
 
         public TestUpsellNotificationController(Context context, Looper looper,
                 FeatureFlags featureFlags) {
@@ -1915,9 +2490,24 @@ public class UpsellNotificationControllerTest extends TelephonyTest {
         }
 
         @Override
-        protected PendingIntent getActivityPendingIntent(Intent intent) {
-            mLastTargetIntent = intent;
-            return null;
+        protected PendingIntent getBroadcastPendingIntent(int requestCode, Intent intent) {
+            logd("getBroadcastPendingIntent override called: " + intent);
+            if (intent != null) {
+                mCapturedIntents.add(intent);
+                if (intent.hasExtra("target_intent")) {
+                    logd("getBroadcastPendingIntent intent action: " + intent.getAction());
+                    mLastTargetIntent = (Intent) intent.getParcelableExtra("target_intent");
+                    logd("getBroadcastPendingIntent captured targetIntent: " + mLastTargetIntent);
+                }
+            }
+            try {
+                Context realContext = androidx.test.InstrumentationRegistry.getTargetContext();
+                return PendingIntent.getBroadcast(realContext, 0, intent,
+                        PendingIntent.FLAG_IMMUTABLE);
+            } catch (Exception e) {
+                logd("Failed to create real PendingIntent: " + e);
+                return null;
+            }
         }
 
         @Override
