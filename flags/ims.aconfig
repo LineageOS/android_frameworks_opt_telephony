@@ -202,3 +202,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=donaldahn TARGET=26Q4
+flag {
+  name: "init_ims_provisioning_controller_async"
+  namespace: "telephony"
+  description: "Init ImsProvisioningController in a background thread to prevent ANR"
+  bug: "456023180"
+  metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
