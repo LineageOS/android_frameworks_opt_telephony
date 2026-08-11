@@ -682,7 +682,14 @@ public class EmergencyStateTracker {
                 exitEmergencySmsCallbackMode(STOP_REASON_OUTGOING_EMERGENCY_CALL_INITIATED);
                 mOngoingConnection = c;
                 mIsTestEmergencyNumber = isTestEmergencyNumber;
-                if (isInEcm()) {
+
+                // If an emergency call is already active during ECBM, skip exiting ECBM
+                // and resetting emergency mode to proceed directly with domain selection
+                // for the second emergency call.
+                boolean shouldExitEcbmForCall = isInEcm()
+                        && (!mFeatureFlags.ignoreEcbmExitOnSecondEmergencyCall()
+                                || mActiveEmergencyCalls.isEmpty());
+                if (shouldExitEcbmForCall) {
                     // Remove pending exit ECM runnable.
                     mHandler.removeCallbacks(mExitEcmRunnable);
                     releaseWakeLock();
