@@ -742,25 +742,99 @@ public class AutoDataSwitchControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testSetNotification() {
+    public void testdisplayNotificationNotShownForManualSwitch() {
         NotificationManager notificationManager = (NotificationManager)
                 mContext.getSystemService(Context.NOTIFICATION_SERVICE);
-        SubscriptionInfo mockedInfo = mock(SubscriptionInfo.class);
-        doReturn(false).when(mockedInfo).isOpportunistic();
-        doReturn(mockedInfo).when(mSubscriptionManagerService).getSubscriptionInfo(anyInt());
+        SubscriptionInfo mockedInfo1 = mock(SubscriptionInfo.class);
+        doReturn(false).when(mockedInfo1).isOpportunistic();
+        doReturn(ParcelUuid.fromString("47fca449-94cd-474c-944e-e63b79b9e1fe"))
+                .when(mockedInfo1)
+                .getGroupUuid();
+        SubscriptionInfo mockedInfo2 = mock(SubscriptionInfo.class);
+        doReturn(false).when(mockedInfo2).isOpportunistic();
+        doReturn(ParcelUuid.fromString("46115906-bec6-4191-a0a0-dbdf078586e8"))
+                .when(mockedInfo2)
+                .getGroupUuid();
+        doReturn(mockedInfo1).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_1);
+        doReturn(mockedInfo2).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
 
-        // First switch is not due to auto, so no notification.
-        mAutoDataSwitchControllerUT.displayAutoDataSwitchNotification(PHONE_2, false);
-        verify(mSubscriptionManagerService, never()).getSubscriptionInfo(SUB_2);
+        mAutoDataSwitchControllerUT.displayAutoDataSwitchNotification(
+                SUB_2, SUB_1, /* isDueToAutoSwitch= */ false);
+        verify(notificationManager, never()).notify(any(), anyInt(), any());
+    }
 
-        // Switch is due to auto, show notification.
-        mAutoDataSwitchControllerUT.displayAutoDataSwitchNotification(PHONE_2, true);
+    @Test
+    public void testdisplayNotificationNotShownForGroupedSwitch() {
+        NotificationManager notificationManager = (NotificationManager)
+                mContext.getSystemService(Context.NOTIFICATION_SERVICE);
+        SubscriptionInfo mockedInfo1 = mock(SubscriptionInfo.class);
+        doReturn(false).when(mockedInfo1).isOpportunistic();
+        doReturn(ParcelUuid.fromString("47fca449-94cd-474c-944e-e63b79b9e1fe"))
+                .when(mockedInfo1)
+                .getGroupUuid();
+        SubscriptionInfo mockedInfo2 = mock(SubscriptionInfo.class);
+        doReturn(false).when(mockedInfo2).isOpportunistic();
+        doReturn(ParcelUuid.fromString("47fca449-94cd-474c-944e-e63b79b9e1fe"))
+                .when(mockedInfo2)
+                .getGroupUuid();
+        doReturn(mockedInfo1).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_1);
+        doReturn(mockedInfo2).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+
+        mAutoDataSwitchControllerUT.displayAutoDataSwitchNotification(
+                SUB_2, SUB_1, /* isDueToAutoSwitch= */ true);
+        verify(notificationManager, never()).notify(any(), anyInt(), any());
+    }
+
+    @Test
+    public void testdisplayNotificationShownForAutoSwitch() {
+        NotificationManager notificationManager = (NotificationManager)
+                mContext.getSystemService(Context.NOTIFICATION_SERVICE);
+        SubscriptionInfo mockedInfo1 = mock(SubscriptionInfo.class);
+        doReturn(false).when(mockedInfo1).isOpportunistic();
+        doReturn(ParcelUuid.fromString("47fca449-94cd-474c-944e-e63b79b9e1fe"))
+                .when(mockedInfo1)
+                .getGroupUuid();
+        SubscriptionInfo mockedInfo2 = mock(SubscriptionInfo.class);
+        doReturn(false).when(mockedInfo2).isOpportunistic();
+        doReturn(ParcelUuid.fromString("46115906-bec6-4191-a0a0-dbdf078586e8"))
+                .when(mockedInfo2)
+                .getGroupUuid();
+        doReturn(mockedInfo1).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_1);
+        doReturn(mockedInfo2).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+
+        mAutoDataSwitchControllerUT.displayAutoDataSwitchNotification(
+                SUB_2, SUB_1, /* isDueToAutoSwitch= */ true);
         verify(notificationManager).notify(any(), anyInt(), any());
-        verify(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+    }
 
-        // Switch is due to auto, but already shown notification, hide the notification.
-        mAutoDataSwitchControllerUT.displayAutoDataSwitchNotification(PHONE_2, true);
+    @Test
+    public void testdisplayNotificationShownOnlyOnce() {
+        NotificationManager notificationManager = (NotificationManager)
+                mContext.getSystemService(Context.NOTIFICATION_SERVICE);
+        SubscriptionInfo mockedInfo1 = mock(SubscriptionInfo.class);
+        doReturn(false).when(mockedInfo1).isOpportunistic();
+        doReturn(ParcelUuid.fromString("47fca449-94cd-474c-944e-e63b79b9e1fe"))
+                .when(mockedInfo1)
+                .getGroupUuid();
+        SubscriptionInfo mockedInfo2 = mock(SubscriptionInfo.class);
+        doReturn(false).when(mockedInfo2).isOpportunistic();
+        doReturn(ParcelUuid.fromString("46115906-bec6-4191-a0a0-dbdf078586e8"))
+                .when(mockedInfo2)
+                .getGroupUuid();
+        doReturn(mockedInfo1).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_1);
+        doReturn(mockedInfo2).when(mSubscriptionManagerService).getSubscriptionInfo(SUB_2);
+
+        mAutoDataSwitchControllerUT.displayAutoDataSwitchNotification(
+                SUB_2, SUB_1, /* isDueToAutoSwitch= */ true);
+        verify(notificationManager, times(1)).notify(any(), anyInt(), any());
+
+        mAutoDataSwitchControllerUT.displayAutoDataSwitchNotification(
+                SUB_2, SUB_1, /* isDueToAutoSwitch= */ true);
+        // Using times(1) here in conjunction with times(1) above ensures this has not been invoked
+        // again.
+        verify(notificationManager, times(1)).notify(any(), anyInt(), any());
         verify(notificationManager).cancel(any(), anyInt());
+
     }
 
     @Test

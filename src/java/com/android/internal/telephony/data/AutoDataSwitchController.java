@@ -1544,10 +1544,14 @@ public class AutoDataSwitchController extends Handler {
 
     /**
      * Display a notification the first time auto data switch occurs.
-     * @param phoneId The phone Id of the current preferred phone.
+     *
+     * @param subId The subscription ID of the current (switched-to) preferred subscription.
+     * @param previousSubId The subscription ID of the previous (switched-from) preferred
+     *     subscription.
      * @param isDueToAutoSwitch {@code true} if the switch was due to auto data switch feature.
      */
-    public void displayAutoDataSwitchNotification(int phoneId, boolean isDueToAutoSwitch) {
+    public void displayAutoDataSwitchNotification(
+            int subId, int previousSubId, boolean isDueToAutoSwitch) {
         // Don't display notification when networks switched between primary and opportunistic
         if (!shouldExcludeOpportunisticForSwitch()) return;
 
@@ -1564,14 +1568,26 @@ public class AutoDataSwitchController extends Handler {
         if (!isDueToAutoSwitch) {
             return;
         }
-        SubscriptionInfo subInfo = mSubscriptionManagerService
-                .getSubscriptionInfo(mSubscriptionManagerService.getSubId(phoneId));
-        if (subInfo == null || subInfo.isOpportunistic()) {
-            logle("displayAutoDataSwitchNotification: phoneId="
-                    + phoneId + " unexpected subInfo " + subInfo);
+        SubscriptionInfo subInfo = mSubscriptionManagerService.getSubscriptionInfo(subId);
+        SubscriptionInfo previousSubInfo =
+                mSubscriptionManagerService.getSubscriptionInfo(previousSubId);
+        if (subInfo == null || previousSubInfo == null) {
+            logle(
+                    "displayAutoDataSwitchNotification: unexpected null sub info: ["
+                            + subInfo
+                            + ", "
+                            + previousSubInfo
+                            + "]");
             return;
         }
-        int subId = subInfo.getSubscriptionId();
+        if (subInfo.getGroupUuid() != null
+                && subInfo.getGroupUuid().equals(previousSubInfo.getGroupUuid())) {
+            logl(
+                    "displayAutoDataSwitchNotification: skipping notification due to same-group"
+                        + " switch");
+            return;
+        }
+
         logl("displayAutoDataSwitchNotification: display for subId=" + subId);
         // "Mobile network settings" screen / dialog
         Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_SIM_PROFILES_SETTINGS);

@@ -250,14 +250,16 @@ public class PhoneSwitcherTest extends TelephonyTest {
         Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, new AsyncResult(1/*phoneId*/,
                 null, new Throwable())).sendToTarget();
         processAllMessages();
-        verify(mAutoDataSwitchController, never()).displayAutoDataSwitchNotification(
-                anyInt(), anyBoolean());
+        verify(mAutoDataSwitchController, never())
+                .displayAutoDataSwitchNotification(anyInt(), anyInt(), anyBoolean());
 
         // Verify for switch not due to auto
         Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, new AsyncResult(1/*phoneId*/,
                 null, null)).sendToTarget();
         processAllMessages();
-        verify(mAutoDataSwitchController).displayAutoDataSwitchNotification(1/*phoneId*/, false);
+        verify(mAutoDataSwitchController)
+                .displayAutoDataSwitchNotification(
+                        /* subId= */ 1, /* previousSubId= */ -1, false);
 
         // Verify for switch due to auto
         mAutoDataSwitchCallback.onRequireValidation(1/*Phone2*/, false);
@@ -267,7 +269,9 @@ public class PhoneSwitcherTest extends TelephonyTest {
                 null, null)).sendToTarget();
         processAllMessages();
 
-        verify(mAutoDataSwitchController).displayAutoDataSwitchNotification(1/*phoneId*/, true);
+        verify(mAutoDataSwitchController)
+                .displayAutoDataSwitchNotification(
+                        /* subId= */ 2, /* previousSubId= */ 1, true);
     }
 
     @Test
