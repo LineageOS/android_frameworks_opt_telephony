@@ -290,12 +290,12 @@ public class DataNetworkController extends Handler {
     private final AccessNetworksManager mAccessNetworksManager;
     @NonNull
     private final DataRetryManager mDataRetryManager;
-    @NonNull
-    private final ImsManager mImsManager;
-    @NonNull
-    private final TelecomManager mTelecomManager;
-    @NonNull
-    private final NetworkPolicyManager mNetworkPolicyManager;
+    @Nullable
+    private ImsManager mImsManager;
+    @Nullable
+    private TelecomManager mTelecomManager;
+    @Nullable
+    private NetworkPolicyManager mNetworkPolicyManager;
     @NonNull
     private final SparseArray<DataServiceManager> mDataServiceManagers = new SparseArray<>();
 
@@ -940,6 +940,10 @@ public class DataNetworkController extends Handler {
         mLogTag = "DNC-" + mPhone.getPhoneId();
         log("DataNetworkController created.");
 
+        // Load system services asynchronously to avoid blocking the main thread
+        // during early boot.
+        post(this::loadSystemServices);
+
         mAccessNetworksManager = phone.getAccessNetworksManager();
         for (int transport : mAccessNetworksManager.getAvailableTransports()) {
             mDataServiceManagers.put(transport,
@@ -1055,10 +1059,6 @@ public class DataNetworkController extends Handler {
                         DataNetworkController.this.onDataNetworkHandoverRetryStopped(dataNetwork);
                     }
                 });
-        mImsManager = mPhone.getContext().getSystemService(ImsManager.class);
-        mNetworkPolicyManager = mPhone.getContext().getSystemService(NetworkPolicyManager.class);
-        mTelecomManager = mPhone.getContext().getSystemService(TelecomManager.class);
-
         // Use the raw one from ServiceStateTracker instead of the combined one from
         // mPhone.getServiceState().
         mServiceState = mPhone.getServiceStateTracker().getServiceState();
@@ -1069,9 +1069,28 @@ public class DataNetworkController extends Handler {
     }
 
     /**
+     * Initializes system services asynchronously to prevent blocking the main
+     * thread during startup.
+     */
+    private void loadSystemServices() {
+        if (mImsManager == null) {
+            mImsManager = mPhone.getContext().getSystemService(ImsManager.class);
+        }
+        if (mTelecomManager == null) {
+            mTelecomManager = mPhone.getContext().getSystemService(TelecomManager.class);
+        }
+        if (mNetworkPolicyManager == null) {
+            mNetworkPolicyManager =
+                    mPhone.getContext().getSystemService(NetworkPolicyManager.class);
+        }
+    }
+
+    /**
      * Called when needed to register for all events that data network controller is interested.
      */
     private void onRegisterAllEvents() {
+        loadSystemServices();
+
         IntentFilter filter = new IntentFilter();
         filter.addAction(TelephonyManager.ACTION_SIM_CARD_STATE_CHANGED);
         filter.addAction(TelephonyManager.ACTION_SIM_APPLICATION_STATE_CHANGED);
@@ -1099,21 +1118,25 @@ public class DataNetworkController extends Handler {
             }
         });
 
-        mNetworkPolicyManager.registerSubscriptionCallback(new SubscriptionCallback() {
-            @Override
-            public void onSubscriptionPlansChanged(int subId, SubscriptionPlan[] plans) {
-                if (mSubId != subId) return;
-                obtainMessage(EVENT_SUBSCRIPTION_PLANS_CHANGED, plans).sendToTarget();
-            }
+        if (mNetworkPolicyManager != null) {
+            mNetworkPolicyManager.registerSubscriptionCallback(new SubscriptionCallback() {
+                @Override
+                public void onSubscriptionPlansChanged(int subId, SubscriptionPlan[] plans) {
+                    if (mSubId != subId) return;
+                    obtainMessage(EVENT_SUBSCRIPTION_PLANS_CHANGED, plans).sendToTarget();
+                }
 
-            @Override
-            public void onSubscriptionOverride(int subId, int overrideMask, int overrideValue,
-                    int[] networkTypes) {
-                if (mSubId != subId) return;
-                obtainMessage(EVENT_SUBSCRIPTION_OVERRIDE, overrideMask, overrideValue,
-                        networkTypes).sendToTarget();
-            }
-        });
+                @Override
+                public void onSubscriptionOverride(int subId, int overrideMask, int overrideValue,
+                        int[] networkTypes) {
+                    if (mSubId != subId) return;
+                    obtainMessage(EVENT_SUBSCRIPTION_OVERRIDE, overrideMask, overrideValue,
+                            networkTypes).sendToTarget();
+                }
+            });
+        } else {
+            log("NetworkPolicyManager is null.");
+        }
 
         mPhone.getServiceStateTracker().registerForServiceStateChanged(this,
                 EVENT_SERVICE_STATE_CHANGED, null);
@@ -1747,7 +1770,11 @@ public class DataNetworkController extends Handler {
                     && mDataRetryManager.isDataProfileThrottled(emergencyProfile, transport)) {
                 evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_THROTTLED);
                 log("Emergency network request is throttled by the previous setup data "
-                            + "call response.");
+                        + "call response.");
+            } else if (isRetryScheduledOnTacChange(networkRequest, transport, reason)) {
+                evaluation.addDataDisallowedReason(DataDisallowedReason.RETRY_SCHEDULED);
+                log("Emergency network request retry is already scheduled. "
+                        + "Ignoring the TAC change.");
             }
 
             if (!evaluation.containsDisallowedReasons()) {
@@ -1898,7 +1925,8 @@ public class DataNetworkController extends Handler {
                 evaluation.addDataAllowedReason(DataAllowedReason.MMS_REQUEST);
             }
         } else if (!evaluation.containsHardDisallowedReasons()) {
-            if ((mTelecomManager.isInEmergencyCall() || mPhone.isInEcm())
+            if (((mTelecomManager != null && mTelecomManager.isInEmergencyCall())
+                    || mPhone.isInEcm())
                     && networkRequest.hasCapability(NetworkCapabilities.NET_CAPABILITY_SUPL)) {
                 // Check if it's SUPL during emergency call.
                 evaluation.addDataAllowedReason(DataAllowedReason.EMERGENCY_SUPL);
@@ -1954,8 +1982,10 @@ public class DataNetworkController extends Handler {
         } else if (// Check for new requests if we already self-scheduled(as opposed to modem
             // demanded) retry for similar requests.
                 reason == DataEvaluationReason.NEW_REQUEST
-                        &&  mDataRetryManager.isSimilarNetworkRequestRetryScheduled(
+                        && mDataRetryManager.isSimilarNetworkRequestRetryScheduled(
                         networkRequest, transport)) {
+            evaluation.addDataDisallowedReason(DataDisallowedReason.RETRY_SCHEDULED);
+        } else if (isRetryScheduledOnTacChange(networkRequest, transport, reason)) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.RETRY_SCHEDULED);
         } else if (mDataRetryManager.isDataProfileThrottled(candidateDataProfile, transport)) {
             evaluation.addDataDisallowedReason(DataDisallowedReason.DATA_THROTTLED);
@@ -1989,6 +2019,24 @@ public class DataNetworkController extends Handler {
                     + ", " + networkRequest);
         }
         return evaluation;
+    }
+
+    /**
+     * Check if a retry is scheduled for a similar network request when evaluating due to TAC change
+     * and unthrottling on TAC change is disabled.
+     *
+     * @param networkRequest The network request to check.
+     * @param transport The transport type.
+     * @param reason The evaluation reason.
+     * @return {@code true} if evaluation reason is TAC_CHANGED, unthrottling on TAC change is
+     * disabled, and a similar network request retry is already scheduled.
+     */
+    private boolean isRetryScheduledOnTacChange(@NonNull TelephonyNetworkRequest networkRequest,
+            @TransportType int transport, @NonNull DataEvaluationReason reason) {
+        return reason == DataEvaluationReason.TAC_CHANGED
+                && !mDataConfigManager.shouldResetDataThrottlingWhenTacChanges()
+                && mDataRetryManager.isSimilarNetworkRequestRetryScheduled(
+                        networkRequest, transport);
     }
 
     /**
@@ -2386,7 +2434,8 @@ public class DataNetworkController extends Handler {
             // If there are reasons we should tear down the network, check if those are hard reasons
             // or soft reasons. In some scenarios, we can make exceptions if they are soft
             // disallowed reasons.
-            if ((mTelecomManager.isInEmergencyCall() || mPhone.isInEcm())
+            if (((mTelecomManager != null && mTelecomManager.isInEmergencyCall())
+                    || mPhone.isInEcm())
                     && dataNetwork.isEmergencySupl()) {
                 // Check if it's SUPL during emergency call.
                 evaluation.addDataAllowedReason(DataAllowedReason.EMERGENCY_SUPL);
@@ -2933,6 +2982,11 @@ public class DataNetworkController extends Handler {
      */
     private void registerImsFeatureRegistrationState(int subId,
             @ImsFeature.FeatureType int imsFeature) {
+        if (mImsManager == null) {
+            log("ImsManager is null.");
+            return;
+        }
+
         RegistrationManager.RegistrationCallback callback =
                 new RegistrationManager.RegistrationCallback() {
                     @Override
@@ -2995,7 +3049,7 @@ public class DataNetworkController extends Handler {
             @ImsFeature.FeatureType int imsFeature) {
         RegistrationManager.RegistrationCallback oldCallback =
                 mImsFeatureRegistrationCallbacks.get(imsFeature);
-        if (oldCallback != null) {
+        if (oldCallback != null && mImsManager != null) {
             if (imsFeature == ImsFeature.FEATURE_MMTEL) {
                 mImsManager.getImsMmTelManager(subId)
                         .unregisterImsRegistrationCallback(oldCallback);
@@ -3015,7 +3069,7 @@ public class DataNetworkController extends Handler {
      * @param subId Subscription index.
      */
     private void registerImsStateCallback(int subId) {
-        if (isImsSupportedOnDevice()) {
+        if (isImsSupportedOnDevice() && mImsManager != null) {
             Function<Integer, ImsStateCallback> imsFeatureStateCallbackFactory =
                     imsFeature -> new ImsStateCallback() {
                         @Override
@@ -3066,14 +3120,14 @@ public class DataNetworkController extends Handler {
     private void unregisterImsStateCallbacks(int subId) {
         if (isImsSupportedOnDevice()) {
             ImsStateCallback callback = mImsStateCallbacks.get(ImsFeature.FEATURE_MMTEL);
-            if (callback != null) {
+            if (callback != null && mImsManager != null) {
                 mImsManager.getImsMmTelManager(subId).unregisterImsStateCallback(callback);
                 mImsStateCallbacks.remove(ImsFeature.FEATURE_MMTEL);
                 log("Unregister MMTEL state on sub " + subId);
             }
 
             callback = mImsStateCallbacks.get(ImsFeature.FEATURE_RCS);
-            if (callback != null) {
+            if (callback != null && mImsManager != null) {
                 mImsManager.getImsRcsManager(subId).unregisterImsStateCallback(callback);
                 mImsStateCallbacks.remove(ImsFeature.FEATURE_RCS);
                 log("Unregister RCS state on sub " + subId);
@@ -4144,8 +4198,9 @@ public class DataNetworkController extends Handler {
      * Update {@link SubscriptionPlan}s from {@link NetworkPolicyManager}.
      */
     private void updateSubscriptionPlans() {
-        SubscriptionPlan[] plans = mNetworkPolicyManager.getSubscriptionPlans(
-                mSubId, mPhone.getContext().getOpPackageName());
+        SubscriptionPlan[] plans = mNetworkPolicyManager != null
+                ? mNetworkPolicyManager.getSubscriptionPlans(
+                mSubId, mPhone.getContext().getOpPackageName()) : null;
         mSubscriptionPlans.clear();
         mSubscriptionPlans.addAll(plans != null ? Arrays.asList(plans) : Collections.emptyList());
         mCongestedOverrideNetworkTypes.clear();

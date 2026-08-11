@@ -42,6 +42,7 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyLong;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -1889,6 +1890,101 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
                 Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
         // Ensure that SCBM is exited.
         assertFalse(emergencyStateTracker.isInScbm());
+    }
+
+    @Test
+    @SmallTest
+    public void testStartEmergencyCallWhileCallActiveAndInEcmOnSamePhone_flagEnabled() {
+        doReturn(true).when(mFeatureFlags).ignoreEcbmExitOnSecondEmergencyCall();
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+        Phone phone0 = setupTestPhoneForEmergencyCall(/* isRoaming= */ true,
+                /* isRadioOn= */ true);
+        setUpAsyncResultForSetEmergencyMode(phone0, E_REG_RESULT);
+        setEcmSupportedConfig(phone0, true);
+
+        // 1st emergency call is started and ended to enter ECM.
+        CompletableFuture<Integer> future = emergencyStateTracker.startEmergencyCall(phone0,
+                mTestConnection1, false);
+        processAllMessages();
+        assertEquals(future.getNow(DisconnectCause.ERROR_UNSPECIFIED),
+                Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
+        emergencyStateTracker.onEmergencyCallStateChanged(Call.State.ACTIVE, mTestConnection1);
+        emergencyStateTracker.onEmergencyCallDomainUpdated(
+                PhoneConstants.PHONE_TYPE_IMS, mTestConnection1);
+        emergencyStateTracker.endCall(mTestConnection1);
+        assertTrue(emergencyStateTracker.isInEcm());
+
+        // Emergency call (1st ECC) is initiated while in ECM.
+        future = emergencyStateTracker.startEmergencyCall(phone0, mTestConnection1, false);
+        processAllMessages();
+        assertEquals(future.getNow(DisconnectCause.ERROR_UNSPECIFIED),
+                Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
+        emergencyStateTracker.onEmergencyCallStateChanged(Call.State.ACTIVE, mTestConnection1);
+        emergencyStateTracker.onEmergencyCallDomainUpdated(
+                PhoneConstants.PHONE_TYPE_IMS, mTestConnection1);
+
+        assertTrue(emergencyStateTracker.isInEcm());
+        assertTrue(emergencyStateTracker.isInEmergencyCall());
+
+        clearInvocations(phone0);
+
+        // Now initiate 2nd ECC on top of 1st ECC while in ECM.
+        CompletableFuture<Integer> future2 = emergencyStateTracker.startEmergencyCall(phone0,
+                mTestConnection2, false);
+        processAllMessages();
+
+        // When flag is enabled, it skips exiting ECBM.
+        verify(phone0, never()).stopEmergencyCallbackMode(anyInt(), anyInt());
+        assertTrue(future2.isDone());
+    }
+
+    @Test
+    @SmallTest
+    public void testStartEmergencyCallWhileCallActiveAndInEcmOnSamePhone_flagDisabled() {
+        doReturn(false).when(mFeatureFlags).ignoreEcbmExitOnSecondEmergencyCall();
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+        Phone phone0 = setupTestPhoneForEmergencyCall(/* isRoaming= */ true,
+                /* isRadioOn= */ true);
+        setUpAsyncResultForSetEmergencyMode(phone0, E_REG_RESULT);
+        setEcmSupportedConfig(phone0, true);
+
+        // 1st emergency call is started and ended to enter ECM.
+        CompletableFuture<Integer> future = emergencyStateTracker.startEmergencyCall(phone0,
+                mTestConnection1, false);
+        processAllMessages();
+        assertEquals(future.getNow(DisconnectCause.ERROR_UNSPECIFIED),
+                Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
+        emergencyStateTracker.onEmergencyCallStateChanged(Call.State.ACTIVE, mTestConnection1);
+        emergencyStateTracker.onEmergencyCallDomainUpdated(
+                PhoneConstants.PHONE_TYPE_IMS, mTestConnection1);
+        emergencyStateTracker.endCall(mTestConnection1);
+        assertTrue(emergencyStateTracker.isInEcm());
+
+        // Emergency call (1st ECC) is initiated while in ECM.
+        future = emergencyStateTracker.startEmergencyCall(phone0, mTestConnection1, false);
+        processAllMessages();
+        assertEquals(future.getNow(DisconnectCause.ERROR_UNSPECIFIED),
+                Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
+        emergencyStateTracker.onEmergencyCallStateChanged(Call.State.ACTIVE, mTestConnection1);
+        emergencyStateTracker.onEmergencyCallDomainUpdated(
+                PhoneConstants.PHONE_TYPE_IMS, mTestConnection1);
+
+        assertTrue(emergencyStateTracker.isInEcm());
+        assertTrue(emergencyStateTracker.isInEmergencyCall());
+
+        clearInvocations(phone0);
+
+        // Now initiate 2nd ECC on top of 1st ECC while in ECM.
+        CompletableFuture<Integer> future2 = emergencyStateTracker.startEmergencyCall(phone0,
+                mTestConnection2, false);
+        processAllMessages();
+
+        // When flag is disabled, it re-enters ECBM exit flow.
+        verify(phone0).stopEmergencyCallbackMode(eq(EMERGENCY_CALLBACK_MODE_CALL),
+                eq(TelephonyManager.STOP_REASON_OUTGOING_EMERGENCY_CALL_INITIATED));
+        assertFalse(future2.isDone());
     }
 
     @Test

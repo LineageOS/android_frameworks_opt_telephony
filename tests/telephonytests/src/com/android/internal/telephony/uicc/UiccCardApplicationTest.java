@@ -357,4 +357,28 @@ public class UiccCardApplicationTest extends TelephonyTest {
                 eq(CommandsInterface.CB_FACILITY_BA_SIM),
                 eq(""), anyInt(), eq(TAG), (Message) any());
     }
+
+    @Test
+    @SmallTest
+    public void testGetPin1State_pin1NotReplaced() {
+        // mPin1Replaced is false by default in mUiccCardAppStatus
+        assertEquals(IccCardStatus.PinState.PINSTATE_ENABLED_NOT_VERIFIED,
+                mUiccCardApplication.getPin1State());
+        verify(mUiccProfile, never()).getUniversalPinState();
+    }
+
+    @Test
+    @SmallTest
+    public void testGetPin1State_pin1Replaced() {
+        mUiccCardAppStatus.pin1_replaced = true;
+        mUiccCardApplication.update(mUiccCardAppStatus, mContext, mSimulatedCommands);
+        processAllMessages();
+
+        doReturn(IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED)
+                .when(mUiccProfile).getUniversalPinState();
+
+        assertEquals(IccCardStatus.PinState.PINSTATE_ENABLED_VERIFIED,
+                mUiccCardApplication.getPin1State());
+        verify(mUiccProfile).getUniversalPinState();
+    }
 }

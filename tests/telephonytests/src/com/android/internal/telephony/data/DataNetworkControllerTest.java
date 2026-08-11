@@ -64,6 +64,7 @@ import android.os.RegistrantList;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Telephony;
+import android.telecom.TelecomManager;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.AccessNetworkConstants.AccessNetworkType;
 import android.telephony.AccessNetworkConstants.TransportType;
@@ -1282,6 +1283,46 @@ public class DataNetworkControllerTest extends TelephonyTest {
         mDataNetworkControllerUT = null;
         mCarrierConfig = null;
         super.tearDown();
+    }
+
+    @Test
+    public void testLoadSystemServices_calledAsynchronously() throws Exception {
+        clearInvocations(mContext);
+
+        mDataNetworkControllerUT = new DataNetworkController(
+                mPhone, Looper.myLooper(), mFeatureFlags);
+
+        // Verify services are NOT fetched synchronously during constructor execution
+        verify(mContext, never()).getSystemService(ImsManager.class);
+        verify(mContext, never()).getSystemService(TelecomManager.class);
+        verify(mContext, never()).getSystemService(NetworkPolicyManager.class);
+
+        processAllMessages();
+
+        // Verify services ARE fetched asynchronously on the handler thread
+        // (Using times(1) since it is already imported in this test file)
+        verify(mContext, times(1)).getSystemService(ImsManager.class);
+        verify(mContext, times(1)).getSystemService(TelecomManager.class);
+        verify(mContext, times(1)).getSystemService(NetworkPolicyManager.class);
+    }
+
+    @Test
+    public void testSystemServicesAreNull_doesNotCrash() throws Exception {
+        doReturn(null).when(mContext).getSystemService(ImsManager.class);
+        doReturn(null).when(mContext).getSystemService(TelecomManager.class);
+        doReturn(null).when(mContext).getSystemService(NetworkPolicyManager.class);
+
+        mDataNetworkControllerUT = new DataNetworkController(
+                mPhone, Looper.myLooper(), mFeatureFlags);
+
+        // Should not throw NPE during onRegisterAllEvents when NetworkPolicyManager is null
+        processAllMessages();
+
+        // Should not throw NPE when TelecomManager is null during network evaluation
+        mDataNetworkControllerUT.isInternetDataAllowed(false);
+
+        doReturn(true).when(mPhone).isInEcm();
+        mDataNetworkControllerUT.isInternetDataAllowed(false);
     }
 
     private @NonNull TelephonyNetworkRequest createNetworkRequest(Integer... capabilities) {
@@ -4264,6 +4305,25 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // But DNC should re-evaluate unsatisfied request and setup IMS again.
         verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS,
                 NetworkCapabilities.NET_CAPABILITY_MMTEL);
+    }
+
+    @Test
+    public void testTacChangesWhenUnthrottleOnTacDisabled_doesNotInjectRedundantSetup()
+            throws Exception {
+        doReturn(false).when(mDataConfigManager).shouldResetDataThrottlingWhenTacChanges();
+
+        testSetupDataNetworkNetworkSuggestedRetryTimerDataThrottled();
+        processAllFutureMessages();
+
+        clearInvocations(mMockedWwanDataServiceManager);
+
+        logd("Sending TAC_CHANGED event when unthrottle on TAC is false");
+        mDataNetworkControllerUT.obtainMessage(25/*EVENT_TAC_CHANGED*/).sendToTarget();
+        processAllFutureMessages();
+
+        verify(mMockedWwanDataServiceManager, never()).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
     }
 
     @Test
