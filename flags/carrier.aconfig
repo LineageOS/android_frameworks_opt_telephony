@@ -37,6 +37,7 @@ flag {
 # OWNER=mloh TARGET=26Q4
 flag {
     name: "carrier_privilege_segmentation"
+    is_exported: true
     namespace: "telephony"
     description: "Enable granular category/segment-based filtering for carrier API privileges."
     bug: "509967622"
