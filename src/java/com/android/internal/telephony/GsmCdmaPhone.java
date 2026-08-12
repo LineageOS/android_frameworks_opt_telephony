@@ -978,11 +978,13 @@ public class GsmCdmaPhone extends Phone {
         // in PhoneInterfaceManager.answerRingingCallInternal() could not get the correct ringing
         // call from CallManager. So we check the ringing call state of imsPhone first as
         // accpetCall() does.
-        if ( imsPhone != null && imsPhone.getRingingCall().isRinging()) {
+        if (imsPhone != null && imsPhone.getRingingCall() != null
+                && imsPhone.getRingingCall().isRinging()) {
             return imsPhone.getRingingCall();
         }
         //It returns the ringing connections which during SRVCC handover
-        if (!mCT.mRingingCall.isRinging()
+        if (mCT.mRingingCall != null
+                && !mCT.mRingingCall.isRinging()
                 && mCT.getRingingHandoverConnection() != null
                 && mCT.getRingingHandoverConnection().getCall() != null
                 && mCT.getRingingHandoverConnection().getCall().isRinging()) {
@@ -1187,17 +1189,27 @@ public class GsmCdmaPhone extends Phone {
     @Override
     public boolean handleInCallMmiCommands(String dialString) throws CallStateException {
         Phone imsPhone = mImsPhone;
-        if (imsPhone != null
-                && imsPhone.getServiceState().getState() == ServiceState.STATE_IN_SERVICE) {
-            return imsPhone.handleInCallMmiCommands(dialString);
-        }
+        if (!mFeatureFlags.ignoreIncallMmiForEmergency()) {
+            if (imsPhone != null
+                    && imsPhone.getServiceState().getState() == ServiceState.STATE_IN_SERVICE) {
+                return imsPhone.handleInCallMmiCommands(dialString);
+            }
 
-        if (!isInCall()) {
-            return false;
-        }
+            if (!isInCall()) {
+                return false;
+            }
 
-        if (TextUtils.isEmpty(dialString)) {
-            return false;
+            if (TextUtils.isEmpty(dialString)) {
+                return false;
+            }
+        } else {
+            if (imsPhone != null && imsPhone.handleInCallMmiCommands(dialString)) {
+                return true;
+            }
+
+            if (!isDialStringInCallMmiCode(dialString)) {
+                return false;
+            }
         }
 
         boolean result = false;
@@ -1232,9 +1244,16 @@ public class GsmCdmaPhone extends Phone {
     public boolean isInCall() {
         if (!hasCalling()) return false;
 
-        GsmCdmaCall.State foregroundCallState = getForegroundCall().getState();
-        GsmCdmaCall.State backgroundCallState = getBackgroundCall().getState();
-        GsmCdmaCall.State ringingCallState = getRingingCall().getState();
+        Call foregroundCall = getForegroundCall();
+        Call backgroundCall = getBackgroundCall();
+        Call ringingCall = getRingingCall();
+
+        Call.State foregroundCallState = (foregroundCall != null)
+                ? foregroundCall.getState() : Call.State.IDLE;
+        Call.State backgroundCallState = (backgroundCall != null)
+                ? backgroundCall.getState() : Call.State.IDLE;
+        Call.State ringingCallState = (ringingCall != null)
+                ? ringingCall.getState() : Call.State.IDLE;
 
        return (foregroundCallState.isAlive() ||
                 backgroundCallState.isAlive() ||
@@ -1568,12 +1587,20 @@ public class GsmCdmaPhone extends Phone {
 
         // If not emergency number, handle in-call MMI first if applicable
         if (!dialArgs.isEmergency && wrappedCallback == null) {
-            if (mFeatureFlags.ignoreIncallMmiForEmergency() && isInEmergencyCall()) {
-                logd("dialInternal: ignore InCall MMI command during emergency call");
-                return null;
-            }
-            if (handleInCallMmiCommands(newDialString)) {
-                return null;
+            if (mFeatureFlags.ignoreIncallMmiForEmergency()) {
+                if (isInCallMmiCode(newDialString)) {
+                    if (isInEmergencyCall()) {
+                        logd("dialInternal: ignore InCall MMI command during emergency call");
+                        return null;
+                    }
+                    if (handleInCallMmiCommands(newDialString)) {
+                        return null;
+                    }
+                }
+            } else {
+                if (handleInCallMmiCommands(newDialString)) {
+                    return null;
+                }
             }
         }
 

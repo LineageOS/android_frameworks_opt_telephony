@@ -3939,6 +3939,47 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
         return null;
     }
 
+    /**
+     * Checks if the dialString is an in-call MMI command format according to 3GPP TS 22.030.
+     *
+     * @param command the MMI command to be checked.
+     * @return true if the format matches an in-call MMI command.
+     */
+    @VisibleForTesting
+    public static boolean isInCallMmiCode(String command) {
+        if (TextUtils.isEmpty(command)) {
+            return false;
+        }
+
+        char ch = command.charAt(0);
+        int len = command.length();
+        return switch (ch) {
+            case '0' -> len <= 1;
+            case '1', '2' -> len <= 2;
+            case '3', '4', '5' -> len == 1;
+            default -> false;
+        };
+    }
+
+    /**
+     * Returns true if there is an active, ringing, or holding call.
+     */
+    public boolean isInCall() {
+        return false;
+    }
+
+    /**
+     * Returns true if the phone is currently in a call AND the dialString matches the
+     * 3GPP TS 22.030 in-call MMI command format.
+     *
+     * @param dialString the MMI command to be checked.
+     * @return true if in a call and the format matches an in-call MMI command.
+     */
+    @VisibleForTesting
+    public boolean isDialStringInCallMmiCode(String dialString) {
+        return isInCall() && isInCallMmiCode(dialString);
+    }
+
     /*
      * This function is for CSFB SS. GsmCdmaPhone overrides this function.
      */

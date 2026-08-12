@@ -287,13 +287,21 @@ abstract class ImsPhoneBase extends Phone {
         return false;
     }
 
-    boolean isInCall() {
-        Call.State foregroundCallState = getForegroundCall().getState();
-        Call.State backgroundCallState = getBackgroundCall().getState();
-        Call.State ringingCallState = getRingingCall().getState();
+    @Override
+    public boolean isInCall() {
+        Call foregroundCall = getForegroundCall();
+        Call backgroundCall = getBackgroundCall();
+        Call ringingCall = getRingingCall();
 
-       return (foregroundCallState.isAlive() || backgroundCallState.isAlive()
-               || ringingCallState.isAlive());
+        Call.State foregroundCallState = (foregroundCall != null)
+                ? foregroundCall.getState() : Call.State.IDLE;
+        Call.State backgroundCallState = (backgroundCall != null)
+                ? backgroundCall.getState() : Call.State.IDLE;
+        Call.State ringingCallState = (ringingCall != null)
+                ? ringingCall.getState() : Call.State.IDLE;
+
+        return (foregroundCallState.isAlive() || backgroundCallState.isAlive()
+                || ringingCallState.isAlive());
     }
 
     @Override
