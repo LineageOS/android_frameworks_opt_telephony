@@ -96,7 +96,7 @@ public class NormalCallDomainSelectionConnectionTest extends TelephonyTest {
     public void testSelectDomainWifi() throws Exception {
         DomainSelectionService.SelectionAttributes attributes =
                 NormalCallDomainSelectionConnection.getSelectionAttributes(mPhone.getPhoneId(),
-                        mPhone.getSubId(), TELECOM_CALL_ID1, "123", false, 0, null);
+                        mPhone.getSubId(), TELECOM_CALL_ID1, "123", false, false, 0, null);
 
         CompletableFuture<Integer> future =
                 mNormalCallDomainSelectionConnection
@@ -119,7 +119,7 @@ public class NormalCallDomainSelectionConnectionTest extends TelephonyTest {
     public void testSelectDomainCs() throws Exception {
         DomainSelectionService.SelectionAttributes attributes =
                 NormalCallDomainSelectionConnection.getSelectionAttributes(mPhone.getPhoneId(),
-                        mPhone.getSubId(), TELECOM_CALL_ID1, "123", false, 0, null);
+                        mPhone.getSubId(), TELECOM_CALL_ID1, "123", false, false, 0, null);
 
         CompletableFuture<Integer> future =
                 mNormalCallDomainSelectionConnection
@@ -145,7 +145,7 @@ public class NormalCallDomainSelectionConnectionTest extends TelephonyTest {
     public void testSelectDomainPs() throws Exception {
         DomainSelectionService.SelectionAttributes attributes =
                 NormalCallDomainSelectionConnection.getSelectionAttributes(mPhone.getPhoneId(),
-                        mPhone.getSubId(), TELECOM_CALL_ID1, "123", false, 0, null);
+                        mPhone.getSubId(), TELECOM_CALL_ID1, "123", false, false, 0, null);
 
         CompletableFuture<Integer> future =
                 mNormalCallDomainSelectionConnection
@@ -171,7 +171,7 @@ public class NormalCallDomainSelectionConnectionTest extends TelephonyTest {
     public void testOnSelectionTerminated() throws Exception {
         DomainSelectionService.SelectionAttributes attributes =
                 NormalCallDomainSelectionConnection.getSelectionAttributes(mPhone.getPhoneId(),
-                        mPhone.getSubId(), TELECOM_CALL_ID1, "123", false, 0, null);
+                        mPhone.getSubId(), TELECOM_CALL_ID1, "123", false, false, 0, null);
 
         CompletableFuture<Integer> future = mNormalCallDomainSelectionConnection
                 .createNormalConnection(attributes, mMockConnectionCallback);
@@ -186,7 +186,7 @@ public class NormalCallDomainSelectionConnectionTest extends TelephonyTest {
         ImsReasonInfo imsReasonInfo = new ImsReasonInfo();
         DomainSelectionService.SelectionAttributes attributes =
                 NormalCallDomainSelectionConnection.getSelectionAttributes(1, 2,
-                        TELECOM_CALL_ID1, "123", false, 10, imsReasonInfo);
+                        TELECOM_CALL_ID1, "123", false, false, 10, imsReasonInfo);
 
         assertEquals(1, attributes.getSlotIndex());
         assertEquals(2, attributes.getSubscriptionId());
@@ -196,6 +196,7 @@ public class NormalCallDomainSelectionConnectionTest extends TelephonyTest {
         assertEquals(false, attributes.isEmergency());
         assertEquals(SELECTOR_TYPE_CALLING, attributes.getSelectorType());
         assertEquals(10, attributes.getCsDisconnectCause());
+        assertFalse(attributes.isRttCall());
         assertEquals(imsReasonInfo, attributes.getPsDisconnectCause());
     }
 
@@ -204,7 +205,7 @@ public class NormalCallDomainSelectionConnectionTest extends TelephonyTest {
         ImsReasonInfo imsReasonInfo = new ImsReasonInfo();
         DomainSelectionService.SelectionAttributes attributes =
                 NormalCallDomainSelectionConnection.getSelectionAttributes(1, 2,
-                        TELECOM_CALL_ID1, "123", false, 0, imsReasonInfo);
+                        TELECOM_CALL_ID1, "123", false, false, 0, imsReasonInfo);
 
         mNormalCallDomainSelectionConnection
                 .createNormalConnection(attributes, mMockConnectionCallback);

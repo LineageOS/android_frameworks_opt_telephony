@@ -103,13 +103,15 @@ public class NormalCallDomainSelectionConnection extends DomainSelectionConnecti
      * @param callId The call identifier.
      * @param number The dialed number.
      * @param isVideoCall flag for video call.
+     * @param isRttCall Indicates it is a RTT call.
      * @param callFailCause The reason why the last CS attempt failed.
      * @param imsReasonInfo The reason why the last PS attempt failed.
      * @return The attributes required to determine the domain.
      */
     public static @NonNull DomainSelectionService.SelectionAttributes getSelectionAttributes(
             int slotId, int subId, @NonNull String callId, @NonNull String number,
-            boolean isVideoCall, int callFailCause, @Nullable ImsReasonInfo imsReasonInfo) {
+            boolean isVideoCall, boolean isRttCall, int callFailCause,
+            @Nullable ImsReasonInfo imsReasonInfo) {
 
         DomainSelectionService.SelectionAttributes.Builder builder =
                 new DomainSelectionService.SelectionAttributes.Builder(
@@ -118,7 +120,8 @@ public class NormalCallDomainSelectionConnection extends DomainSelectionConnecti
                         .setCallId(callId)
                         .setAddress(Uri.fromParts(PhoneAccount.SCHEME_TEL, number, null))
                         .setCsDisconnectCause(callFailCause)
-                        .setVideoCall(isVideoCall);
+                        .setVideoCall(isVideoCall)
+                        .setRttCall(isRttCall);
 
         if (imsReasonInfo != null) {
             builder.setPsDisconnectCause(imsReasonInfo);
