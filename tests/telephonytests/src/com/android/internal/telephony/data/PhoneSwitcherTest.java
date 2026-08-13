@@ -2164,6 +2164,27 @@ public class PhoneSwitcherTest extends TelephonyTest {
                 AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
     }
 
+    @Test
+    public void testManualDdsSwitch_resetsFailedCount() throws Exception {
+        initialize();
+        // Phone 0 has sub 1, phone 1 has sub 2.
+        setSlotIndexToSubId(0, 1);
+        setSlotIndexToSubId(1, 2);
+
+        // Set initial valid primary data sub
+        setDefaultDataSubId(1);
+        processAllMessages();
+
+        clearInvocations(mAutoDataSwitchController);
+
+        // Change primary data sub to another valid sub
+        setDefaultDataSubId(2);
+        processAllMessages();
+
+        // Verify ADSC failed count was reset
+        verify(mAutoDataSwitchController).resetFailedCount();
+    }
+
     /**
      * Tell PhoneSwitcher to release a network request.
      */

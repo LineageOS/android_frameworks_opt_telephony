@@ -549,9 +549,11 @@ public class TelephonyCountryDetector extends Handler {
                     @Override
                     public void onCapabilitiesChanged(Network network,
                             NetworkCapabilities networkCapabilities) {
-                        logd("onCapabilitiesChanged: " + networkCapabilities);
-                        sendRequestAsync(EVENT_WIFI_CONNECTIVITY_STATE_CHANGED,
-                                isInternetAvailable(networkCapabilities));
+                        boolean isAvailable = isInternetAvailable(networkCapabilities);
+                        logd("onCapabilitiesChanged: netId="
+                                + (network != null ? network.getNetId() : "null")
+                                + ", hasInternet=" + isAvailable);
+                        sendRequestAsync(EVENT_WIFI_CONNECTIVITY_STATE_CHANGED, isAvailable);
                     }
 
                     @Override

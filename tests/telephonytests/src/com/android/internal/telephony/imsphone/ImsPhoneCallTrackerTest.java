@@ -55,6 +55,7 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -134,6 +135,7 @@ import com.android.internal.telephony.SrvccConnection;
 import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.d2d.RtpTransport;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsPhoneCallTracker.VtDataUsageProvider;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 
@@ -3355,5 +3357,41 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         mConnectorListener.connectionUnavailable(FeatureConnector.UNAVAILABLE_REASON_NOT_READY);
         verify(mImsConfig).removeConfigCallback(eq(mConfigCallback.getBinder()));
         verify(mImsManager, never()).removeConfigCallback(any());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_DEFER_EMERGENCY_DIAL_WHEN_HOLD_PENDING)
+    public void testDeferEmergencyDialWhenHoldPending_FlagEnabled() throws Exception {
+        String dialString = "911";
+        doReturn(true).when(mTelephonyManager).isEmergencyNumber(dialString);
+        mCTUT.mHoldSwitchingState = ImsPhoneCallTracker.HoldSwapState.HOLDING_TO_DIAL_OUTGOING;
+
+        mCTUT.dial(dialString, new ImsPhone.ImsDialArgs.Builder().setIsEmergency(true).build());
+
+        assertTrue(mCTUT.hasMessages(37 /* EVENT_EMERGENCY_HOLD_TIMEOUT */));
+        assertNotNull(mCTUT.mPendingMO);
+        assertTrue(mCTUT.mPendingMO.isEmergencyCall());
+        verify(mImsManager, never()).makeCall(any(), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_DEFER_EMERGENCY_DIAL_WHEN_HOLD_PENDING)
+    public void testEmergencyHoldTimeout_ForceDisconnectsNonEmergencyCalls() throws Exception {
+        String dialString = "911";
+        doReturn(true).when(mTelephonyManager).isEmergencyNumber(dialString);
+        testImsMTCallAccept();
+        mCTUT.holdActiveCall();
+        mCTUT.mHoldSwitchingState = ImsPhoneCallTracker.HoldSwapState.HOLDING_TO_DIAL_OUTGOING;
+        processAllMessages();
+
+        mCTUT.dial(dialString, new ImsPhone.ImsDialArgs.Builder().setIsEmergency(true).build());
+
+        mCTUT.sendEmptyMessage(37 /* EVENT_EMERGENCY_HOLD_TIMEOUT */);
+        processAllMessages();
+
+        verify(mImsCall, times(1)).terminate(anyInt());
+        verify(mImsManager, atLeastOnce()).makeCall(any(), any(), any());
     }
 }
