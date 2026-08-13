@@ -1083,6 +1083,7 @@ public class SatelliteController extends Handler {
         if (sInstance == null) {
             sInstance = new SatelliteController(
                     context, WorkerThread.get().getLooper(), featureFlags);
+            sInstance.mSatelliteModemInterface.initialize();
         }
     }
 
@@ -10811,7 +10812,11 @@ public class SatelliteController extends Handler {
 
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     protected List<DeviceState> getSupportedDeviceStates() {
-        return mContext.getSystemService(DeviceStateManager.class).getSupportedDeviceStates();
+        DeviceStateManager deviceStateManager =
+                mContext.getSystemService(DeviceStateManager.class);
+        return deviceStateManager != null
+                ? deviceStateManager.getSupportedDeviceStates()
+                : new ArrayList<>();
     }
 
     FeatureFlags getFeatureFlags() {
