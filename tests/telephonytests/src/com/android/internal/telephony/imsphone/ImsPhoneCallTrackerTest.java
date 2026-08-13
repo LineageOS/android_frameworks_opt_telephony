@@ -3394,4 +3394,114 @@ public class ImsPhoneCallTrackerTest extends TelephonyTest {
         verify(mImsCall, times(1)).terminate(anyInt());
         verify(mImsManager, atLeastOnce()).makeCall(any(), any(), any());
     }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_GUARD_CONCURRENT_SWAP_MERGE_HOLD)
+    public void testHoldActiveCallIgnoredDuringMerge() throws Exception {
+        ImsPhoneConnection connection = placeCallAndMakeActive();
+        ImsCall call = connection.getImsCall();
+
+        when(call.isCallSessionMergePending()).thenReturn(true);
+
+        mCTUT.holdActiveCall();
+
+        // Verify hold is ignored and not called
+        verify(call, never()).hold();
+        assertEquals(ImsPhoneCall.State.ACTIVE, mCTUT.mForegroundCall.getState());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_GUARD_CONCURRENT_SWAP_MERGE_HOLD)
+    public void testHoldConnectionIgnoredDuringMerge() throws Exception {
+        ImsPhoneConnection connection = placeCallAndMakeActive();
+        ImsCall call = connection.getImsCall();
+
+        when(call.isCallSessionMergePending()).thenReturn(true);
+
+        mCTUT.hold(connection);
+        verify(call, never()).hold();
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_GUARD_CONCURRENT_SWAP_MERGE_HOLD)
+    public void testHoldActiveCallForWaitingCallIgnoredDuringMerge() throws Exception {
+        ImsPhoneConnection connection = placeCallAndMakeActive();
+        ImsCall call = connection.getImsCall();
+
+        // Mock a new MT call to make it WAITING
+        IImsCallSession imsCallSession = mock(IImsCallSession.class);
+        mMmTelListener.onIncomingCall(imsCallSession, null, Bundle.EMPTY);
+        assertEquals(ImsPhoneCall.State.WAITING, mCTUT.mRingingCall.getState());
+
+        when(call.isCallSessionMergePending()).thenReturn(true);
+
+        mCTUT.holdActiveCallForWaitingCall();
+        verify(call, never()).hold();
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_GUARD_CONCURRENT_SWAP_MERGE_HOLD)
+    public void testConferenceIgnoredDuringHold() throws Exception {
+        ImsPhoneCall fgCall = mock(ImsPhoneCall.class);
+        mCTUT.mForegroundCall = fgCall;
+        ImsCall fgImsCall = mock(ImsCall.class);
+        when(fgCall.getImsCall()).thenReturn(fgImsCall);
+        when(fgCall.getState()).thenReturn(ImsPhoneCall.State.ACTIVE);
+
+        ImsPhoneCall bgCall = mock(ImsPhoneCall.class);
+        mCTUT.mBackgroundCall = bgCall;
+        ImsCall bgImsCall = mock(ImsCall.class);
+        when(bgCall.getImsCall()).thenReturn(bgImsCall);
+        when(bgCall.getState()).thenReturn(ImsPhoneCall.State.HOLDING);
+
+        doNothing().when(fgImsCall).hold();
+        mCTUT.holdActiveCall();
+
+        mCTUT.conference();
+
+        verify(fgImsCall, never()).merge(any());
+        verify(bgImsCall, never()).merge(any());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_GUARD_CONCURRENT_SWAP_MERGE_HOLD)
+    public void testConferenceIgnoredDuringMerge() throws Exception {
+        ImsPhoneCall fgCall = mock(ImsPhoneCall.class);
+        mCTUT.mForegroundCall = fgCall;
+        ImsCall fgImsCall = mock(ImsCall.class);
+        when(fgCall.getImsCall()).thenReturn(fgImsCall);
+        when(fgImsCall.isCallSessionMergePending()).thenReturn(true);
+
+        ImsPhoneCall bgCall = mock(ImsPhoneCall.class);
+        mCTUT.mBackgroundCall = bgCall;
+        ImsCall bgImsCall = mock(ImsCall.class);
+        when(bgCall.getImsCall()).thenReturn(bgImsCall);
+
+        mCTUT.conference();
+
+        verify(fgImsCall, never()).merge(any());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_GUARD_CONCURRENT_SWAP_MERGE_HOLD)
+    public void testModifyVideoCallIgnoredDuringMerge() throws Exception {
+        ImsPhoneConnection connection = placeCallAndMakeActive();
+        ImsCall call = connection.getImsCall();
+        android.telecom.Connection.VideoProvider videoProvider =
+                mock(android.telecom.Connection.VideoProvider.class);
+        connection.setVideoProvider(videoProvider);
+
+        when(call.isCallSessionMergePending()).thenReturn(true);
+
+        mCTUT.modifyVideoCall(call, VideoProfile.STATE_BIDIRECTIONAL);
+
+        // Verify video modify request is skipped and not sent during in-flight merge
+        verify(videoProvider, never()).onSendSessionModifyRequest(any(), any());
+    }
 }
