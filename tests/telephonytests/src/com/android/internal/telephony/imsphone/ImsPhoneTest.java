@@ -103,6 +103,7 @@ import com.android.internal.telephony.CommandsInterface;
 import com.android.internal.telephony.Connection;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
+import com.android.internal.telephony.PhoneInternalInterface;
 import com.android.internal.telephony.PhoneNotifier;
 import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
@@ -361,6 +362,54 @@ public class ImsPhoneTest extends TelephonyTest {
         assertEquals(EVENT_SUPP_SERVICE_FAILED, messageArgumentCaptor.getValue().what);
         assertEquals(Phone.SuppService.UNKNOWN,
                 ((AsyncResult)messageArgumentCaptor.getValue().obj).result);
+    }
+
+    @Test
+    @SmallTest
+    public void testIsInCallMmiCode() {
+        assertTrue(Phone.isInCallMmiCode("0"));
+        assertFalse(Phone.isInCallMmiCode("00"));
+
+        assertTrue(Phone.isInCallMmiCode("1"));
+        assertTrue(Phone.isInCallMmiCode("10"));
+        assertFalse(Phone.isInCallMmiCode("100"));
+
+        assertTrue(Phone.isInCallMmiCode("2"));
+        assertTrue(Phone.isInCallMmiCode("20"));
+        assertFalse(Phone.isInCallMmiCode("200"));
+
+        assertTrue(Phone.isInCallMmiCode("3"));
+        assertFalse(Phone.isInCallMmiCode("30"));
+
+        assertTrue(Phone.isInCallMmiCode("4"));
+        assertFalse(Phone.isInCallMmiCode("40"));
+
+        assertTrue(Phone.isInCallMmiCode("5"));
+        assertFalse(Phone.isInCallMmiCode("50"));
+
+        assertFalse(Phone.isInCallMmiCode("123456"));
+    }
+
+    @Test
+    @SmallTest
+    public void testDialInternal_inCallMmiDuringEmergencyCall_ignoresMmi()
+            throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreIncallMmiForEmergency();
+        doReturn(true).when(mTelecomManager).isInEmergencyCall();
+        doReturn(true).when(mImsCT).isInEmergencyCall();
+
+        doReturn(Call.State.ACTIVE).when(mForegroundCall).getState();
+
+        PhoneInternalInterface.DialArgs dialArgs = new PhoneInternalInterface.DialArgs.Builder()
+                .setIsEmergency(false)
+                .build();
+
+        Connection connection = mImsPhoneUT.dial("1", dialArgs);
+
+        org.junit.Assert.assertNull(connection);
+        verify(mImsCT, never()).dial(anyString(), any(ImsPhone.ImsDialArgs.class));
+        verify(mImsCT, never()).acceptCall(anyInt());
+        verify(mImsCT, never()).hangup(any(ImsPhoneCall.class));
     }
 
     @Test
