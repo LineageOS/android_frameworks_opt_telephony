@@ -26,8 +26,10 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import android.annotation.NonNull;
 import android.content.Context;
@@ -39,6 +41,7 @@ import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.net.TransportInfo;
 import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -67,6 +70,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Test for {@link TelephonyCountryDetector} */
 @RunWith(AndroidJUnit4.class)
@@ -479,6 +483,29 @@ public class TelephonyCountryDetectorTest extends TelephonyTest {
         assertTrue(mCountryDetectorUT.getCurrentNetworkCountryIso().isEmpty());
         assertTrue(mCountryDetectorUT.getCachedNetworkCountryIsoInfo().isEmpty());
         assertNull(mCountryDetectorUT.getCachedLocationCountryIsoInfo().first);
+    }
+
+    @Test
+    public void testOnCapabilitiesChanged_doesNotLeakSensitiveWifiInfo() {
+        TransportInfo mockSensitiveTransportInfo = mock(TransportInfo.class);
+        AtomicBoolean isToStringCalled = new AtomicBoolean(false);
+        when(mockSensitiveTransportInfo.toString()).thenAnswer(invocation -> {
+            isToStringCalled.set(true);
+            return "SSID: Secret_Corporate_WiFi, BSSID: 00:11:22:33:44:55";
+        });
+
+        NetworkCapabilities sensitiveCapabilities = new NetworkCapabilities();
+        sensitiveCapabilities.setTransportType(NetworkCapabilities.TRANSPORT_WIFI, true);
+        sensitiveCapabilities.setCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET, true);
+        sensitiveCapabilities.setCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED, true);
+        sensitiveCapabilities.setTransportInfo(mockSensitiveTransportInfo);
+
+        ConnectivityManager.NetworkCallback callback = mNetworkCallbackCaptor.getValue();
+
+        callback.onCapabilitiesChanged(mMockNetwork, sensitiveCapabilities);
+        mTestableLooper.processAllMessages();
+
+        assertFalse(isToStringCalled.get());
     }
 
     private static boolean isGeoCoderImplemented() {
