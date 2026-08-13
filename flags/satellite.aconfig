@@ -338,3 +338,14 @@ flag {
     purpose: PURPOSE_FEATURE
   }
 }
+
+# OWNER=shilpasatish TARGET=26Q4
+flag {
+  name: "satellite_retry_suspend_and_defer_idle_exit"
+  namespace: "telephony"
+  description: "Retry satellite suspend and defer IdleState exit"
+  bug: "491853736"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
