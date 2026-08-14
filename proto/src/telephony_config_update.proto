@@ -112,6 +112,10 @@ message CarrierSupportedSatelliteServicesProto {
   // Whether FPLMN fallback is enabled for satellite.
   // Mapped from: KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL
   optional bool satellite_network_attach_controlled_with_fplmn = 10;
+
+  // Whether carrier allows users to purchase satellite plan
+  // Mapped from: KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL
+  optional bool upsell_supported = 11;
 }
 
 // Detailed satellite settings per PLMN.
