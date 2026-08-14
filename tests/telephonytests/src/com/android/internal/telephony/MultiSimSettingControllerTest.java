@@ -1139,5 +1139,38 @@ public class MultiSimSettingControllerTest extends TelephonyTest {
 
         verify(mSubscriptionManagerService, never()).setDefaultDataSubId(2);
     }
+    @Test
+    @SmallTest
+    public void testEventProvisionedChangedTrigger() throws Exception {
+        // 1. Mock DDS as -1 (No data preference selected)
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+                .when(mSubscriptionManagerService).getDefaultDataSubId();
 
+        // 2. Mock Setup Wizard running (DEVICE_PROVISIONED = 0)
+        Settings.Global.putInt(mContext.getContentResolver(),
+                Settings.Global.DEVICE_PROVISIONED, 0);
+
+        // 3. Setup device with 2 SIMs
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        // Clear trackers. No broadcast should have been sent because SUW suppresses it.
+        clearInvocations(mContext);
+
+        // 4. SUW finishes (DEVICE_PROVISIONED = 1)
+        Settings.Global.putInt(mContext.getContentResolver(),
+                Settings.Global.DEVICE_PROVISIONED, 1);
+
+        // 5. Fire EVENT_PROVISIONED_CHANGED (10)
+        mMultiSimSettingControllerUT.obtainMessage(10).sendToTarget();
+        processAllMessages();
+
+        // 6. Verify that updateDefaults() call successfully catches the -1 DDS and fires the intent
+        Intent intent = captureBroadcastIntent();
+        assertEquals(ACTION_PRIMARY_SUBSCRIPTION_LIST_CHANGED, intent.getAction());
+        assertEquals(EXTRA_DEFAULT_SUBSCRIPTION_SELECT_TYPE_DATA,
+                intent.getIntExtra(EXTRA_DEFAULT_SUBSCRIPTION_SELECT_TYPE, -1));
+    }
 }

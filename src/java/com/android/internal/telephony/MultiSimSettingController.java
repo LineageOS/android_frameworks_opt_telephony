@@ -369,6 +369,8 @@ public class MultiSimSettingController extends Handler {
                 }
                 break;
             case EVENT_PROVISIONED_CHANGED:
+                mInitialHandling = true;
+                updateDefaults();
                 disableDataForNonDefaultNonOpportunisticSubscriptions();
                 break;
         }
