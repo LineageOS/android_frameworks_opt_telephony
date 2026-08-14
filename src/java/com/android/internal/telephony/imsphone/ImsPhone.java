@@ -121,6 +121,7 @@ import com.android.internal.telephony.GsmCdmaPhone;
 import com.android.internal.telephony.MmiCode;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
+import com.android.internal.telephony.PhoneInternalInterface;
 import com.android.internal.telephony.PhoneNotifier;
 import com.android.internal.telephony.ServiceStateTracker;
 import com.android.internal.telephony.TelephonyComponentFactory;
@@ -906,12 +907,18 @@ public class ImsPhone extends ImsPhoneBase {
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     @Override
     public boolean handleInCallMmiCommands(String dialString) {
-        if (!isInCall()) {
-            return false;
-        }
+        if (!mFeatureFlags.ignoreIncallMmiForEmergency()) {
+            if (!isInCall()) {
+                return false;
+            }
 
-        if (TextUtils.isEmpty(dialString)) {
-            return false;
+            if (TextUtils.isEmpty(dialString)) {
+                return false;
+            }
+        } else {
+            if (!isDialStringInCallMmiCode(dialString)) {
+                return false;
+            }
         }
 
         boolean result = false;
@@ -944,10 +951,18 @@ public class ImsPhone extends ImsPhoneBase {
         return result;
     }
 
-    boolean isInCall() {
-        ImsPhoneCall.State foregroundCallState = getForegroundCall().getState();
-        ImsPhoneCall.State backgroundCallState = getBackgroundCall().getState();
-        ImsPhoneCall.State ringingCallState = getRingingCall().getState();
+    @Override
+    public boolean isInCall() {
+        ImsPhoneCall foregroundCall = getForegroundCall();
+        ImsPhoneCall backgroundCall = getBackgroundCall();
+        ImsPhoneCall ringingCall = getRingingCall();
+
+        Call.State foregroundCallState = (foregroundCall != null)
+                ? foregroundCall.getState() : Call.State.IDLE;
+        Call.State backgroundCallState = (backgroundCall != null)
+                ? backgroundCall.getState() : Call.State.IDLE;
+        Call.State ringingCallState = (ringingCall != null)
+                ? ringingCall.getState() : Call.State.IDLE;
 
        return (foregroundCallState.isAlive() ||
                backgroundCallState.isAlive() ||
@@ -1021,12 +1036,20 @@ public class ImsPhone extends ImsPhoneBase {
 
         // If not emergency number, handle in-call MMI first if applicable
         if (!dialArgs.isEmergency && wrappedCallback == null) {
-            if (mFeatureFlags.ignoreIncallMmiForEmergency() && mCT.isInEmergencyCall()) {
-                logd("dialInternal: ignore InCall MMI command during emergency call");
-                return null;
-            }
-            if (handleInCallMmiCommands(newDialString)) {
-                return null;
+            if (mFeatureFlags.ignoreIncallMmiForEmergency()) {
+                if (isInCallMmiCode(newDialString)) {
+                    if (isInEmergencyCall()) {
+                        logd("dialInternal: ignore InCall MMI command during emergency call");
+                        return null;
+                    }
+                    if (handleInCallMmiCommands(newDialString)) {
+                        return null;
+                    }
+                }
+            } else {
+                if (handleInCallMmiCommands(newDialString)) {
+                    return null;
+                }
             }
         }
 

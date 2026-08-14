@@ -485,6 +485,31 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testDialInternal_silentRedialDuringEmergencyCall_doesNotIgnoreDial()
+            throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreIncallMmiForEmergency();
+        doReturn(true).when(mTelecomManager).isInEmergencyCall();
+        doReturn(true).when(mCT).isInEmergencyCall();
+
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+
+        mSST.mSS = mServiceState;
+        doReturn(ServiceState.STATE_IN_SERVICE).when(mServiceState).getState();
+
+        PhoneInternalInterface.DialArgs dialArgs = new PhoneInternalInterface.DialArgs.Builder()
+                .setIsEmergency(false)
+                .build();
+
+        mPhoneUT.dial("911", dialArgs);
+
+        verify(mCT).dialGsm(eq("911"), any(PhoneInternalInterface.DialArgs.class));
+    }
+
+    @Test
+    @SmallTest
     public void testWpsDialOverCs() throws Exception {
         try {
             setupForWpsCallTest();
@@ -3926,6 +3951,71 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         // Verify that user preference (1 / ON) is ignored and KEY_VONR_ON_BY_DEFAULT_BOOL (false)
         // is used instead.
         verify(mMockCi, times(1)).setVoNrEnabled(eq(false), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testIsDialStringInCallMmiCode() {
+        mPhoneUT.setImsPhone(null);
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+
+        // Not in call
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("0"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("1"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("2"));
+
+        // In call
+        doReturn(GsmCdmaCall.State.ACTIVE).when(mGsmCdmaCall).getState();
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("0"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("00"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("1"));
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("10"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("100"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("2"));
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("20"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("200"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("3"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("30"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("4"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("40"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("5"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("50"));
+
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("123456"));
+    }
+
+    @Test
+    @SmallTest
+    public void testDialInternal_inCallMmiDuringEmergencyCall_ignoresMmi()
+            throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreIncallMmiForEmergency();
+        doReturn(true).when(mTelecomManager).isInEmergencyCall();
+        doReturn(true).when(mCT).isInEmergencyCall();
+
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.ACTIVE).when(mGsmCdmaCall).getState();
+
+        PhoneInternalInterface.DialArgs dialArgs = new PhoneInternalInterface.DialArgs.Builder()
+                .setIsEmergency(false)
+                .build();
+
+        Connection connection = mPhoneUT.dial("1", dialArgs);
+
+        assertNull(connection);
+        verify(mCT, never()).dialGsm(anyString(), any(PhoneInternalInterface.DialArgs.class));
+        verify(mCT, never()).acceptCall();
+        verify(mCT, never()).hangup(any(GsmCdmaCall.class));
     }
 }
 

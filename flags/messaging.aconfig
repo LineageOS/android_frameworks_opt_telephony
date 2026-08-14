@@ -99,3 +99,70 @@ flag {
   description: "Moving the file I/O operations to background thread to avoid ANR"
   bug: "469506704"
 }
+
+# OWNER=amallampati TARGET=26Q4
+flag {
+  name: "mms_provider_sql_sanitization"
+  namespace: "telephony"
+  description: "Hardens SqlQueryChecker tokenization, parenthesis balance, and NUL-byte rejection"
+  bug: "517377725"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=amallampati TARGET=26Q4
+flag {
+  name: "mms_provider_table_subscription_isolation"
+  namespace: "telephony"
+  description: "Enforces table-wide sub_id ownership validation across MmsProvider and SmsProvider"
+  bug: "517376786"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=amallampati TARGET=26Q4
+flag {
+  name: "telephony_provider_transaction_integrity"
+  namespace: "telephony"
+  description: "Protects database triggers, AUTOINCREMENT sequences, and draft transaction ordering"
+  bug: "517377343"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=amallampati TARGET=26Q4
+flag {
+  name: "mms_service_broker_permission_checks"
+  namespace: "telephony"
+  description: "Enforces subscription association in MmsServiceBroker and rejects file:// schemes"
+  bug: "527036219"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=amallampati TARGET=26Q4
+flag {
+  name: "message_upgrade_security_hardening"
+  namespace: "telephony"
+  description: "Guards premium rate SMS checks and caller identity propagation in message upgrade"
+  bug: "517376498"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=amallampati TARGET=26Q4
+flag {
+  name: "pdu_parser_bounds_checking"
+  namespace: "telephony"
+  description: "Adds bounds checking and defensive allocations in PDU and BearerData decoding"
+  bug: "497009666"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
