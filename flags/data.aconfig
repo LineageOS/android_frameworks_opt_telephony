@@ -97,6 +97,17 @@ flag {
   is_exported: true
 }
 
+# OWNER=sangyun TARGET=27Q1
+flag {
+  name: "enable_traffic_descriptor_mcx_connection_capability"
+  namespace: "telephony"
+  description: "Enables support for mapping NET_CAPABILITY_MCX to 5G connection capability in TrafficDescriptor for URSP matching."
+  bug: "545686836"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
 # OWNER=navaldubey TARGET=26Q2
 flag {
     name: "enable_carrier_config_apn_string_restriction"

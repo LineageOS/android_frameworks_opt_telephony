@@ -1791,6 +1791,11 @@ public class DataConfigManager extends Handler {
                     TrafficDescriptor.CONNECTION_CAPABILITY_DOWNLINK_STREAMING;
             case DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS ->
                     TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS;
+            case NetworkCapabilities.NET_CAPABILITY_MCX ->
+                    mFeatureFlags.enableTrafficDescriptorMcxConnectionCapability()
+                            ? TrafficDescriptor
+                                    .CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS
+                            : TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
             default -> TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
         };
     }
@@ -1820,6 +1825,10 @@ public class DataConfigManager extends Handler {
                     NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH;
             case TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS ->
                     DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS ->
+                    mFeatureFlags.enableTrafficDescriptorMcxConnectionCapability()
+                            ? NetworkCapabilities.NET_CAPABILITY_MCX
+                            : -1;
             default -> -1; // Corresponds to no capability
         };
     }

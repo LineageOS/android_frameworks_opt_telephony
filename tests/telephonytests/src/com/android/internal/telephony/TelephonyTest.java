@@ -576,6 +576,8 @@ public abstract class TelephonyTest {
         lenient().doReturn(true).when(mFeatureFlags).exposeOpptAutoDataSwitchPolicies();
         lenient().doReturn(true).when(mFeatureFlags)
                 .enableTrafficDescriptorConnectionCapability();
+        lenient().doReturn(true).when(mFeatureFlags)
+                .enableTrafficDescriptorMcxConnectionCapability();
         lenient().doReturn(true).when(mFeatureFlags).supportPsimToEsimConversion();
         lenient().doReturn(true).when(mFeatureFlags).getPhoneNumberTs43Api();
         lenient().doReturn(true).when(mFeatureFlags).subscriptionPlanEnhancement();
@@ -1410,6 +1412,8 @@ public abstract class TelephonyTest {
                     TrafficDescriptor.CONNECTION_CAPABILITY_DOWNLINK_STREAMING;
             case DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS ->
                     TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS;
+            case NetworkCapabilities.NET_CAPABILITY_MCX ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS;
             default -> TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
         };
     }
@@ -1434,6 +1438,8 @@ public abstract class TelephonyTest {
                     NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH;
             case TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS ->
                     DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS ->
+                    NetworkCapabilities.NET_CAPABILITY_MCX;
             default -> -1; // Corresponds to no capability
         };
     }

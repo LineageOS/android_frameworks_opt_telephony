@@ -3479,6 +3479,38 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
+    public void testUpdateNetworkCapabilities_withConnectionCapability_mcx() throws Exception {
+        // Create a TrafficDescriptor with a specific ConnectionCapability (MCX).
+        TrafficDescriptor td = new TrafficDescriptor.Builder()
+                .setConnectionCapability(
+                        TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS)
+                .build();
+
+        // Create a DataProfile containing this TrafficDescriptor.
+        DataProfile dp = new DataProfile.Builder()
+                .setTrafficDescriptor(td)
+                .build();
+
+        // Create a network request that would be satisfied by this profile.
+        NetworkRequest nr = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_MCX).build();
+        TelephonyNetworkRequest telephonyNetworkRequest =
+                new TelephonyNetworkRequest(nr, mPhone, mFeatureFlags);
+        NetworkRequestList requestList = new NetworkRequestList(telephonyNetworkRequest);
+
+        // Create the DataNetwork instance. Its constructor will call updateNetworkCapabilities
+        DataNetwork dataNetwork = new DataNetwork(mPhone, mFeatureFlags,
+                Looper.myLooper(), mDataServiceManagers, dp, requestList,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN, false,
+                DataEvaluation.DataAllowedReason.NORMAL, mDataNetworkCallback);
+        processAllMessages(); // Allow the state machine to initialize.
+
+        // Verify that the resulting NetworkCapabilities contain the correct capability.
+        NetworkCapabilities caps = dataNetwork.getNetworkCapabilities();
+        assertThat(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_MCX)).isTrue();
+    }
+
+    @Test
     public void testExplicitDisconnect_DisconnectsWhenInactive() throws Exception {
         setupDataNetwork();
 
