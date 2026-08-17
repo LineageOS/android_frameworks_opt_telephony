@@ -20,12 +20,15 @@ import android.compat.annotation.UnsupportedAppUsage;
 import android.content.ContentValues;
 import android.content.pm.PackageManager;
 import android.os.AsyncResult;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
+import android.telephony.SubscriptionManager;
 import android.text.TextUtils;
 
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.AdnCapacity;
 import com.android.internal.telephony.uicc.AdnRecord;
 import com.android.internal.telephony.uicc.AdnRecordCache;
@@ -203,6 +206,7 @@ public class IccPhoneBookInterfaceManager {
                 android.Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
             throw new SecurityException("Requires android.permission.WRITE_CONTACTS permission");
         }
+        enforceSubscriptionAssociatedWithUser();
         checkAdnEfId(efid);
 
         efid = updateEfForIccType(efid);
@@ -263,6 +267,7 @@ public class IccPhoneBookInterfaceManager {
             throw new SecurityException(
                     "Requires android.permission.WRITE_CONTACTS permission");
         }
+        enforceSubscriptionAssociatedWithUser();
         checkAdnEfId(efid);
         if (efid == IccConstants.EF_PBR) {
             throw new IllegalArgumentException("EF_PBR is not supported for update by index");
@@ -314,6 +319,7 @@ public class IccPhoneBookInterfaceManager {
             throw new SecurityException(
                     "Requires android.permission.READ_CONTACTS permission");
         }
+        enforceSubscriptionAssociatedWithUser();
         checkAdnEfId(efid);
         if (DBG) logd("getAdnRecordsSize: efid=" + efid);
         checkThread();
@@ -349,6 +355,7 @@ public class IccPhoneBookInterfaceManager {
             throw new SecurityException(
                     "Requires android.permission.READ_CONTACTS permission");
         }
+        enforceSubscriptionAssociatedWithUser();
         checkAdnEfId(efid);
 
         efid = updateEfForIccType(efid);
@@ -433,6 +440,7 @@ public class IccPhoneBookInterfaceManager {
             throw new SecurityException(
                     "Requires android.permission.READ_CONTACTS permission");
         }
+        enforceSubscriptionAssociatedWithUser();
         int phoneId = mPhone.getPhoneId();
 
         UiccProfile profile = UiccController.getInstance().getUiccProfileForPhone(phoneId);
@@ -493,5 +501,45 @@ public class IccPhoneBookInterfaceManager {
     private boolean usesPbCache(int efid) {
         return mSimPbRecordCache.isEnabled() &&
                     (efid == IccConstants.EF_PBR || efid == IccConstants.EF_ADN);
+    }
+
+    /**
+     * Enforces that the caller's user or profile is associated with the target subscription.
+     * Throws a SecurityException if the caller lacks both subscription association and
+     * explicit cross-profile interaction privileges when the multi-user isolation flag is enabled.
+     */
+    private void enforceSubscriptionAssociatedWithUser() {
+        if (Flags.simPhonebookMultiUserIsolation()) {
+            int subId = mPhone.getSubId();
+            if (!SubscriptionManager.isValidSubscriptionId(subId)) {
+                return;
+            }
+            if (!TelephonyPermissions.checkSubscriptionAssociatedWithUser(
+                    mPhone.getContext(), subId, Binder.getCallingUserHandle())
+                    && !canCallerAccessAcrossProfiles(mPhone.getContext())) {
+                throw new SecurityException("Requires associated subscription");
+            }
+        }
+    }
+
+    /**
+     * Checks if the caller holds permissions to interact across profiles or users, or is a
+     * system/phone component.
+     * Highly privileged apps (e.g. DPCs or unified system UI) can legitimately sync
+     * phonebook contacts across profiles on dual-SIM devices.
+     */
+    private boolean canCallerAccessAcrossProfiles(android.content.Context context) {
+        if (TelephonyPermissions.isSystemOrPhone(Binder.getCallingUid())) {
+            return true;
+        }
+        return context.checkCallingPermission(
+                android.Manifest.permission.INTERACT_ACROSS_USERS_FULL)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED
+                || context.checkCallingPermission(
+                android.Manifest.permission.INTERACT_ACROSS_USERS)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED
+                || context.checkCallingPermission(
+                android.Manifest.permission.INTERACT_ACROSS_PROFILES)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
     }
 }
