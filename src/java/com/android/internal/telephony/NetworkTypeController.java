@@ -882,6 +882,8 @@ public class NetworkTypeController extends StateMachine {
                         mRatchetedNrBands.clear();
                         mRatchetedNrBandwidths.clear();
 
+                        resetAllTimers();
+
                         updatePhysicalChannelConfigs(mPhysicalChannelConfigs);
                         mDisplayInfoController.updateTelephonyDisplayInfo();
 
