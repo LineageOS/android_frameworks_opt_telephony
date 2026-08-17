@@ -33,6 +33,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.admin.DevicePolicyManager;
+import android.app.admin.PolicyIdentifier;
+import android.app.admin.ResolvedDeviceWidePolicyCallback;
+import android.app.admin.policy.DeviceConnectivityManagement.MobileNetworks;
 import android.app.compat.CompatChanges;
 import android.compat.annotation.ChangeId;
 import android.compat.annotation.EnabledSince;
@@ -190,6 +194,7 @@ public class SubscriptionManagerService extends ISub.Stub {
     // XML file name and key for tracking the last known active Default Data Subscription
     private static final String PREFS_NAME = "multisim_settings_prefs";
     private static final String KEY_LAST_ACTIVE_DDS = "last_active_dds";
+    private static final String KEY_PHYSICAL_SIM_DISALLOWED = "physical_sim_disallowed";
 
     private static final int CHECK_BOOTSTRAP_TIMER_IN_MS = 20 * 60 * 1000; // 20 minutes
     private static CountDownTimer bootstrapProvisioningTimer;
@@ -402,6 +407,9 @@ public class SubscriptionManagerService extends ISub.Stub {
      * device. This is strictly required because Telephony runs during Direct Boot.
      */
     private final SharedPreferences mDeviceProtectedPrefs;
+
+    /** Whether physical SIM is disallowed by device policy. */
+    private volatile boolean mIsPhysicalSimDisallowed = false;
 
     /** Feature flags */
     @NonNull
@@ -862,6 +870,10 @@ public class SubscriptionManagerService extends ISub.Stub {
         mFeatureFlags = featureFlags;
         mDeviceProtectedPrefs = context.createDeviceProtectedStorageContext()
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (android.app.admin.flags.Flags.physicalSimPolicy()) {
+            mIsPhysicalSimDisallowed = mDeviceProtectedPrefs.getBoolean(
+                    KEY_PHYSICAL_SIM_DISALLOWED, false);
+        }
         mTelephonyManager = context.getSystemService(TelephonyManager.class);
         mSubscriptionManager = context.getSystemService(SubscriptionManager.class);
         mEuiccManager = context.getSystemService(EuiccManager.class);
@@ -1021,6 +1033,9 @@ public class SubscriptionManagerService extends ISub.Stub {
                 updateEmbeddedSubscriptions();
             }
         }, new IntentFilter(Intent.ACTION_USER_UNLOCKED));
+
+        registerDevicePolicyCallback();
+
         logl("Registered iSub service");
     }
 
@@ -1844,8 +1859,8 @@ public class SubscriptionManagerService extends ISub.Stub {
             }
         }
 
+        UiccSlot uiccSlot = mUiccController.getUiccSlotForPhone(phoneId);
         if (simState == TelephonyManager.SIM_STATE_ABSENT) {
-            UiccSlot uiccSlot = mUiccController.getUiccSlotForPhone(phoneId);
             if (uiccSlot != null && uiccSlot.getCardState() == CardState.CARDSTATE_ABSENT) {
                 onSimAbsent(phoneId, storedIccid);
             }
@@ -4352,6 +4367,69 @@ public class SubscriptionManagerService extends ISub.Stub {
         } finally {
             Binder.restoreCallingIdentity(token);
         }
+    }
+
+    /**
+     * Registers a callback with {@link DevicePolicyManager} to listen for device-wide physical
+     * SIM policy updates and reads the initial policy state.
+     */
+    private void registerDevicePolicyCallback() {
+        if (android.app.admin.flags.Flags.physicalSimPolicy()) {
+            DevicePolicyManager dpm = mContext.getSystemService(DevicePolicyManager.class);
+            if (dpm != null) {
+                try {
+                    dpm.addResolvedDeviceWidePolicyCallback(
+                            MobileNetworks.PHYSICAL_SIM, mContext.getMainExecutor(),
+                            new ResolvedDeviceWidePolicyCallback<Integer>() {
+                                @Override
+                                public void onValueChanged(PolicyIdentifier<Integer> identifier,
+                                        Integer newValue, Integer oldValue) {
+                                    logl("DPM physical sim policy changed: " + newValue);
+                                    handlePhysicalSimPolicyChange(newValue);
+                                }
+                            });
+                    Integer initialValue =
+                            dpm.getResolvedDeviceWidePolicy(MobileNetworks.PHYSICAL_SIM);
+                    logl("DPM Initial policy value on boot for physical SIM: " + initialValue);
+                    handlePhysicalSimPolicyChange(initialValue);
+                } catch (Exception e) {
+                    loge("Failed to register DPM callback: " + e);
+                }
+            }
+        }
+    }
+
+    /**
+     * Sets whether physical SIM cards are allowed by device policy.
+     *
+     * @param policyValue the resolved DPM policy value.
+     */
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
+    public void handlePhysicalSimPolicyChange(@Nullable Integer policyValue) {
+        logl("handlePhysicalSimPolicyChange called with: " + policyValue);
+        if (!android.app.admin.flags.Flags.physicalSimPolicy()) {
+            return;
+        }
+        mHandler.post(() -> {
+            boolean isDisallowed = (policyValue != null
+                    && policyValue == MobileNetworks.PHYSICAL_SIM_DISALLOWED);
+            boolean wasDisallowed = mIsPhysicalSimDisallowed;
+            if (wasDisallowed != isDisallowed) {
+                mIsPhysicalSimDisallowed = isDisallowed;
+                mDeviceProtectedPrefs.edit().putBoolean(
+                        KEY_PHYSICAL_SIM_DISALLOWED, isDisallowed).apply();
+            }
+        });
+    }
+
+    /**
+     * Returns whether physical SIMs are currently disallowed by device policy.
+     *
+     * @return {@code true} if physical SIMs are disallowed.
+     */
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
+    public boolean isPhysicalSimDisallowed() {
+        return mIsPhysicalSimDisallowed;
     }
 
     /**

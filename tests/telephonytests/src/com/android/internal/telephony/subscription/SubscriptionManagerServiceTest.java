@@ -83,6 +83,7 @@ import android.app.ActivityManager;
 import android.app.AppOpsManager;
 import android.app.NotificationManager;
 import android.app.PropertyInvalidatedCache;
+import android.app.admin.policy.DeviceConnectivityManagement.MobileNetworks;
 import android.compat.testing.PlatformCompatChangeRule;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -102,6 +103,7 @@ import android.os.PersistableBundle;
 import android.os.Process;
 import android.os.UserHandle;
 import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Settings;
 import android.provider.Telephony;
 import android.provider.Telephony.SimInfo;
@@ -230,7 +232,16 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @Rule
     public TestRule compatChangeRule = new PlatformCompatChangeRule();
 
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     @Rule public TemporaryFolder mTemporaryFolder = new TemporaryFolder();
+
+    private void simulatePhysicalSimPolicyChange(boolean allowed) {
+        mSubscriptionManagerServiceUT.handlePhysicalSimPolicyChange(allowed
+                ? MobileNetworks.PHYSICAL_SIM_ALLOWED
+                : MobileNetworks.PHYSICAL_SIM_DISALLOWED);
+        processAllMessages();
+    }
 
     @Before
     public void setUp() throws Exception {
@@ -6357,5 +6368,44 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
                 .getSubscriptionInfoInternal(1);
         assertThat(subInfo.getCarrierId()).isEqualTo(5678);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimPolicyChange_updatesState() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        assertThat(mSubscriptionManagerServiceUT.isPhysicalSimDisallowed()).isFalse();
+
+        simulatePhysicalSimPolicyChange(false);
+        assertThat(mSubscriptionManagerServiceUT.isPhysicalSimDisallowed()).isTrue();
+
+        simulatePhysicalSimPolicyChange(true);
+        assertThat(mSubscriptionManagerServiceUT.isPhysicalSimDisallowed()).isFalse();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimPolicyChange_persistsAcrossReboot() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        simulatePhysicalSimPolicyChange(false);
+
+        SubscriptionManagerService newService = new SubscriptionManagerService(
+                mContext, Looper.myLooper(), mFeatureFlags);
+        processAllMessages();
+
+        assertThat(newService.isPhysicalSimDisallowed()).isTrue();
+        assertThat(mContext.createDeviceProtectedStorageContext().getSharedPreferences(
+                "multisim_settings_prefs", 0).getBoolean(
+                "physical_sim_disallowed", false)).isTrue();
     }
 }
