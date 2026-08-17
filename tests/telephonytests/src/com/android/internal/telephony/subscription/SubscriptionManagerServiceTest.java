@@ -6408,4 +6408,169 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 "multisim_settings_prefs", 0).getBoolean(
                 "physical_sim_disallowed", false)).isTrue();
     }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimPolicyChange_disablesPhysicalSim() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        doReturn(FAKE_ICCID2).when(mUiccCard).getCardId();
+        doReturn(FAKE_ICCID2).when(mUiccPort).getIccId();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccSlot).getCardState();
+        doReturn(false).when(mUiccSlot).isEuicc();
+        doReturn(new UiccSlot[]{mUiccSlot, mUiccSlot}).when(mUiccController).getUiccSlots();
+        doReturn(FAKE_ICCID2).when(mUiccSlot).getIccId(anyInt());
+        SubscriptionInfoInternal pSimInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO2)
+                .setUiccApplicationsEnabled(1)
+                .build();
+        int subId = insertSubscription(pSimInfo);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isEqualTo(1);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+
+        simulatePhysicalSimPolicyChange(false);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isFalse();
+
+        assertThrows(SecurityException.class,
+                () -> mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, subId));
+
+        simulatePhysicalSimPolicyChange(true);
+
+        // When policy is lifted, pSIM remains disabled in database until explicitly enabled
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isFalse();
+
+        // User/Settings can now successfully re-enable the pSIM without SecurityException
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, subId);
+        processAllMessages();
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimPolicyChange_doesNotAffectEsim() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        doReturn(FAKE_ICCID1).when(mUiccCard).getCardId();
+        doReturn(FAKE_ICCID1).when(mUiccPort).getIccId();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccSlot).getCardState();
+        doReturn(true).when(mUiccSlot).isEuicc();
+        doReturn(new UiccSlot[]{mUiccSlot, mUiccSlot}).when(mUiccController).getUiccSlots();
+        doReturn(FAKE_ICCID1).when(mUiccSlot).getIccId(anyInt());
+
+        SubscriptionInfoInternal eSIMInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO1)
+                .setEmbedded(1)
+                .setUiccApplicationsEnabled(1)
+                .build();
+        int subId = insertSubscription(eSIMInfo);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isNotEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .isEmbedded()).isTrue();
+
+        simulatePhysicalSimPolicyChange(false);
+
+        // eSIM subscriptions must remain active and unaffected by physical SIM policy
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isNotEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+
+        // eSIM can be disabled and re-enabled without SecurityException
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(false, subId);
+        processAllMessages();
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isFalse();
+
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, subId);
+        processAllMessages();
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimInserted_whenPolicyDisallowed_remainsDisabled() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        simulatePhysicalSimPolicyChange(false);
+
+        doReturn(FAKE_IMSI1).when(mTelephonyManager).getSubscriberId();
+        doReturn(FAKE_MCC1 + FAKE_MNC1).when(mTelephonyManager).getSimOperatorNumeric(anyInt());
+        doReturn(FAKE_EHPLMNS1.split(",")).when(mSimRecords).getEhplmns();
+        doReturn(FAKE_HPLMNS1.split(",")).when(mSimRecords).getPlmnsFromHplmnActRecord();
+        doReturn(0).when(mUiccSlot).getPortIndexFromIccId(anyString());
+        doReturn(false).when(mUiccSlot).isEuicc();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccSlot).getCardState();
+        doReturn(new UiccSlot[]{mUiccSlot, mUiccSlot}).when(mUiccController).getUiccSlots();
+        doReturn(2).when(mUiccController).convertToPublicCardId(eq(FAKE_ICCID2));
+        doReturn(FAKE_ICCID2).when(mUiccSlot).getIccId(anyInt());
+
+        SubscriptionInfoInternal pSimInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO2)
+                .setUiccApplicationsEnabled(1)
+                .build();
+        int subId = insertSubscription(pSimInfo);
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                1, TelephonyManager.SIM_STATE_LOADED, null, null);
+        processAllMessages();
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        assertThrows(SecurityException.class,
+                () -> mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, subId));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimRemoved_whenPolicyDisallowed_doesNotAutoReenable() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        SubscriptionInfoInternal pSimInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO2)
+                .setUiccApplicationsEnabled(0)
+                .build();
+        int subId = insertSubscription(pSimInfo);
+
+        simulatePhysicalSimPolicyChange(false);
+
+        doReturn(IccCardStatus.CardState.CARDSTATE_ABSENT).when(mUiccSlot).getCardState();
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                1, TelephonyManager.SIM_STATE_ABSENT, null, null);
+        processAllMessages();
+
+        // Under normal pre-U behavior, removal re-enables pSIM.
+        // When disallowed, it MUST stay disabled.
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isFalse();
+    }
 }

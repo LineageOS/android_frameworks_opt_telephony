@@ -1872,7 +1872,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                         satelliteController.isSatelliteEnabledOrBeingEnabled();
             }
 
-            if (!isSatelliteEnabledOrBeingEnabled) {
+            if (!isSatelliteEnabledOrBeingEnabled && !mIsPhysicalSimDisallowed) {
                 // Re-enable the pSIM when it's removed, so it will be in enabled state when it gets
                 // re-inserted again. (pre-U behavior)
                 List<String> iccIds = getIccIdsOfInsertedPhysicalSims();
@@ -1893,6 +1893,10 @@ public class SubscriptionManagerService extends ISub.Stub {
             if (mSlotIndexToSubId.containsKey(phoneId)) {
                 markSubscriptionsInactive(phoneId);
             }
+        } else if (mIsPhysicalSimDisallowed && isPhysicalSim(phoneId, uiccSlot)) {
+            logl("Physical SIM is disallowed by device policy. Marking inactive.");
+            markSubscriptionsInactive(phoneId);
+            return;
         } else if (simState == TelephonyManager.SIM_STATE_NOT_READY) {
             onSimPresent(phoneId);
             // Check if this is the final state. Only update the subscription if NOT_READY is a
@@ -4410,16 +4414,63 @@ public class SubscriptionManagerService extends ISub.Stub {
         if (!android.app.admin.flags.Flags.physicalSimPolicy()) {
             return;
         }
-        mHandler.post(() -> {
-            boolean isDisallowed = (policyValue != null
-                    && policyValue == MobileNetworks.PHYSICAL_SIM_DISALLOWED);
-            boolean wasDisallowed = mIsPhysicalSimDisallowed;
-            if (wasDisallowed != isDisallowed) {
-                mIsPhysicalSimDisallowed = isDisallowed;
-                mDeviceProtectedPrefs.edit().putBoolean(
-                        KEY_PHYSICAL_SIM_DISALLOWED, isDisallowed).apply();
-            }
-        });
+        boolean isDisallowed = (policyValue != null
+                && policyValue == MobileNetworks.PHYSICAL_SIM_DISALLOWED);
+        boolean wasDisallowed = mIsPhysicalSimDisallowed;
+        if (wasDisallowed != isDisallowed) {
+            mIsPhysicalSimDisallowed = isDisallowed;
+            mDeviceProtectedPrefs.edit().putBoolean(
+                    KEY_PHYSICAL_SIM_DISALLOWED, isDisallowed).apply();
+            mHandler.post(() -> {
+                if (isDisallowed) {
+                    disablePhysicalSimSubscriptions();
+                    for (int slotIndex = 0; slotIndex < mSimState.length; slotIndex++) {
+                        updateSubscription(slotIndex, null);
+                    }
+                }
+            });
+        }
+    }
+
+    /**
+     * Disables UICC applications on all physical SIM subscriptions in the database when
+     * physical SIMs are disallowed by device policy.
+     *
+     * <p>When physical SIMs are disallowed, all physical SIM subscriptions are set to
+     * {@code areUiccApplicationsEnabled = false} in the database to ensure consistency with
+     * hardware slot inactivation. When the policy is removed/lifted, physical SIM subscriptions
+     * remain disabled until the user explicitly re-enables them in Settings, avoiding multi-SIM
+     * (DSDS) slot conflicts and preventing modification of historical records.
+     */
+    private void disablePhysicalSimSubscriptions() {
+        if (mSubscriptionDatabaseManager == null) {
+            return;
+        }
+        mSubscriptionDatabaseManager.getAllSubscriptions().stream()
+                .filter(subInfo -> !subInfo.isEmbedded())
+                .forEach(subInfo -> {
+                    if (subInfo.areUiccApplicationsEnabled()) {
+                        setUiccApplicationsEnabledInternal(subInfo, false);
+                    }
+                });
+    }
+
+    /**
+     * Checks whether the given phone ID corresponds to a physical SIM card.
+     *
+     * @param phoneId the phone/slot ID to check.
+     * @param uiccSlot the UICC slot instance for the phone ID, or {@code null} if unpopulated.
+     * @return {@code true} if the slot is determined to be a physical SIM, {@code false} otherwise.
+     */
+    private boolean isPhysicalSim(int phoneId, @Nullable UiccSlot uiccSlot) {
+        if (uiccSlot != null) {
+            return !uiccSlot.isEuicc();
+        }
+        String iccId = getIccId(phoneId);
+        SubscriptionInfoInternal subInfo = !TextUtils.isEmpty(iccId)
+                ? mSubscriptionDatabaseManager.getSubscriptionInfoInternalByIccId(iccId)
+                : mSubscriptionDatabaseManager.getSubscriptionInfoInternal(getSubId(phoneId));
+        return subInfo != null && !subInfo.isEmbedded();
     }
 
     /**
@@ -4498,6 +4549,11 @@ public class SubscriptionManagerService extends ISub.Stub {
                         + "doesn't exist. subId=" + subId);
             }
 
+            if (enabled && !subInfo.isEmbedded() && mIsPhysicalSimDisallowed) {
+                logl("setUiccApplicationsEnabled: cannot enable physical SIM (policy enforced)");
+                throw new SecurityException("Cannot enable physical SIM because physical SIMs are "
+                        + "disallowed by device policy.");
+            }
             setUiccApplicationsEnabledInternal(subInfo, enabled);
         } finally {
             Binder.restoreCallingIdentity(identity);
