@@ -339,6 +339,17 @@ flag {
   }
 }
 
+# OWNER=paulsoumyadeep TARGET=27Q2
+flag {
+  name: "satellite_data_saver_mode_apis"
+  namespace: "telephony"
+  description: "This flag controls the satellite data saver mode APIs."
+  bug: "546365488"
+  metadata {
+    purpose: PURPOSE_FEATURE
+  }
+}
+
 # OWNER=shilpasatish TARGET=26Q4
 flag {
   name: "satellite_retry_suspend_and_defer_idle_exit"
