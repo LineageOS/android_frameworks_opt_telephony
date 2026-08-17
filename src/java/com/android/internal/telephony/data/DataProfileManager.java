@@ -775,20 +775,18 @@ public class DataProfileManager extends Handler {
             }
         }
 
-        if (mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
-            if (networkRequest.hasAttribute(
-                    TelephonyNetworkRequest
-                            .CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)) {
-                // Get the highest priority capability from the request.
-                int highestPriorityCapability =
-                        networkRequest.getHighestPrioritySupportedNetworkCapability();
-                // Convert it to ConnectionCapability using the utility method.
-                int connectionCapability =
-                        mDataConfigManager.networkCapabilityToConnectionCapability(
-                                highestPriorityCapability);
-                if (connectionCapability != TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN) {
-                    trafficDescriptorBuilder.setConnectionCapability(connectionCapability);
-                }
+        if (networkRequest.hasAttribute(
+                TelephonyNetworkRequest
+                        .CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)) {
+            // Get the highest priority capability from the request.
+            int highestPriorityCapability =
+                    networkRequest.getHighestPrioritySupportedNetworkCapability();
+            // Convert it to ConnectionCapability using the utility method.
+            int connectionCapability =
+                    mDataConfigManager.networkCapabilityToConnectionCapability(
+                            highestPriorityCapability);
+            if (connectionCapability != TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN) {
+                trafficDescriptorBuilder.setConnectionCapability(connectionCapability);
             }
         }
 
@@ -804,7 +802,7 @@ public class DataProfileManager extends Handler {
         int targetCapability = networkRequest.getHighestPrioritySupportedNetworkCapability();
         boolean isApnRequired = mDataConfigManager.isApnMatchedRequired(targetCapability);
 
-        if (!mFeatureFlags.enableTrafficDescriptorConnectionCapability() || isApnRequired) {
+        if (isApnRequired) {
             if (trafficDescriptor.getDataNetworkName() == null
                     && trafficDescriptor.getOsAppId() == null
                     && trafficDescriptor.getConnectionCapability()
@@ -817,20 +815,11 @@ public class DataProfileManager extends Handler {
         // find the existing one from mAllDataProfiles so the last-setup timestamp can be retained.
         // Note that the pre-built data profile in mAllDataProfiles all have connection capability
         // unknown, so we need to apply the connection capability to it.
-        if (mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
-            for (DataProfile dataProfile : mAllDataProfiles) {
-                if (Objects.equals(apnSetting, dataProfile.getApnSetting())) {
-                    return new DataProfile.Builder(dataProfile)
-                            .setTrafficDescriptor(trafficDescriptor)
-                            .build();
-                }
-            }
-        } else {
-            for (DataProfile dataProfile : mAllDataProfiles) {
-                if (Objects.equals(apnSetting, dataProfile.getApnSetting())
-                        && trafficDescriptor.equals(dataProfile.getTrafficDescriptor())) {
-                    return dataProfile;
-                }
+        for (DataProfile dataProfile : mAllDataProfiles) {
+            if (Objects.equals(apnSetting, dataProfile.getApnSetting())) {
+                return new DataProfile.Builder(dataProfile)
+                        .setTrafficDescriptor(trafficDescriptor)
+                        .build();
             }
         }
 

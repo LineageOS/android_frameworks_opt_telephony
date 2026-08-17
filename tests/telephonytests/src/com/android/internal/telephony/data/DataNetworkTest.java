@@ -3447,7 +3447,6 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testUpdateNetworkCapabilities_withConnectionCapability() throws Exception {
         // Create a TrafficDescriptor with a specific ConnectionCapability (IMS).
         TrafficDescriptor td = new TrafficDescriptor.Builder()
