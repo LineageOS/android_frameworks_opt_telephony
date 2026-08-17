@@ -101,6 +101,7 @@ import android.os.ParcelUuid;
 import android.os.PersistableBundle;
 import android.os.Process;
 import android.os.UserHandle;
+import android.platform.test.annotations.EnableFlags;
 import android.provider.Settings;
 import android.provider.Telephony;
 import android.provider.Telephony.SimInfo;
@@ -117,12 +118,9 @@ import android.telephony.TelephonyManager;
 import android.telephony.UiccAccessRule;
 import android.test.mock.MockContentProvider;
 import android.test.mock.MockContentResolver;
-import android.platform.test.annotations.EnableFlags;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.util.ArraySet;
-
-import com.android.internal.telephony.flags.Flags;
 
 import com.android.internal.R;
 import com.android.internal.telephony.ContextFixture;
@@ -132,6 +130,7 @@ import com.android.internal.telephony.RILConstants;
 import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.euicc.EuiccController;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.SubscriptionProvider;
 import com.android.internal.telephony.subscription.SubscriptionManagerService.BinderWrapper;
 import com.android.internal.telephony.subscription.SubscriptionManagerService.SubscriptionManagerServiceCallback;
@@ -3198,6 +3197,68 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 SubscriptionManager.PHONE_NUMBER_SOURCE_TS43,
                 CALLING_PACKAGE, CALLING_FEATURE);
         assertThat(result).isEqualTo(ts43Number);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testGetPhoneNumber_userFilter() throws Exception {
+        doReturn(true).when(mFeatureFlags).enforceSubscriptionUserFilter();
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PHONE_NUMBERS);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MANAGE_SUBSCRIPTION_USER_ASSOCIATION);
+
+        // Insert sub1 associated with FAKE_USER_HANDLE (User 12)
+        int subId1 = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        mSubscriptionManagerServiceUT.setSubscriptionUserHandle(FAKE_USER_HANDLE, subId1);
+
+        // Insert sub2 associated with FAKE_MANAGED_PROFILE_USER_HANDLE (User 13)
+        int subId2 = insertSubscription(FAKE_SUBSCRIPTION_INFO2);
+        mSubscriptionManagerServiceUT.setSubscriptionUserHandle(
+                FAKE_MANAGED_PROFILE_USER_HANDLE, subId2);
+        doReturn(FAKE_PHONE_NUMBER2).when(mPhone2).getLine1Number();
+        processAllMessages();
+
+        // Calling from FAKE_USER_HANDLE (User 12)
+        doReturn(FAKE_USER_HANDLE).when(mBinder).getCallingUserHandle();
+
+        // Can access sub1 (same user)
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumber(subId1,
+                SubscriptionManager.PHONE_NUMBER_SOURCE_UICC, CALLING_PACKAGE, CALLING_FEATURE))
+                .isEqualTo(FAKE_PHONE_NUMBER1);
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(subId1,
+                CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER1);
+        assertThat(mSubscriptionManagerServiceUT.getLastKnownPhoneNumberFromFirstAvailableSource(
+                subId1, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER1);
+
+        // Cannot access sub2 (different user) - returns empty string
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumber(subId2,
+                SubscriptionManager.PHONE_NUMBER_SOURCE_UICC, CALLING_PACKAGE, CALLING_FEATURE))
+                .isEqualTo("");
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(subId2,
+                CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo("");
+        assertThat(mSubscriptionManagerServiceUT.getLastKnownPhoneNumberFromFirstAvailableSource(
+                subId2, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo("");
+
+        // With cross profile permission, can access sub2
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.INTERACT_ACROSS_PROFILES);
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumber(subId2,
+                SubscriptionManager.PHONE_NUMBER_SOURCE_UICC, CALLING_PACKAGE, CALLING_FEATURE))
+                .isEqualTo(FAKE_PHONE_NUMBER2);
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(subId2,
+                CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER2);
+        assertThat(mSubscriptionManagerServiceUT.getLastKnownPhoneNumberFromFirstAvailableSource(
+                subId2, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER2);
+        mContextFixture.removeCallingOrSelfPermission(Manifest.permission.INTERACT_ACROSS_PROFILES);
+
+        // When flag disabled, can access sub2 without cross profile permission
+        doReturn(false).when(mFeatureFlags).enforceSubscriptionUserFilter();
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumber(subId2,
+                SubscriptionManager.PHONE_NUMBER_SOURCE_UICC, CALLING_PACKAGE, CALLING_FEATURE))
+                .isEqualTo(FAKE_PHONE_NUMBER2);
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(subId2,
+                CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER2);
+        assertThat(mSubscriptionManagerServiceUT.getLastKnownPhoneNumberFromFirstAvailableSource(
+                subId2, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER2);
     }
 
     @Test
