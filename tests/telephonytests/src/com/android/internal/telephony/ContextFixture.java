@@ -700,6 +700,11 @@ public class ContextFixture implements TestFixture<Context> {
         }
 
         @Override
+        public int checkCallingPermission(String permission) {
+            return checkCallingOrSelfPermission(permission);
+        }
+
+        @Override
         public int checkPermission(String permission, int pid, int uid) {
             return checkCallingOrSelfPermission(permission);
         }

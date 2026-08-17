@@ -145,7 +145,8 @@ public class TelephonyNetworkRequest {
                             | CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY),
             new SimpleImmutableEntry<>(NetworkCapabilities.NET_CAPABILITY_MCX,
                     CAPABILITY_ATTRIBUTE_APN_SETTING
-                            | CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_DNN),
+                            | CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_DNN
+                            | CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY),
             new SimpleImmutableEntry<>(NetworkCapabilities.NET_CAPABILITY_ENTERPRISE,
                     CAPABILITY_ATTRIBUTE_APN_SETTING
                             | CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_DNN
@@ -276,8 +277,13 @@ public class TelephonyNetworkRequest {
         int capabilitiesAttributes = CAPABILITY_ATTRIBUTE_NONE;
         if (mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
             for (int networkCapability : mNativeNetworkRequest.getCapabilities()) {
-                capabilitiesAttributes |= CAPABILITY_ATTRIBUTE_MAP.getOrDefault(
+                int attr = CAPABILITY_ATTRIBUTE_MAP.getOrDefault(
                         networkCapability, CAPABILITY_ATTRIBUTE_NONE);
+                if (networkCapability == NetworkCapabilities.NET_CAPABILITY_MCX
+                        && !mFeatureFlags.enableTrafficDescriptorMcxConnectionCapability()) {
+                    attr &= ~CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY;
+                }
+                capabilitiesAttributes |= attr;
                 if (mDataConfigManager != null) {
                     int connectionCapability = mDataConfigManager
                             .networkCapabilityToConnectionCapability(networkCapability);

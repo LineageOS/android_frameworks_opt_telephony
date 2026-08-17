@@ -139,3 +139,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=yadavabhinav TARGET=27Q1
+flag {
+    name: "sim_phonebook_multi_user_isolation"
+    namespace: "telephony"
+    description: "Gate the multi-user isolation check for SimPhonebookProvider"
+    bug:"517377991"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}

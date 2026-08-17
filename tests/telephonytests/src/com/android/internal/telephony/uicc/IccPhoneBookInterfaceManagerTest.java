@@ -17,6 +17,7 @@ package com.android.internal.telephony.uicc;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -29,15 +30,20 @@ import android.content.ContentValues;
 import android.os.AsyncResult;
 import android.os.HandlerThread;
 import android.os.Message;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
+import android.telephony.SubscriptionManager;
 
 import androidx.test.filters.SmallTest;
 
 import com.android.internal.telephony.IccPhoneBookInterfaceManager;
 import com.android.internal.telephony.IccProvider;
 import com.android.internal.telephony.TelephonyTest;
+import com.android.internal.telephony.flags.Flags;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -47,6 +53,8 @@ import java.util.List;
 import java.util.Locale;
 
 public class IccPhoneBookInterfaceManagerTest extends TelephonyTest {
+    @Rule
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
     // Mocked classes
     private AdnRecordCache mAdnRecordCache;
     private AdnRecord mAdnRecord;
@@ -81,6 +89,8 @@ public class IccPhoneBookInterfaceManagerTest extends TelephonyTest {
         doReturn(mSimRecords).when(mPhone).getIccRecords();
         doReturn(mAdnRecordCache).when(mSimRecords).getAdnCache();
         doReturn(mIccFileHandler).when(mPhone).getIccFileHandler();
+        doReturn(true).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(anyInt(), any());
 
         doAnswer(new Answer<Void>() {
             @Override
@@ -171,6 +181,111 @@ public class IccPhoneBookInterfaceManagerTest extends TelephonyTest {
         assertNull(adnListResultNew);
         //verify the previous read is not got affected
         assertEquals(mAdnList, adnListResult);
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_SIM_PHONEBOOK_MULTI_USER_ISOLATION)
+    public void testGetAdnRecordsInEfThrowsSecurityExceptionForUnassociatedUser() {
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.READ_CONTACTS);
+        doReturn(1).when(mPhone).getSubId();
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(anyInt(), any());
+
+        assertThrows(SecurityException.class,
+                () -> mIccPhoneBookInterfaceMgr.getAdnRecordsInEf(IccConstants.EF_ADN));
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_SIM_PHONEBOOK_MULTI_USER_ISOLATION)
+    public void testUpdateAdnRecordsInEfBySearchThrowsSecurityExceptionForUnassociatedUser() {
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.WRITE_CONTACTS);
+        doReturn(1).when(mPhone).getSubId();
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(anyInt(), any());
+
+        assertThrows(SecurityException.class,
+                () -> mIccPhoneBookInterfaceMgr.updateAdnRecordsInEfBySearchForSubscriber(
+                        IccConstants.EF_ADN, new ContentValues(), null));
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_SIM_PHONEBOOK_MULTI_USER_ISOLATION)
+    public void testUpdateAdnRecordsInEfByIndexThrowsSecurityExceptionForUnassociatedUser() {
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.WRITE_CONTACTS);
+        doReturn(1).when(mPhone).getSubId();
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(anyInt(), any());
+
+        assertThrows(SecurityException.class,
+                () -> mIccPhoneBookInterfaceMgr.updateAdnRecordsInEfByIndex(
+                        IccConstants.EF_ADN, new ContentValues(), 1, null));
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_SIM_PHONEBOOK_MULTI_USER_ISOLATION)
+    public void testGetAdnRecordsSizeThrowsSecurityExceptionForUnassociatedUser() {
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.READ_CONTACTS);
+        doReturn(1).when(mPhone).getSubId();
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(anyInt(), any());
+
+        assertThrows(SecurityException.class,
+                () -> mIccPhoneBookInterfaceMgr.getAdnRecordsSize(IccConstants.EF_ADN));
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_SIM_PHONEBOOK_MULTI_USER_ISOLATION)
+    public void testGetAdnRecordsCapacityThrowsSecurityExceptionForUnassociatedUser() {
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.READ_CONTACTS);
+        doReturn(1).when(mPhone).getSubId();
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(anyInt(), any());
+
+        assertThrows(SecurityException.class,
+                () -> mIccPhoneBookInterfaceMgr.getAdnRecordsCapacity());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_SIM_PHONEBOOK_MULTI_USER_ISOLATION)
+    public void testGetAdnRecordsInEfAllowedWithCrossProfilePermission() {
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.READ_CONTACTS);
+        mContextFixture.addCallingOrSelfPermission(
+                android.Manifest.permission.INTERACT_ACROSS_USERS_FULL);
+        doReturn(1).when(mPhone).getSubId();
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(anyInt(), any());
+
+        mIccPhoneBookInterfaceMgr.getAdnRecordsInEf(IccConstants.EF_ADN);
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_SIM_PHONEBOOK_MULTI_USER_ISOLATION)
+    public void testGetAdnRecordsInEfAllowedForPhoneOrSystemProcess() {
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.READ_CONTACTS);
+        mContextFixture.addCallingOrSelfPermission(
+                android.Manifest.permission.INTERACT_ACROSS_USERS_FULL);
+        doReturn(1).when(mPhone).getSubId();
+        doReturn(false).when(mSubscriptionManager)
+                .isSubscriptionAssociatedWithUser(anyInt(), any());
+
+        mIccPhoneBookInterfaceMgr.getAdnRecordsInEf(IccConstants.EF_ADN);
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_SIM_PHONEBOOK_MULTI_USER_ISOLATION)
+    public void testGetAdnRecordsInEfWithInvalidSubIdDoesNotThrowSecurityException() {
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.READ_CONTACTS);
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+
+        mIccPhoneBookInterfaceMgr.getAdnRecordsInEf(IccConstants.EF_ADN);
     }
 
     @Test

@@ -520,6 +520,10 @@ public class DataConfigManagerTest extends TelephonyTest {
         assertThat(mDataConfigManagerUT.networkCapabilityToConnectionCapability(
                 DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS))
                 .isEqualTo(TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS);
+        assertThat(mDataConfigManagerUT.networkCapabilityToConnectionCapability(
+                NetworkCapabilities.NET_CAPABILITY_MCX))
+                .isEqualTo(TrafficDescriptor
+                        .CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS);
 
         // Test a capability that is not explicitly mapped
         assertThat(mDataConfigManagerUT.networkCapabilityToConnectionCapability(
@@ -555,10 +559,24 @@ public class DataConfigManagerTest extends TelephonyTest {
         assertThat(mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
                 TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS))
                 .isEqualTo(DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS);
+        assertThat(mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
+                TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS))
+                .isEqualTo(NetworkCapabilities.NET_CAPABILITY_MCX);
 
         // Test the default unknown case
         assertThat(mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
                 TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN))
+                .isEqualTo(-1);
+    }
+
+    @Test
+    public void testNetworkCapabilityToConnectionCapabilityStatic_mcxFlagDisabled() {
+        doReturn(false).when(mFeatureFlags).enableTrafficDescriptorMcxConnectionCapability();
+        assertThat(mDataConfigManagerUT.networkCapabilityToConnectionCapability(
+                NetworkCapabilities.NET_CAPABILITY_MCX))
+                .isEqualTo(TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN);
+        assertThat(mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
+                TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS))
                 .isEqualTo(-1);
     }
 
