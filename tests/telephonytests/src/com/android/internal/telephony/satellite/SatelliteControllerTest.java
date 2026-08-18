@@ -31,6 +31,7 @@ import static android.telephony.CarrierConfigManager.KEY_EMERGENCY_CALL_TO_SATEL
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_DATA_SUPPORT_MODE_INT;
+import static android.telephony.CarrierConfigManager.KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ESOS_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_NIDD_APN_NAME_STRING;
@@ -9009,6 +9010,87 @@ public class SatelliteControllerTest extends TelephonyTest {
         dataSupportModeForPlmn = mSatelliteControllerUT
                 .getSatelliteDataServicePolicyForPlmn(SUB_ID, null);
         assertEquals(SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED, dataSupportModeForPlmn);
+    }
+
+    @Test
+    public void testGetSatelliteDataServicePolicyForPlmn_CarrierOverride() throws Exception {
+        logd("testGetSatelliteDataServicePolicyForPlmn_CarrierOverride");
+
+        // Enable feature flag
+        when(mFeatureFlags.satelliteDataSaverMode()).thenReturn(true);
+
+        // Default setup: maxAllowedDataMode is ALL
+        mContextFixture.putIntResource(
+                com.android.internal.R.integer.max_allowed_data_mode, SATELLITE_DATA_SUPPORT_ALL);
+        doReturn(SATELLITE_DATA_SUPPORT_ALL).when(mMockConfig).getSatelliteMaxAllowedDataMode();
+
+        replaceInstance(SatelliteController.class, "mMergedPlmnListPerCarrier",
+                mSatelliteControllerUT, new ConcurrentHashMap<>());
+        List<String> overlayConfigPlmnList = new ArrayList<>();
+        replaceInstance(SatelliteController.class, "mSatellitePlmnListFromOverlayConfig",
+                mSatelliteControllerUT, overlayConfigPlmnList);
+
+        // Setup PLMN policies:
+        // "00101" -> RESTRICTED
+        // "00102" -> BANDWIDTH_CONSTRAINED
+        // "00103" -> ALL
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, true);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        List<String> entitlementPlmnList = List.of("00101", "00102", "00103");
+        Map<String, Integer> dataServicePolicyMap = Map.of(
+                "00101", SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED,
+                "00102", SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED,
+                "00103", SATELLITE_DATA_SUPPORT_ALL);
+        mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
+                entitlementPlmnList, new ArrayList<>(), new HashMap<>(), new HashMap<>(),
+                dataServicePolicyMap, new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
+        processAllMessages();
+
+        // 1. Without overrides, should return original PLMN policies
+        assertEquals(SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00101"));
+        assertEquals(SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00102"));
+        assertEquals(SATELLITE_DATA_SUPPORT_ALL,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00103"));
+
+        // 2. Override as unconstrained (ALL)
+        // - "00101" (RESTRICTED) must NOT be overridden
+        // - "00102" (BANDWIDTH_CONSTRAINED) should be overridden to ALL
+        // - "00103" (ALL) remains ALL
+        mCarrierConfigBundle.putBoolean(KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, true);
+        invokeCarrierConfigChanged();
+        assertEquals(SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00101"));
+        assertEquals(SATELLITE_DATA_SUPPORT_ALL,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00102"));
+        assertEquals(SATELLITE_DATA_SUPPORT_ALL,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00103"));
+
+        // 3. Capping check: maxAllowedDataMode is BANDWIDTH_CONSTRAINED, override as
+        // unconstrained (ALL) for "00102" should be capped to BANDWIDTH_CONSTRAINED
+        mContextFixture.putIntResource(
+                com.android.internal.R.integer.max_allowed_data_mode,
+                SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED);
+        doReturn(SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED)
+                .when(mMockConfig)
+                .getSatelliteMaxAllowedDataMode();
+        mCarrierConfigBundle.putBoolean(KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, true);
+        invokeCarrierConfigChanged();
+        assertEquals(SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00102"));
+
+        // Reset maxAllowedDataMode to ALL
+        mContextFixture.putIntResource(
+                com.android.internal.R.integer.max_allowed_data_mode, SATELLITE_DATA_SUPPORT_ALL);
+        doReturn(SATELLITE_DATA_SUPPORT_ALL).when(mMockConfig).getSatelliteMaxAllowedDataMode();
+
+        // 4. Disable feature flag, overrides should not apply
+        when(mFeatureFlags.satelliteDataSaverMode()).thenReturn(false);
+        mCarrierConfigBundle.putBoolean(KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, true);
+        invokeCarrierConfigChanged();
+        assertEquals(SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00102"));
     }
 
     @Test
