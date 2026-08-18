@@ -11061,4 +11061,71 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
     }
+
+    @Test
+    public void testGetAttachRestrictionReasonsForCarrier_Delegation() {
+        doReturn(true).when(mFeatureFlags).satelliteUpsell26q4();
+        SatelliteEnablementController mockController = mock(SatelliteEnablementController.class);
+        SatelliteEnablementController.setInstance(mockController);
+
+        Set<Integer> expectedRestrictions = new HashSet<>(Arrays.asList(1, 2));
+        doReturn(expectedRestrictions).when(mockController).getRestrictions(SUB_ID);
+
+        Set<Integer> actualRestrictions = mSatelliteControllerUT
+                .getAttachRestrictionReasonsForCarrier(SUB_ID);
+        assertEquals(expectedRestrictions, actualRestrictions);
+        verify(mockController).getRestrictions(SUB_ID);
+    }
+
+    @Test
+    public void testIsSatelliteRestrictedForCarrier_Delegation_Unrestricted() {
+        doReturn(true).when(mFeatureFlags).satelliteUpsell26q4();
+        SatelliteEnablementController mockController = mock(SatelliteEnablementController.class);
+        SatelliteEnablementController.setInstance(mockController);
+
+        // Mock restrictions to be empty
+        Set<Integer> restrictions = new HashSet<>();
+        doReturn(restrictions).when(mockController).getRestrictions(SUB_ID);
+
+        // Ensure satellite is supported via carrier
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+
+        assertFalse(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
+        // Verify getRestrictions was called (at least once, might be multiple times because of
+        // multiple internal calls)
+        verify(mockController, atLeastOnce()).getRestrictions(SUB_ID);
+    }
+
+    @Test
+    public void testIsSatelliteRestrictedForCarrier_Delegation_RestrictedByUser() {
+        doReturn(true).when(mFeatureFlags).satelliteUpsell26q4();
+        SatelliteEnablementController mockController = mock(SatelliteEnablementController.class);
+        SatelliteEnablementController.setInstance(mockController);
+
+        // Mock restrictions to contain USER
+        Set<Integer> restrictions =
+                new HashSet<>(Arrays.asList(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+        doReturn(restrictions).when(mockController).getRestrictions(SUB_ID);
+
+        // Ensure satellite is supported via carrier
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+
+        assertTrue(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
+    }
+
+    @Test
+    public void testIsSatelliteEnabledForCarrierAtModem_Delegation() {
+        doReturn(true).when(mFeatureFlags).satelliteUpsell26q4();
+        AutoModeConnectionController mockController = mock(AutoModeConnectionController.class);
+        AutoModeConnectionController.setInstance(mockController);
+
+        doReturn(true).when(mockController).isSatelliteEnabledForCarrierAtModem(SUB_ID);
+
+        assertTrue(mSatelliteControllerUT.isSatelliteEnabledForCarrierAtModem(SUB_ID));
+        verify(mockController).isSatelliteEnabledForCarrierAtModem(SUB_ID);
+    }
 }

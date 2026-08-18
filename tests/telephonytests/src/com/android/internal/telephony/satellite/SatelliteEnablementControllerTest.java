@@ -16,14 +16,18 @@
 
 package com.android.internal.telephony.satellite;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.telephony.CarrierConfigManager;
 import android.telephony.satellite.EnableRequestAttributes;
@@ -41,11 +45,15 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
 
-@RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL)
+@RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL_26Q4)
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class SatelliteEnablementControllerTest extends TelephonyTest {
@@ -220,6 +228,118 @@ public class SatelliteEnablementControllerTest extends TelephonyTest {
                 SUB_ID, reEnableAttributes, mExecutor, mResultListener);
         assertTrue(mSatelliteEnablementController.isSatelliteEnabled(
                 SUB_ID, CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC));
+    }
+
+    @Test
+    public void testAddRestriction_manualMode_noOp() {
+        // Set connect type to MANUAL
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+        doReturn(bundle).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        // Mock strategy behavior: returns false (no-op)
+        int reason = SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER;
+        doReturn(true).when(mManualEnablementController).isRestrictionApplicable(reason);
+        doReturn(false).when(mManualEnablementController).addRestriction(SUB_ID, reason);
+
+        mSatelliteEnablementController.addAttachRestrictionForCarrier(
+                SUB_ID, reason, mExecutor, mResultListener);
+
+        verify(mManualEnablementController).addRestriction(SUB_ID, reason);
+        // Verify callback called with SUCCESS immediately because it's no-op (no change)
+        verify(mResultListener).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
+    }
+
+    @Test
+    public void testGetRestrictions_autoMode() {
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        doReturn(bundle).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        Set<Integer> restrictions = new HashSet<>(Arrays.asList(1, 2));
+        doReturn(restrictions).when(mAutoEnablementController).getRestrictions(SUB_ID);
+
+        assertEquals(restrictions, mSatelliteEnablementController.getRestrictions(SUB_ID));
+        verify(mAutoEnablementController).getRestrictions(SUB_ID);
+    }
+
+    @Test
+    public void testGetRestrictions_manualMode_empty() {
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+        doReturn(bundle).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        doReturn(new HashSet<>()).when(mManualEnablementController).getRestrictions(SUB_ID);
+
+        assertTrue(mSatelliteEnablementController.getRestrictions(SUB_ID).isEmpty());
+        verify(mManualEnablementController).getRestrictions(SUB_ID);
+    }
+
+    @Test
+    public void testGetRestrictions_hybridMode_bothRestricted() {
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+        doReturn(bundle).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        Set<Integer> autoRestrictions = new HashSet<>(Arrays.asList(1, 2));
+        Set<Integer> manualRestrictions = new HashSet<>(Arrays.asList(2, 3));
+        doReturn(autoRestrictions).when(mAutoEnablementController).getRestrictions(SUB_ID);
+        doReturn(manualRestrictions).when(mManualEnablementController).getRestrictions(SUB_ID);
+
+        Set<Integer> expectedRestrictions = new HashSet<>(Arrays.asList(1, 2, 3));
+        assertEquals(expectedRestrictions, mSatelliteEnablementController.getRestrictions(SUB_ID));
+    }
+
+    @Test
+    public void testGetRestrictions_hybridMode_eitherUnrestricted() {
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+        doReturn(bundle).when(mCarrierConfigManager).getConfigForSubId(eq(SUB_ID), any());
+
+        Set<Integer> autoRestrictions = new HashSet<>(Arrays.asList(1, 2));
+        Set<Integer> manualRestrictions = Collections.emptySet();
+        doReturn(autoRestrictions).when(mAutoEnablementController).getRestrictions(SUB_ID);
+        doReturn(manualRestrictions).when(mManualEnablementController).getRestrictions(SUB_ID);
+
+        assertEquals(autoRestrictions, mSatelliteEnablementController.getRestrictions(SUB_ID));
+    }
+
+    @Test
+    public void testRegisterRestrictionChangeListener() throws Exception {
+        SatelliteEnablementController.RestrictionChangeListener listener = subId -> {};
+        mSatelliteEnablementController.registerRestrictionChangeListener(listener);
+
+        Set<?> listeners = getListeners();
+        assertTrue(listeners.contains(listener));
+    }
+
+    @Test
+    public void testUnregisterRestrictionChangeListener() throws Exception {
+        SatelliteEnablementController.RestrictionChangeListener listener = subId -> {};
+        mSatelliteEnablementController.registerRestrictionChangeListener(listener);
+        mSatelliteEnablementController.unregisterRestrictionChangeListener(listener);
+
+        Set<?> listeners = getListeners();
+        assertFalse(listeners.contains(listener));
+    }
+
+    @Test
+    public void testConstructor_registersListeners() throws Exception {
+        Set<?> listeners = getListeners();
+        assertTrue(listeners.contains(mAutoEnablementController));
+        assertTrue(listeners.contains(mManualEnablementController));
+    }
+
+    private Set<?> getListeners() throws Exception {
+        java.lang.reflect.Field field = SatelliteEnablementController.class
+                .getDeclaredField("mRestrictionChangeListeners");
+        field.setAccessible(true);
+        return (Set<?>) field.get(mSatelliteEnablementController);
     }
 
     @After

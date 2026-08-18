@@ -31,9 +31,17 @@ import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.Flags;
 
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_CARRIER_CONFIG;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_POWER;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER;
+
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
@@ -41,13 +49,18 @@ import java.util.function.Consumer;
  * Manages satellite enablement for automatic connections.
  */
 @FlaggedApi(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class AutoEnablementController extends Handler implements SatelliteEnablementStrategy {
+public class AutoEnablementController extends Handler implements SatelliteEnablementStrategy,
+        SatelliteEnablementController.RestrictionChangeListener {
 
     private static final String TAG = "AutoEnableController";
     @NonNull private final FeatureFlags mFeatureFlags;
     @NonNull private final Context mContext;
 
     private static AutoEnablementController sInstance;
+
+    private final RestrictionStore mRestrictionStore =
+            new RestrictionStore(this::isRestrictionApplicable);
+
 
     /**
      * @return The singleton instance of AutoEnablementController.
@@ -105,51 +118,13 @@ public class AutoEnablementController extends Handler implements SatelliteEnable
         Log.d(TAG, "enableSatellite: subId=" + subId + ", attributes=" + attributes);
         // TODO(b/519490748): Add support for enabling satellite for specific reason once
         //  use cases are defined.
-        AutoModeConnectionController connectionController =
-                AutoModeConnectionController.getInstance();
-        if (connectionController == null) {
-            loge("enableSatellite: connectionController is null");
-            executor.execute(() -> resultListener.accept(
-                    SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE));
-            return;
-        }
-
         Consumer<Integer> wrappedListener = result -> {
             Log.d(TAG, "enableSatellite: result=" + result + " for subId=" + subId);
             executor.execute(() -> resultListener.accept(result));
         };
-        SatelliteController satelliteController = SatelliteController.getInstance();
-        // TODO(b/519489989): Add PLMN calculations, based on satellite
-        //  enablement/disablement use-cases
-        List<String> allPlmnList = new ArrayList<>(satelliteController.getAllPlmnSet());
-        List<String> allowedPlmnList =
-                satelliteController.getAllowedCarrierPlmnListForModem(subId);
-        Map<String, List<Integer>> supportedTechMap =
-                satelliteController.getPlmnSatelliteTechForCarrier(subId);
-        PersistableBundle config = getCarrierConfig(subId);
         int reason = attributes.getSatelliteEnablementRequestReason();
-        int searchIntervalMs = getSearchIntervalMillis(config, reason);
-        int validDurationSec = getValidDurationSec(config, reason);
-
-        Log.d(TAG, "enableSatellite: subId=" + subId
-                + ", allPlmnList=" + allPlmnList
-                + ", allowedPlmnList=" + allowedPlmnList
-                + ", searchIntervalMs=" + searchIntervalMs
-                + ", validDurationSec=" + validDurationSec
-                + ", supportedTechMap=" + supportedTechMap);
-
-        connectionController.setupSatelliteConnection(
-                subId,
-                true, /* isSatelliteExpectedToBeEnabled */
-                allPlmnList,
-                allowedPlmnList,
-                attributes.isPrioritizedScanningRequired(),
-                searchIntervalMs,
-                validDurationSec,
-                supportedTechMap,
-                "", /* satellitePlmnForSimFplmnManagement (empty for now) */
-                wrappedListener
-        );
+        setupSatelliteConnection(subId, true /* isSatelliteExpectedToBeEnabled */,
+                attributes.isPrioritizedScanningRequired(), reason, wrappedListener);
     }
 
     @Override
@@ -158,49 +133,13 @@ public class AutoEnablementController extends Handler implements SatelliteEnable
         Log.d(TAG, "disableSatellite: subId=" + subId + ", attributes=" + attributes);
         // TODO(b/519490748): Add support for disabling satellite for specific reason once
         //  use cases are defined.
-        AutoModeConnectionController connectionController =
-                AutoModeConnectionController.getInstance();
-        if (connectionController == null) {
-            loge("disableSatellite: connectionController is null");
-            executor.execute(() -> resultListener.accept(
-                    SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE));
-            return;
-        }
-
         Consumer<Integer> wrappedListener = result -> {
             Log.d(TAG, "disableSatellite: result=" + result + " for subId=" + subId);
             executor.execute(() -> resultListener.accept(result));
         };
-        SatelliteController satelliteController = SatelliteController.getInstance();
-        List<String> allPlmnList = new ArrayList<>(satelliteController.getAllPlmnSet());
-        List<String> allowedPlmnList =
-                satelliteController.getAllowedCarrierPlmnListForModem(subId);
-        Map<String, List<Integer>> supportedTechMap =
-                satelliteController.getPlmnSatelliteTechForCarrier(subId);
-        PersistableBundle config = getCarrierConfig(subId);
         int reason = attributes.getSatelliteEnablementRequestReason();
-        int searchIntervalMs = getSearchIntervalMillis(config, reason);
-        int validDurationSec = getValidDurationSec(config, reason);
-
-        Log.d(TAG, "disableSatellite: subId=" + subId
-                + ", allPlmnList=" + allPlmnList
-                + ", allowedPlmnList=" + allowedPlmnList
-                + ", searchIntervalMs=" + searchIntervalMs
-                + ", validDurationSec=" + validDurationSec
-                + ", supportedTechMap=" + supportedTechMap);
-
-        connectionController.setupSatelliteConnection(
-                subId,
-                false, /* isSatelliteExpectedToBeEnabled */
-                allPlmnList,
-                allowedPlmnList,
-                attributes.isPrioritizedScanningRequired(),
-                searchIntervalMs,
-                validDurationSec,
-                supportedTechMap,
-                "", /* satellitePlmnForSimFplmnManagement (empty for now) */
-                wrappedListener
-        );
+        setupSatelliteConnection(subId, false /* isSatelliteExpectedToBeEnabled */,
+                attributes.isPrioritizedScanningRequired(), reason, wrappedListener);
     }
 
     private PersistableBundle getCarrierConfig(int subId) {
@@ -238,8 +177,133 @@ public class AutoEnablementController extends Handler implements SatelliteEnable
         return bundle.getInt(String.valueOf(reason), 0);
     }
 
+    /**
+     * Add a restriction reason if it is applicable for the auto enablement strategy.
+     * Applicable restrictions are USER, ENTITLEMENT, POWER, and CARRIER_CONFIG.
+     *
+     * @param subId The subId of the subscription.
+     * @param restrictionReason The restriction reason to add.
+     * @return {@code true} if the restriction was added, {@code false} otherwise.
+     */
+    @Override
+    public boolean addRestriction(int subId, int restrictionReason) {
+        return mRestrictionStore.addRestriction(subId, restrictionReason);
+    }
+
+    /**
+     * Remove a restriction reason if it is applicable for the auto enablement strategy.
+     * Applicable restrictions are USER, ENTITLEMENT, POWER, and CARRIER_CONFIG.
+     *
+     * @param subId The subId of the subscription.
+     * @param restrictionReason The restriction reason to remove.
+     * @return {@code true} if the restriction was removed, {@code false} otherwise.
+     */
+    @Override
+    public boolean removeRestriction(int subId, int restrictionReason) {
+        return mRestrictionStore.removeRestriction(subId, restrictionReason);
+    }
+
+    /**
+     * Get the active restriction reasons for the given subscription.
+     *
+     * @param subId The subId of the subscription.
+     * @return An unmodifiable set of active restriction reasons.
+     */
+    @NonNull
+    @Override
+    public Set<Integer> getRestrictions(int subId) {
+        return mRestrictionStore.getRestrictions(subId);
+    }
+
+    /**
+     * Check if the given restriction reason is dynamically applicable for the auto enablement
+     * strategy.
+     *
+     * Only USER, ENTITLEMENT, POWER, and CARRIER_CONFIG restrictions are dynamically managed by the
+     * auto enablement controller. Other restrictions (GEOLOCATION, PROVISION) are handled at a
+     * higher level (e.g., based on location or provisioning status) and are not applicable for
+     * dynamic carrier-initiated enablement control.
+     */
+    public boolean isRestrictionApplicable(int reason) {
+        return reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_POWER
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_CARRIER_CONFIG;
+    }
+
+    private static void logd(@NonNull String log) {
+        Log.d(TAG, log);
+    }
+
     private static void loge(@NonNull String log) {
         Log.e(TAG, log);
     }
 
+    @Override
+    public void onRestrictionChanged(int subId) {
+        logd("onRestrictionChanged: subId=" + subId);
+        int connectType = SatelliteServiceUtils.getSubscriptionConnectType(mContext, subId);
+        if (connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC
+                || connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID) {
+            evaluateRestrictionsAndSetupConnection(subId);
+        }
+    }
+
+
+
+    private void evaluateRestrictionsAndSetupConnection(int subId) {
+        boolean hasRestrictions = !getRestrictions(subId).isEmpty();
+        boolean isSatelliteExpectedToBeEnabled = !hasRestrictions;
+        logd("evaluateRestrictionsAndSetupConnection: subId=" + subId
+                + ", isSatelliteExpectedToBeEnabled=" + isSatelliteExpectedToBeEnabled);
+
+        int reason = SatelliteManager.SATELLITE_ENABLEMENT_REQUEST_REASON_UNKNOWN;
+        setupSatelliteConnection(subId, isSatelliteExpectedToBeEnabled,
+                false /* isPrioritized */, reason,
+                result -> logd("evaluateRestrictionsAndSetupConnection: result=" + result));
+    }
+
+    private void setupSatelliteConnection(int subId, boolean isSatelliteExpectedToBeEnabled,
+            boolean isPrioritized, int reason, Consumer<Integer> resultListener) {
+        AutoModeConnectionController connectionController =
+                AutoModeConnectionController.getInstance();
+        if (connectionController == null) {
+            loge("setupSatelliteConnection: connectionController is null");
+            if (resultListener != null) {
+                resultListener.accept(SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE);
+            }
+            return;
+        }
+        SatelliteController satelliteController = SatelliteController.getInstance();
+        // TODO(b/539218055): Keep track of/listen to PLMN changes and update PLMNs.
+        // Till then, pass empty PLMNs to AutoModeConnectionController.
+        List<String> allPlmnList = Collections.emptyList();
+        List<String> allowedPlmnList = Collections.emptyList();
+        Map<String, List<Integer>> supportedTechMap =
+                satelliteController.getPlmnSatelliteTechForCarrier(subId);
+        PersistableBundle config = getCarrierConfig(subId);
+        int searchIntervalMs = getSearchIntervalMillis(config, reason);
+        int validDurationSec = getValidDurationSec(config, reason);
+
+        Log.d(TAG, "setupSatelliteConnection: subId=" + subId
+                + ", isSatelliteExpectedToBeEnabled=" + isSatelliteExpectedToBeEnabled
+                + ", allPlmnList=" + allPlmnList
+                + ", allowedPlmnList=" + allowedPlmnList
+                + ", searchIntervalMs=" + searchIntervalMs
+                + ", validDurationSec=" + validDurationSec
+                + ", supportedTechMap=" + supportedTechMap);
+
+        connectionController.setupSatelliteConnection(
+                subId,
+                isSatelliteExpectedToBeEnabled,
+                allPlmnList,
+                allowedPlmnList,
+                isPrioritized,
+                searchIntervalMs,
+                validDurationSec,
+                supportedTechMap,
+                "", /* satellitePlmnForSimFplmnManagement */
+                resultListener
+        );
+    }
 }

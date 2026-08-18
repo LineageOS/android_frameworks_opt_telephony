@@ -24,10 +24,17 @@ import android.telephony.satellite.EnableRequestAttributes;
 import android.telephony.satellite.SatelliteManager;
 import android.util.Log;
 
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_CARRIER_CONFIG;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_GEOLOCATION;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_PROVISION;
+import static android.telephony.satellite.SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER;
+
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.flags.Flags;
 
+
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
@@ -35,11 +42,14 @@ import java.util.function.Consumer;
  * Manages satellite enablement for manual connections.
  */
 @FlaggedApi(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class ManualEnablementController extends Handler implements SatelliteEnablementStrategy {
+public class ManualEnablementController extends Handler implements SatelliteEnablementStrategy,
+        SatelliteEnablementController.RestrictionChangeListener {
 
     private static final String TAG = "ManualEnableController";
 
     @NonNull private final FeatureFlags mFeatureFlags;
+    private final RestrictionStore mRestrictionStore =
+            new RestrictionStore(this::isRestrictionApplicable);
 
     private static ManualEnablementController sInstance;
 
@@ -100,7 +110,64 @@ public class ManualEnablementController extends Handler implements SatelliteEnab
         resultListener.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
 
+    /**
+     * Add a restriction reason if it is applicable for the manual enablement strategy.
+     * Applicable restrictions are USER, GEOLOCATION, PROVISION, and CARRIER_CONFIG.
+     *
+     * @param subId The subId of the subscription.
+     * @param restrictionReason The restriction reason to add.
+     * @return {@code true} if the restriction was added, {@code false} otherwise.
+     */
+    @Override
+    public boolean addRestriction(int subId, int restrictionReason) {
+        return mRestrictionStore.addRestriction(subId, restrictionReason);
+    }
+
+    /**
+     * Remove a restriction reason if it is applicable for the manual enablement strategy.
+     * Applicable restrictions are USER, GEOLOCATION, PROVISION, and CARRIER_CONFIG.
+     *
+     * @param subId The subId of the subscription.
+     * @param restrictionReason The restriction reason to remove.
+     * @return {@code true} if the restriction was removed, {@code false} otherwise.
+     */
+    @Override
+    public boolean removeRestriction(int subId, int restrictionReason) {
+        return mRestrictionStore.removeRestriction(subId, restrictionReason);
+    }
+
+    /**
+     * Get the active restriction reasons for the given subscription.
+     *
+     * @param subId The subId of the subscription.
+     * @return An unmodifiable set of active restriction reasons.
+     */
+    @NonNull
+    @Override
+    public Set<Integer> getRestrictions(int subId) {
+        return mRestrictionStore.getRestrictions(subId);
+    }
+
+    /**
+     * Check if the given restriction reason is dynamically applicable for the manual enablement
+     * strategy.
+     *
+     * USER, GEOLOCATION, PROVISION, and CARRIER_CONFIG restrictions are applicable for manual
+     * enablement strategy.
+     */
+    public boolean isRestrictionApplicable(int reason) {
+        return reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_GEOLOCATION
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_PROVISION
+                || reason == SATELLITE_COMMUNICATION_RESTRICTION_REASON_CARRIER_CONFIG;
+    }
+
     private static void loge(@NonNull String log) {
         Log.e(TAG, log);
+    }
+
+    @Override
+    public void onRestrictionChanged(int subId) {
+        // TODO(b/538536911): Handle manual restriction changes.
     }
 }

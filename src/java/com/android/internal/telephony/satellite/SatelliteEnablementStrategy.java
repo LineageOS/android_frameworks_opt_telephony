@@ -22,6 +22,7 @@ import android.telephony.satellite.EnableRequestAttributes;
 
 import com.android.internal.telephony.flags.Flags;
 
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
@@ -51,4 +52,33 @@ public interface SatelliteEnablementStrategy {
      */
     void disableSatellite(int subId, @NonNull EnableRequestAttributes attributes,
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener);
+
+    /**
+     * Add a restriction reason for disallowing carrier supported satellite plmn scan and attach.
+     *
+     * @param subId The subId of the subscription to request for.
+     * @param restrictionReason Reason for disallowing satellite communication.
+     * @return {@code true} if the restriction was added and caused a change in
+     *         state, {@code false} otherwise.
+     */
+    boolean addRestriction(int subId, int restrictionReason);
+
+    /**
+     * Remove a restriction reason for disallowing carrier supported satellite plmn scan and attach.
+     *
+     * @param subId The subId of the subscription to request for.
+     * @param restrictionReason Reason for disallowing satellite communication.
+     * @return {@code true} if the restriction was removed and caused a change in
+     *         state, {@code false} otherwise.
+     */
+    boolean removeRestriction(int subId, int restrictionReason);
+
+    /**
+     * Get the restriction reasons for disallowing carrier supported satellite plmn scan and attach.
+     *
+     * @param subId The subId of the subscription to request for.
+     * @return The set of restriction reasons.
+     */
+    @NonNull
+    Set<Integer> getRestrictions(int subId);
 }
