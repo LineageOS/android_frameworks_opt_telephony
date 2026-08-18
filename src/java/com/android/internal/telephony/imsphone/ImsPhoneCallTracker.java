@@ -2422,10 +2422,21 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         }
     }
 
+    private boolean isMergeInProgress() {
+        ImsCall fgImsCall = mForegroundCall.getImsCall();
+        ImsCall bgImsCall = mBackgroundCall.getImsCall();
+        return (fgImsCall != null && fgImsCall.isCallSessionMergePending())
+                || (bgImsCall != null && bgImsCall.isCallSessionMergePending());
+    }
+
     /**
      * Holds the active call, possibly resuming the already-held background call if it exists.
      */
     public void holdActiveCall() throws CallStateException {
+        if (Flags.guardConcurrentSwapMergeHold() && isMergeInProgress()) {
+            logi("Ignoring holdActiveCall request: merge in progress");
+            return;
+        }
         if (mForegroundCall.getState() == ImsPhoneCall.State.ACTIVE) {
             if (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_HOLD
                     || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD) {
@@ -2460,6 +2471,11 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      */
     public void hold(Connection connection) throws CallStateException {
         if (!(connection instanceof ImsPhoneConnection imsConn)) {
+            return;
+        }
+
+        if (Flags.guardConcurrentSwapMergeHold() && isMergeInProgress()) {
+            logi("Ignoring targeted hold request: merge in progress");
             return;
         }
 
@@ -2516,6 +2532,11 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
             return;
         }
 
+        if (Flags.guardConcurrentSwapMergeHold() && isMergeInProgress()) {
+            logi("Ignoring targeted unhold request: merge in progress");
+            return;
+        }
+
         if (imsConn.getState() != ImsPhoneCall.State.HOLDING) {
             Log.i(LOG_TAG, "Requested to unhold an IMS connection that is not HOLDING; "
                     + "ImsPhoneConnection = " + imsConn);
@@ -2559,6 +2580,10 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      * Hold the currently active call in order to answer the waiting call.
      */
     public void holdActiveCallForWaitingCall() throws CallStateException {
+        if (Flags.guardConcurrentSwapMergeHold() && isMergeInProgress()) {
+            logi("Ignoring holdActiveCallForWaitingCall request: merge in progress");
+            return;
+        }
         boolean switchingWithWaitingCall = !mBackgroundCall.getState().isAlive()
                 && mRingingCall.getState() == ImsPhoneCall.State.WAITING;
         if (switchingWithWaitingCall) {
@@ -2593,6 +2618,10 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
         if (imsCall == null && mForegroundCall.getState() == ImsPhoneCall.State.HOLDING) {
             logi("Held call is in foreground. Unholding to recover from bad state.");
             imsCall = fgImsCall;
+        }
+        if (Flags.guardConcurrentSwapMergeHold() && isMergeInProgress()) {
+            logi("Ignoring unholdHeldCall request: merge in progress");
+            return;
         }
         if (mHoldSwitchingState == HoldSwapState.PENDING_SINGLE_CALL_UNHOLD
                 || mHoldSwitchingState == HoldSwapState.SWAPPING_ACTIVE_AND_HELD) {
@@ -2721,6 +2750,11 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
 
     public void
     conference() {
+        if (Flags.guardConcurrentSwapMergeHold() && isHoldOrSwapInProgress()) {
+            log("conference: skip; hold/swap already in progress.");
+            return;
+        }
+
         ImsCall fgImsCall = mForegroundCall.getImsCall();
         if (fgImsCall == null) {
             log("conference no foreground ims call");
@@ -5790,7 +5824,12 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      * @param imsCall IMS call to be modified
      * @param newVideoState New video state. (Refer to VideoProfile)
      */
-    private void modifyVideoCall(ImsCall imsCall, int newVideoState) {
+    @VisibleForTesting
+    public void modifyVideoCall(ImsCall imsCall, int newVideoState) {
+        if (Flags.guardConcurrentSwapMergeHold() && isMergeInProgress()) {
+            logi("modifyVideoCall: merge in progress, skipping video modify request");
+            return;
+        }
         ImsPhoneConnection conn = findConnection(imsCall);
         if (conn != null) {
             int oldVideoState = conn.getVideoState();

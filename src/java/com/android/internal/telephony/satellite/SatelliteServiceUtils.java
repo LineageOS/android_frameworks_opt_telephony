@@ -970,6 +970,62 @@ public class SatelliteServiceUtils {
         return SatelliteConstants.GLOBAL_NTN_CONNECT_TYPE_UNKNOWN;
     }
 
+    /**
+     * Gets the satellite carrier configurations for the given subscription ID and keys.
+     *
+     * @param context The context to use.
+     * @param subId The subscription ID.
+     * @param keys The specific keys to load.
+     * @return The PersistableBundle containing the configuration, or default config if failed or
+     * empty.
+     */
+    @NonNull
+    private static PersistableBundle getConfigForSubId(@NonNull Context context, int subId,
+            @Nullable String[] keys) {
+        if (keys == null || keys.length == 0) {
+            logd("getConfigForSubId: keys are null or empty, returning empty bundle.");
+            return new PersistableBundle();
+        }
+
+        logd("getConfigForSubId: subId=" + subId + ", keys=" + Arrays.toString(keys));
+        CarrierConfigManager configManager = context.getSystemService(CarrierConfigManager.class);
+        PersistableBundle config = null;
+        if (configManager != null) {
+            try {
+                config = configManager.getConfigForSubId(subId, keys);
+            } catch (Exception e) {
+                logw("getConfigForSubId: Failed to get config for subId=" + subId + ", " + e);
+            }
+        }
+
+        if (config == null || config.isEmpty()) {
+            config = CarrierConfigManager.getDefaultConfig();
+            logd("getConfigForSubId: Using default config for subId=" + subId);
+        }
+        logd("getConfigForSubId: config=" + config);
+        return config;
+    }
+
+    /**
+     * Gets the carrier roaming NTN connect type for the given subscription.
+     *
+     * @param context The context to use.
+     * @param subId The subscription ID.
+     * @return The carrier roaming NTN connect type. Defaults to
+     * {@link CarrierConfigManager#CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC}.
+     */
+    public static int getSubscriptionConnectType(@NonNull Context context, int subId) {
+        PersistableBundle config = getConfigForSubId(context, subId,
+                new String[]{CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT});
+
+        int connectType = config.getInt(
+                CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+
+        logd("getSubscriptionConnectType: subId=" + subId + ", connectType=" + connectType);
+        return connectType;
+    }
+
     private static void logd(@NonNull String log) {
         Log.d(TAG, log);
     }

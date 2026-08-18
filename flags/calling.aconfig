@@ -252,6 +252,17 @@ flag {
     }
 }
 
+flag {
+    name: "guard_concurrent_swap_merge_hold"
+    namespace: "telephony"
+    description: "Handle concurrent swap and hold requests during active conference merge transitions cleanly without rejecting calls."
+    bug: "512306273"
+    is_exported: false
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
 # OWNER=dylanchung TARGET=27Q1
 flag {
     name: "ignore_vonr_user_preference_when_toggle_hidden"
