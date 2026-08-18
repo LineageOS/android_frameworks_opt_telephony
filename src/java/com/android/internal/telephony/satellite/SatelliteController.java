@@ -1155,7 +1155,6 @@ public class SatelliteController extends Handler {
 
         mBTWifiNFCSateReceiver = new BTWifiNFCStateReceiver();
         mUwbAdapterStateCallback = new UwbAdapterStateCallback();
-        initializeSatelliteModeRadios();
 
         ContentObserver satelliteModeRadiosContentObserver = new ContentObserver(this) {
             @Override
@@ -1171,8 +1170,12 @@ public class SatelliteController extends Handler {
 
         mSatellitePlmnListFromOverlayConfig = readSatellitePlmnsFromOverlayConfig();
 
-        registerApplicationStateChanged();
-        registerLocationServiceStateChanged();
+        post(() -> {
+            initializeSatelliteModeRadios();
+            registerApplicationStateChanged();
+            registerLocationServiceStateChanged();
+            registerDefaultSmsSubscriptionChangedBroadcastReceiver();
+        });
         updateSupportedSatelliteServicesForActiveSubscriptions();
         mCarrierConfigChangeListener = (slotIndex, subId, carrierId, specificCarrierId) -> {
             SomeArgs args = SomeArgs.obtain();
@@ -1241,7 +1244,6 @@ public class SatelliteController extends Handler {
             subscriptionManager.addOnSubscriptionsChangedListener(
                     new HandlerExecutor(new Handler(looper)), mSubscriptionsChangedListener);
         }
-        registerDefaultSmsSubscriptionChangedBroadcastReceiver();
         updateSatelliteProvisionedStatePerSubscriberId();
         if (android.hardware.devicestate.feature.flags.Flags.deviceStatePropertyMigration()) {
             mDeviceStates = getSupportedDeviceStates();
@@ -1410,7 +1412,9 @@ public class SatelliteController extends Handler {
             } catch (IllegalArgumentException e) {
                 plogd("initializeSatelliteModeRadios: unregisterReceiver, e=" + e);
             }
-            mContext.registerReceiver(mBTWifiNFCSateReceiver, radioStateIntentFilter);
+
+            mContext.registerReceiver(mBTWifiNFCSateReceiver, radioStateIntentFilter, null,
+                    this, Context.RECEIVER_NOT_EXPORTED);
 
             if (satelliteModeRadios.contains(Settings.Global.RADIO_UWB)) {
                 UwbManager uwbManager = mContext.getSystemService(UwbManager.class);
@@ -10757,7 +10761,8 @@ public class SatelliteController extends Handler {
     private void registerDefaultSmsSubscriptionChangedBroadcastReceiver() {
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(SubscriptionManager.ACTION_DEFAULT_SMS_SUBSCRIPTION_CHANGED);
-        mContext.registerReceiver(mDefaultSmsSubscriptionChangedBroadcastReceiver, intentFilter);
+        mContext.registerReceiver(mDefaultSmsSubscriptionChangedBroadcastReceiver,
+                intentFilter, null, this, Context.RECEIVER_NOT_EXPORTED);
     }
 
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
@@ -11143,19 +11148,20 @@ public class SatelliteController extends Handler {
         packageFilter.addAction(Intent.ACTION_PACKAGE_REPLACED);
         packageFilter.addAction(Intent.ACTION_PACKAGE_CHANGED);
         packageFilter.addDataScheme("package");
-        mContext.registerReceiver(mPackageStateChangedReceiver, packageFilter,
-                mContext.RECEIVER_NOT_EXPORTED);
+        mContext.registerReceiver(mPackageStateChangedReceiver, packageFilter, null, this,
+                Context.RECEIVER_NOT_EXPORTED);
 
         IntentFilter smsFilter = new IntentFilter();
         smsFilter.addAction(ACTION_DEFAULT_SMS_PACKAGE_CHANGED_INTERNAL);
-        mContext.registerReceiver(mPackageStateChangedReceiver, smsFilter,
-                mContext.RECEIVER_NOT_EXPORTED);
+        mContext.registerReceiver(mPackageStateChangedReceiver, smsFilter, null, this,
+                Context.RECEIVER_NOT_EXPORTED);
     }
 
     private void registerLocationServiceStateChanged() {
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(LocationManager.MODE_CHANGED_ACTION);
-        mContext.registerReceiver(mLocationServiceStateChangedReceiver, intentFilter);
+        mContext.registerReceiver(mLocationServiceStateChangedReceiver, intentFilter, null,
+                this, Context.RECEIVER_NOT_EXPORTED);
     }
 
 
