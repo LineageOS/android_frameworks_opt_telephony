@@ -294,7 +294,6 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
-
 # OWNER=stevestatia TARGET=26Q3
 flag {
     name: "safe_update_connection_extras"
@@ -328,3 +327,13 @@ flag {
     }
 }
 
+# OWNER=sangyun TARGET=27Q1
+flag {
+    name: "limit_conference_size_via_mmi"
+    namespace: "telephony"
+    description: "Limit adding participants to a conference call via In-Call MMI command '3' when the conference is full."
+    bug: "544832842"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
