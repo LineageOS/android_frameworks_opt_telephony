@@ -943,12 +943,6 @@ public class SatelliteSOSMessageRecommender extends Handler {
 
     private String getEmergencyRedirectionNumberForCurrentRegion(int subId) {
         String emergencyRedirectionNumber = "";
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("igetEmergencyRedirectionNumberForCurrentRegion: "
-                + "flag disabled");
-            return emergencyRedirectionNumber;
-        }
-
         int emergencyMessagingProvider = mSatelliteController
             .getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(subId);
         if (emergencyMessagingProvider

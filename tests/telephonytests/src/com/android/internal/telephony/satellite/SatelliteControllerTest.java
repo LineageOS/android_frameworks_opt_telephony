@@ -8066,16 +8066,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_flagDisabled() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(false);
-        String redirectionNumber = mSatelliteControllerUT
-                .getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination(SUB_ID);
-        assertEquals("", redirectionNumber);
-    }
-
-    @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_keyNotPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         String key = CarrierConfigManager
                 .KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING;
         mCarrierConfigBundle.putString(key, null);
@@ -8088,7 +8079,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_keyPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         String expectedNumber = "12345";
         String key = CarrierConfigManager
                 .KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING;
@@ -8101,18 +8091,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_flagDisabled() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(false);
-        int provider = mSatelliteControllerUT
-                .getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(SUB_ID);
-        assertEquals(
-                SatelliteManager.CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_PROVIDER_UNKNOWN,
-                provider);
-    }
-
-    @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_emptyNetworkMcc() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "";
@@ -8128,7 +8107,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_keyNotPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "310260";
@@ -8150,7 +8128,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_keyPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "310260";

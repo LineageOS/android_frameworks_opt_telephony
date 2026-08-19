@@ -209,7 +209,6 @@ public class SatelliteSOSMessageRecommenderTest extends TelephonyTest {
         when(mMockSubscriptionManagerService.getSubscriptionInfo(eq(SUB_ID1)))
             .thenReturn(subscriptionInfo);
         doReturn(TEST_ALL_SATELLITE_PLMN_SET).when(mMockSatelliteController).getAllPlmnSet();
-        doReturn(true).when(mFeatureFlags).emergencyMessagingRoutingForInternationalRoaming();
     }
 
     @After

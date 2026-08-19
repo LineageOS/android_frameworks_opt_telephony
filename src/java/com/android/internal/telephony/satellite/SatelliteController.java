@@ -12209,12 +12209,6 @@ public class SatelliteController extends Handler {
      */
     @NonNull
     protected String getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination: "
-                + "flag disabled");
-            return "";
-        }
-
         String destination = getConfigForSubId(subId).getString(
             KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING, "");
         plogd("getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination: "
@@ -12223,12 +12217,6 @@ public class SatelliteController extends Handler {
     }
 
     private boolean isSatelliteEmergencyMessagingProviderSupportedInCurrentRegion(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("isSatelliteEmergencyMessagingProviderSupportedInCurrentRegion: "
-                + "flag disabled - return true");
-            return true;
-        }
-
         int emergencyMessagingProvider =
             getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(subId);
         boolean supported = emergencyMessagingProvider
@@ -12247,11 +12235,6 @@ public class SatelliteController extends Handler {
      */
     @SatelliteManager.CarrierRoamingSatelliteEmergencyMessagingProvider
     protected int getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("getCarrierRoamingSatelliteEmergencyMessagingProvider: flag disabled");
-            return SatelliteManager.CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_PROVIDER_UNKNOWN;
-        }
-
         SatellitePerPlmnConfiguration config = getSatellitePerPlmnConfiguration(subId);
         if (config == null) {
             plogd("getCarrierRoamingSatelliteEmergencyMessagingProvider: perPlmnConfig is null");

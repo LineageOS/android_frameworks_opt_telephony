@@ -258,17 +258,6 @@ flag {
   }
 }
 
-# OWNER=amallampati TARGET=26Q2
-flag {
-  name: "emergency_messaging_routing_for_international_roaming"
-  namespace: "telephony"
-  description: "This flag controls the changes for emergency messaging routing feature"
-  bug: "469434135"
-  metadata {
-    purpose: PURPOSE_FEATURE
-  }
-}
-
 # OWNER=tnd TARGET=26Q2
 flag {
   name: "system_selection_specifier_enhancement"
