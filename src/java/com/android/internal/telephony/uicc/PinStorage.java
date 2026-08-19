@@ -1695,7 +1695,9 @@ public class PinStorage extends Handler {
             Date expiration =
                     KEYSTORE_ALIAS_SHORT_TERM.equals(alias) ? getShortLivedKeyValidityEnd() : null;
             boolean isUserAuthRequired =
-                    !KEYSTORE_ALIAS_LONG_TERM_ALWAYS.equals(alias) && isDeviceSecure();
+                    !KEYSTORE_ALIAS_LONG_TERM_ALWAYS.equals(alias)
+                    && !KEYSTORE_ALIAS_PLATFORM_MANAGED.equals(alias)
+                    && isDeviceSecure();
             logd("KeyStore: alias %s does not exist - Creating (exp=%s, auth=%s)",
                     alias, expiration != null ? expiration.toString() : "", isUserAuthRequired);
             return createSecretKey(alias, expiration, isUserAuthRequired);
