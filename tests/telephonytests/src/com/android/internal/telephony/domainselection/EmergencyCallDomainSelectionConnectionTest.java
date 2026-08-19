@@ -124,7 +124,7 @@ public class EmergencyCallDomainSelectionConnectionTest extends TelephonyTest {
         DomainSelectionService.SelectionAttributes attr =
                 EmergencyCallDomainSelectionConnection.getSelectionAttributes(
                         mPhone.getPhoneId(), mPhone.getSubId(), false,
-                        TELECOM_CALL_ID1, "911", false, 0, null, regResult);
+                        TELECOM_CALL_ID1, "911", false, false, 0, null, regResult);
 
         CompletableFuture<Integer> future =
                 mEcDsc.createEmergencyConnection(attr, mConnectionCallback);
@@ -173,7 +173,7 @@ public class EmergencyCallDomainSelectionConnectionTest extends TelephonyTest {
         DomainSelectionService.SelectionAttributes attr =
                 EmergencyCallDomainSelectionConnection.getSelectionAttributes(
                         mPhone.getPhoneId(), mPhone.getSubId(), false,
-                        TELECOM_CALL_ID1, "911", false, 0, null, regResult);
+                        TELECOM_CALL_ID1, "911", false, false, 0, null, regResult);
 
         CompletableFuture<Integer> future =
                 mEcDsc.createEmergencyConnection(attr, mConnectionCallback);
@@ -211,7 +211,7 @@ public class EmergencyCallDomainSelectionConnectionTest extends TelephonyTest {
         DomainSelectionService.SelectionAttributes attr =
                 EmergencyCallDomainSelectionConnection.getSelectionAttributes(
                         mPhone.getPhoneId(), mPhone.getSubId(), false,
-                        TELECOM_CALL_ID1, "911", false, 0, null, regResult);
+                        TELECOM_CALL_ID1, "911", false, false, 0, null, regResult);
 
         CompletableFuture<Integer> future =
                 mEcDsc.createEmergencyConnection(attr, mConnectionCallback);
@@ -245,7 +245,7 @@ public class EmergencyCallDomainSelectionConnectionTest extends TelephonyTest {
         DomainSelectionService.SelectionAttributes attr =
                 EmergencyCallDomainSelectionConnection.getSelectionAttributes(
                         mPhone.getPhoneId(), mPhone.getSubId(), false,
-                        TELECOM_CALL_ID1, "911", false, 0, null, regResult);
+                        TELECOM_CALL_ID1, "911", false, false, 0, null, regResult);
 
         mEcDsc.createEmergencyConnection(attr, mConnectionCallback);
         mTransportCallback.onSelectionTerminated(ERROR_UNSPECIFIED);
@@ -266,28 +266,28 @@ public class EmergencyCallDomainSelectionConnectionTest extends TelephonyTest {
         DomainSelectionService.SelectionAttributes attr =
                 EmergencyCallDomainSelectionConnection.getSelectionAttributes(
                         mPhone.getPhoneId(), mPhone.getSubId(), false,
-                        TELECOM_CALL_ID1, "911", false,
+                        TELECOM_CALL_ID1, "911", false, false,
                         CallFailCause.IMS_EMERGENCY_TEMP_FAILURE, null, null);
 
         assertEquals(PreciseDisconnectCause.EMERGENCY_TEMP_FAILURE, attr.getCsDisconnectCause());
 
         attr = EmergencyCallDomainSelectionConnection.getSelectionAttributes(
                         mPhone.getPhoneId(), mPhone.getSubId(), false,
-                        TELECOM_CALL_ID1, "911", false,
+                        TELECOM_CALL_ID1, "911", false, false,
                         CallFailCause.IMS_EMERGENCY_PERM_FAILURE, null, null);
 
         assertEquals(PreciseDisconnectCause.EMERGENCY_PERM_FAILURE, attr.getCsDisconnectCause());
 
         attr = EmergencyCallDomainSelectionConnection.getSelectionAttributes(
                         mPhone.getPhoneId(), mPhone.getSubId(), false,
-                        TELECOM_CALL_ID1, "911", false,
+                        TELECOM_CALL_ID1, "911", false, false,
                         CallFailCause.EMERGENCY_TEMP_FAILURE, null, null);
 
         assertEquals(PreciseDisconnectCause.EMERGENCY_TEMP_FAILURE, attr.getCsDisconnectCause());
 
         attr = EmergencyCallDomainSelectionConnection.getSelectionAttributes(
                         mPhone.getPhoneId(), mPhone.getSubId(), false,
-                        TELECOM_CALL_ID1, "911", false,
+                        TELECOM_CALL_ID1, "911", false, false,
                         CallFailCause.EMERGENCY_PERM_FAILURE, null, null);
 
         assertEquals(PreciseDisconnectCause.EMERGENCY_PERM_FAILURE, attr.getCsDisconnectCause());
