@@ -269,6 +269,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         doReturn(FAKE_ICCID1).when(mUiccCard).getCardId();
         doReturn(FAKE_ICCID1).when(mUiccPort).getIccId();
         doReturn(true).when(mUiccSlot).isActive();
+        doReturn(0).when(mUiccSlot).getPortIndexFromIccId(anyString());
         doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
         doReturn(FAKE_ICCID2).when(mUiccController).convertToCardString(eq(2));
         doReturn(true).when(mPackageManager).hasSystemFeature(
@@ -1850,8 +1851,10 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         // Test isActiveSubId
         assertThat(mSubscriptionManagerServiceUT.isActiveSubId(subId1, CALLING_PACKAGE,
                 CALLING_FEATURE)).isTrue();
+        assertThat(mSubscriptionManagerServiceUT.isActiveSubId(subId1)).isTrue();
         assertThat(mSubscriptionManagerServiceUT.isActiveSubId(subId2, CALLING_PACKAGE,
                 CALLING_FEATURE)).isTrue();
+        assertThat(mSubscriptionManagerServiceUT.isActiveSubId(subId2)).isTrue();
         // Test isSubscriptionEnabled
         assertThat(mSubscriptionManagerServiceUT.isSubscriptionEnabled(subId1)).isTrue();
         assertThat(mSubscriptionManagerServiceUT.isSubscriptionEnabled(subId2)).isTrue();
@@ -4610,7 +4613,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * <p>This method expects the caller to have already configured the desired simulation state
      * using {@link #setTelephonySubscriptionSimulation}.
      */
-    private void verifyRemoteSimAddLocalAndRemote() {
+    private void verifyRemoteSimAddLocalAndRemote() throws Exception {
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -4632,6 +4635,8 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         assertThat(mSubscriptionManagerServiceUT.getSubId(0)).isEqualTo(1);
         assertThat(mSubscriptionManagerServiceUT.getSlotIndex(/* subId= */ 1)).isEqualTo(0);
 
+        getSubscriptionDatabaseManager().setPortIndex(1, 0);
+        processAllMessages();
         setIdentifierAccess(true);
 
         // Insert remote SIM second
@@ -4690,7 +4695,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * <p>This method expects the caller to have already configured the desired simulation state
      * using {@link #setTelephonySubscriptionSimulation}.
      */
-    private void verifyRemoteSimAddRemoteAndLocal() {
+    private void verifyRemoteSimAddRemoteAndLocal() throws Exception {
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -4721,6 +4726,9 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         // Insert local SIM second
         mSubscriptionManagerServiceUT.addSubInfo(FAKE_ICCID2, FAKE_CARRIER_NAME2,
                 1, SubscriptionManager.SUBSCRIPTION_TYPE_LOCAL_SIM);
+        processAllMessages();
+        getSubscriptionDatabaseManager().setPortIndex(2, 0);
+        processAllMessages();
         assertThat(mSubscriptionManagerServiceUT.getSubId(1)).isEqualTo(2);
         assertThat(mSubscriptionManagerServiceUT.getSlotIndex(/* subId= */ 2)).isEqualTo(1);
         assertThat(mSubscriptionManagerServiceUT.getActiveSubIdList(/* visibleOnly= */

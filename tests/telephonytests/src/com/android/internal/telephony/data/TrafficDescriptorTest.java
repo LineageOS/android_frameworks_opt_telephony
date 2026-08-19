@@ -21,24 +21,16 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 
 import android.os.Parcel;
-import android.platform.test.annotations.DisableFlags;
-import android.platform.test.annotations.EnableFlags;
-import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.Rlog;
 import android.telephony.data.TrafficDescriptor;
 import android.telephony.data.TrafficDescriptor.OsAppId;
 
-import com.android.internal.telephony.flags.Flags;
-
-import org.junit.Rule;
 import org.junit.Test;
 
 import java.math.BigInteger;
 import java.util.UUID;
 
 public class TrafficDescriptorTest {
-
-    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
 
     @Test
     public void testEnterpriseOsAppId() {
@@ -122,8 +114,7 @@ public class TrafficDescriptorTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityBuilderAndGetter_flagOn() {
+    public void testConnectionCapabilityBuilderAndGetter() {
         TrafficDescriptor td1 =
                 new TrafficDescriptor.Builder()
                         .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_IMS)
@@ -147,8 +138,7 @@ public class TrafficDescriptorTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityEqualsAndHashCode_flagOn() {
+    public void testConnectionCapabilityEqualsAndHashCode() {
         TrafficDescriptor td1 =
                 new TrafficDescriptor.Builder()
                         .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_IMS)
@@ -169,8 +159,7 @@ public class TrafficDescriptorTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityParcelable_flagOn() {
+    public void testConnectionCapabilityParcelable() {
         TrafficDescriptor td =
                 new TrafficDescriptor.Builder()
                         .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_SUPL)
@@ -188,8 +177,7 @@ public class TrafficDescriptorTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityToString_flagOn() {
+    public void testConnectionCapabilityToString() {
         TrafficDescriptor td =
                 new TrafficDescriptor.Builder()
                         .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_IMS)
@@ -198,85 +186,13 @@ public class TrafficDescriptorTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityBuilderValidation_flagOn() {
-        // Only ConnectionCapability set is OK when flag is on
+    public void testConnectionCapabilityBuilderValidation() {
+        // Only ConnectionCapability set is OK
         TrafficDescriptor td =
                 new TrafficDescriptor.Builder()
                         .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_MMS)
                         .build();
         assertThat(td).isNotNull();
-
-        // All null still fails
-        assertThrows(IllegalArgumentException.class, () -> new TrafficDescriptor.Builder().build());
-    }
-
-    @Test
-    @DisableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityBuilderAndGetter_flagOff() {
-        TrafficDescriptor td1 =
-                new TrafficDescriptor.Builder()
-                        .setDataNetworkName("TEST_DNN")
-                        .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_IMS)
-                        .build();
-        assertThat(td1.getConnectionCapability())
-                .isEqualTo(TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN);
-    }
-
-    @Test
-    @DisableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityEqualsAndHashCode_flagOff() {
-        TrafficDescriptor td1 =
-                new TrafficDescriptor.Builder()
-                        .setDataNetworkName("TEST_DNN")
-                        .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_IMS)
-                        .build();
-        TrafficDescriptor td2 =
-                new TrafficDescriptor.Builder()
-                        .setDataNetworkName("TEST_DNN")
-                        .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_IMS)
-                        .build();
-
-        assertThat(td1).isEqualTo(td2); // Equal because ConnectionCapability is ignored
-        assertThat(td1.hashCode()).isEqualTo(td2.hashCode());
-    }
-
-    @Test
-    @DisableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityParcelable_flagOff() {
-        TrafficDescriptor td =
-                new TrafficDescriptor.Builder()
-                        .setDataNetworkName("TEST_DNN")
-                        .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_SUPL)
-                        .build();
-
-        Parcel parcel = Parcel.obtain();
-        td.writeToParcel(parcel, 0);
-        parcel.setDataPosition(0);
-        TrafficDescriptor fromParcel = TrafficDescriptor.CREATOR.createFromParcel(parcel);
-        parcel.recycle();
-
-        assertThat(fromParcel.getConnectionCapability())
-                .isEqualTo(TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN);
-    }
-
-    @Test
-    @DisableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityToString_flagOff() {
-        TrafficDescriptor td =
-                new TrafficDescriptor.Builder()
-                        .setDataNetworkName("TEST_DNN")
-                        .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_IMS)
-                        .build();
-        assertThat(td.toString()).doesNotContain("ConnectionCapability");
-    }
-
-    @Test
-    @DisableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
-    public void testConnectionCapabilityBuilderValidation_flagOff() {
-        // Only ConnectionCapability set fails when flag is off
-        assertThrows(IllegalArgumentException.class, () -> new TrafficDescriptor.Builder()
-                .setConnectionCapability(TrafficDescriptor.CONNECTION_CAPABILITY_MMS).build());
 
         // All null still fails
         assertThrows(IllegalArgumentException.class, () -> new TrafficDescriptor.Builder().build());

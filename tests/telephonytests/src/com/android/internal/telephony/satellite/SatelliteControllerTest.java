@@ -860,6 +860,27 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testMake_ensuresSatelliteControllerInstanceIsSetBeforeModemInterfaceInitialize()
+            throws Exception {
+        replaceInstance(SatelliteController.class, "sInstance", mSatelliteControllerUT, null);
+
+        final AtomicBoolean instanceSetBeforeInitialize = new AtomicBoolean(false);
+        doAnswer(invocation -> {
+            if (SatelliteController.getInstance() != null) {
+                instanceSetBeforeInitialize.set(true);
+            }
+            return null;
+        }).when(mMockSatelliteModemInterface).initialize();
+
+        SatelliteController.make(mContext, mFeatureFlags);
+
+        verify(mMockSatelliteModemInterface, times(1)).initialize();
+        assertTrue("SatelliteController.getInstance() must be set before initialize() is called",
+                instanceSetBeforeInitialize.get());
+        assertNotNull(SatelliteController.getInstance());
+    }
+
+    @Test
     public void testCleanUpInstance() throws Exception {
         // Initialize sInstance to the test controller
         replaceInstance(SatelliteController.class, "sInstance", null, mSatelliteControllerUT);

@@ -2145,7 +2145,6 @@ public class DataProfileManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetDataProfileForRequest_withConnectionCapability() {
         doReturn(TrafficDescriptor.CONNECTION_CAPABILITY_IMS)
                 .when(mDataConfigManager)

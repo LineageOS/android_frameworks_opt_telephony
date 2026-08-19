@@ -298,6 +298,9 @@ public class SatelliteModemInterface {
             bindService();
         });
         plogd("Created SatelliteModemInterface. Attempting to bind to SatelliteService.");
+    }
+
+    public void initialize() {
         triggerServiceBinding();
     }
 

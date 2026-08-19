@@ -294,7 +294,6 @@ public class TelephonyNetworkProviderTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testDynamicDataConfigUpdate() throws Exception {
         // Verify that the provider registered a callback during initialization in setUp()
         ArgumentCaptor<ConfigProviderAdaptor.Callback> callbackCaptor =

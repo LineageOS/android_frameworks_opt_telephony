@@ -70,6 +70,8 @@ public class SatelliteOptimizedApplicationsTracker {
     private PackageManager mPackageManager;
     private final UserManager mUserManager;
     private volatile Handler mCurrentHandler;
+    private Context mReceiverContext;
+    private PackageChangeReceiver mPackageMonitor;
 
     public SatelliteOptimizedApplicationsTracker(@NonNull Looper looper, @NonNull Context context) {
         mContext = context;
@@ -80,8 +82,23 @@ public class SatelliteOptimizedApplicationsTracker {
                     @Override
                     public void handleMessage(@NonNull Message msg) {
                         switch (msg.what) {
-                            case ACTION_INITIALIZE_TRACKER, ACTION_USER_ADDED -> {
+                            case ACTION_INITIALIZE_TRACKER -> {
                                 log("HandleInitializeTracker() STARTED");
+                                mReceiverContext =
+                                        context.createContextAsUser(
+                                                UserHandle.ALL, PackageManager.GET_META_DATA);
+                                mReceiverContext.registerReceiver(
+                                        mUserAddedReceiver,
+                                        new IntentFilter(Intent.ACTION_USER_ADDED),
+                                        null,
+                                        mCurrentHandler);
+                                mPackageMonitor = new SatelliteApplicationPackageMonitor();
+                                mPackageMonitor.register(
+                                        context, mCurrentHandler.getLooper(), UserHandle.ALL);
+                                handleInitializeTracker();
+                            }
+                            case ACTION_USER_ADDED -> {
+                                log("HandleUserAdded() STARTED");
                                 handleInitializeTracker();
                             }
                             case ACTION_PACKAGE_ADDED,
@@ -98,15 +115,9 @@ public class SatelliteOptimizedApplicationsTracker {
                     }
                 };
         mCurrentHandler.sendMessage(mCurrentHandler.obtainMessage(ACTION_INITIALIZE_TRACKER));
-        Context mReceiverContext =
-                context.createContextAsUser(UserHandle.ALL, PackageManager.GET_META_DATA);
-        mReceiverContext.registerReceiver(
-                mBootCompleted, new IntentFilter(Intent.ACTION_USER_ADDED));
-        PackageChangeReceiver packageMonitor = new SatelliteApplicationPackageMonitor();
-        packageMonitor.register(context, mCurrentHandler.getLooper(), UserHandle.ALL);
     }
 
-    private final BroadcastReceiver mBootCompleted =
+    private final BroadcastReceiver mUserAddedReceiver =
             new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent intent) {
