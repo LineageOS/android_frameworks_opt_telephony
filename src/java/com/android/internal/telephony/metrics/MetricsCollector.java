@@ -1282,7 +1282,8 @@ public class MetricsCollector implements StatsManager.StatsPullAtomCallback {
                 session.isNtn,
                 session.supportsBusinessCallComposer,
                 session.callComposerStatus,
-                session.preciseCallStateOnSetup);
+                session.preciseCallStateOnSetup,
+                session.telecomTelemetryId);
 
     }
 

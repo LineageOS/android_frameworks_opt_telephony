@@ -219,6 +219,11 @@ public abstract class Connection {
      */
     private String mTelecomCallId;
 
+    /**
+     * The telecom telemetry ID associated with this connection.
+     */
+    private int mTelecomTelemetryId = -1;
+
     //Caller Name Display
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     protected String mCnapName;
@@ -389,6 +394,29 @@ public abstract class Connection {
      */
     public void setTelecomCallId(String telecomCallId) {
         mTelecomCallId = telecomCallId;
+    }
+
+    /**
+     * @return The telecom telemetry ID associated with this connection.
+     */
+    public int getTelecomTelemetryId() {
+        return mTelecomTelemetryId;
+    }
+
+    /**
+     * Sets the telecom telemetry ID associated with this connection.
+     *
+     * @param telecomTelemetryId The telecom telemetry ID.
+     */
+    public void setTelecomTelemetryId(int telecomTelemetryId) {
+        mTelecomTelemetryId = telecomTelemetryId;
+        Call call = getCall();
+        if (call != null) {
+            Phone phone = call.getPhone();
+            if (phone != null && phone.getVoiceCallSessionStats() != null) {
+                phone.getVoiceCallSessionStats().setTelecomTelemetryId(this, telecomTelemetryId);
+            }
+        }
     }
 
     /**
@@ -1052,6 +1080,8 @@ public abstract class Connection {
         mPostDialString = c.mPostDialString;
         mNextPostDialChar = c.mNextPostDialChar;
         mPostDialState = c.mPostDialState;
+        mTelecomCallId = c.getTelecomCallId();
+        mTelecomTelemetryId = c.getTelecomTelemetryId();
 
         // Migrate Emergency call parameters
         mIsEmergencyCall = c.isEmergencyCall();
