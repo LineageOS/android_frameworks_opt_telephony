@@ -333,7 +333,7 @@ flag {
   name: "satellite_data_saver_mode"
   namespace: "telephony"
   description: "This flag controls the satellite data saver mode."
-  bug: "542941367"
+  bug: "533186353"
   metadata {
     purpose: PURPOSE_FEATURE
   }
