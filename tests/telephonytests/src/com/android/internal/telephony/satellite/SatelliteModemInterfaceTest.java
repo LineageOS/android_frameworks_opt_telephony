@@ -124,6 +124,7 @@ public class SatelliteModemInterfaceTest extends TelephonyTest {
         mSatelliteModemInterface = SatelliteModemInterface.make(
                 mContext, mMockSatelliteController, mTestableLooper.getLooper(),
                 mMockFeatureFlags);
+        mSatelliteModemInterface.initialize();
         processAllMessages();
     }
 
@@ -163,6 +164,22 @@ public class SatelliteModemInterfaceTest extends TelephonyTest {
     }
 
     @Test
+    public void testInitializeTriggersBindService() throws Exception {
+        replaceInstance(SatelliteModemInterface.class, "sInstance", null, null);
+        Mockito.clearInvocations(mContext);
+
+        SatelliteModemInterface modemInterface = SatelliteModemInterface.make(
+                mContext, mMockSatelliteController, mTestableLooper.getLooper(),
+                mMockFeatureFlags);
+        processAllMessages();
+        verify(mContext, never()).bindService(any(), anyInt(), any(), any());
+
+        modemInterface.initialize();
+        processAllMessages();
+        verify(mContext, times(1)).bindService(any(), anyInt(), any(), any());
+    }
+
+    @Test
     public void testInitializeAndBindSuccess() throws Exception {
         setUpActiveBinding();
         assertEquals(mMockSatelliteService, mSatelliteModemInterface.getService());
@@ -178,6 +195,7 @@ public class SatelliteModemInterfaceTest extends TelephonyTest {
         mSatelliteModemInterface = SatelliteModemInterface.make(
                 mContext, mMockSatelliteController, mTestableLooper.getLooper(),
                 mMockFeatureFlags);
+        mSatelliteModemInterface.initialize();
         processAllMessages();
 
         // Should have attempted to bind once
