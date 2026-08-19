@@ -142,6 +142,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -2443,6 +2444,21 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     }
 
     /**
+     * Returns the default allowed network types bitmask for this phone instance.
+     */
+    private @TelephonyManager.NetworkTypeBitMask long getDefaultAllowedNetworkTypes() {
+        if (mFeatureFlags.useSlotDefaultNetworkType()) {
+            int defaultNetworkType = Optional.ofNullable(TelephonyProperties.default_network())
+                    .filter(list -> mPhoneId >= 0 && mPhoneId < list.size()
+                            && list.get(mPhoneId) != null)
+                    .map(list -> list.get(mPhoneId))
+                    .orElse(RILConstants.PREFERRED_NETWORK_MODE);
+            return RadioAccessFamily.getRafFromNetworkType(defaultNetworkType);
+        }
+        return RadioAccessFamily.getRafFromNetworkType(RILConstants.PREFERRED_NETWORK_MODE);
+    }
+
+    /**
      * Get the allowed network types for a certain reason.
      * @param reason reason to configure allowed network types
      * @return the allowed network types.
@@ -2450,8 +2466,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
     public @TelephonyManager.NetworkTypeBitMask long getAllowedNetworkTypes(
             @TelephonyManager.AllowedNetworkTypesReason int reason) {
         long allowedNetworkTypes;
-        long defaultAllowedNetworkTypes = RadioAccessFamily.getRafFromNetworkType(
-                RILConstants.PREFERRED_NETWORK_MODE);
+        long defaultAllowedNetworkTypes = getDefaultAllowedNetworkTypes();
 
         if (!TelephonyManager.isValidAllowedNetworkTypesReason(reason)) {
             throw new IllegalArgumentException("AllowedNetworkTypes NumberFormat exception");
@@ -2597,8 +2612,7 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
 
     private @TelephonyManager.NetworkTypeBitMask long
             updateAllowedNetworkTypeForCarrierWithCarrierConfig() {
-        long defaultAllowedNetworkTypes = RadioAccessFamily.getRafFromNetworkType(
-                RILConstants.PREFERRED_NETWORK_MODE);
+        long defaultAllowedNetworkTypes = getDefaultAllowedNetworkTypes();
         long allowedNetworkTypes;
         synchronized (mAllowedNetworkTypesForReasons) {
             allowedNetworkTypes = mAllowedNetworkTypesForReasons.getOrDefault(

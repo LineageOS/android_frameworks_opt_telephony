@@ -154,3 +154,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=sangyun TARGET=26Q4
+flag {
+    name: "use_slot_default_network_type"
+    namespace: "telephony"
+    description: "Calculate default allowed network types per slot using TelephonyProperties."
+    bug: "546223739"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}

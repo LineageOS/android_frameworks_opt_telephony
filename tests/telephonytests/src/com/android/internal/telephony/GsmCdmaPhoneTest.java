@@ -76,6 +76,7 @@ import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.preference.PreferenceManager;
 import android.provider.DeviceConfig;
+import android.sysprop.TelephonyProperties;
 import android.telecom.TelecomManager;
 import android.telecom.VideoProfile;
 import android.telephony.AccessNetworkConstants;
@@ -1759,7 +1760,131 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                 RILConstants.PREFERRED_NETWORK_MODE);
         assertEquals(defaultAllowedNetworkTypes, mPhoneUT.getAllowedNetworkTypes(
                 TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G));
+    }
 
+    @Test
+    @SmallTest
+    public void testGetAllowedNetworkTypes_flagDisabled() {
+        doReturn(false).when(mFeatureFlags).useSlotDefaultNetworkType();
+        long expectedDefault = RadioAccessFamily.getRafFromNetworkType(
+                RILConstants.PREFERRED_NETWORK_MODE);
+
+        // Slot 0 (mPhoneUT)
+        assertEquals(expectedDefault, mPhoneUT.getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+        assertEquals(expectedDefault, mPhoneUT.getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_POWER));
+
+        // Slot 1 (DSDS secondary phone)
+        GsmCdmaPhone phone1 = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier, true, 1,
+                PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory, (c, p) -> mImsManager,
+                mFeatureFlags);
+        try {
+            assertEquals(expectedDefault, phone1.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+            assertEquals(expectedDefault, phone1.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_POWER));
+        } finally {
+            phone1.removeCallbacksAndMessages(null);
+            phone1.dispose();
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testGetAllowedNetworkTypes_flagEnabled_slotDefaultCalculation() {
+        doReturn(true).when(mFeatureFlags).useSlotDefaultNetworkType();
+
+        List<Integer> defaultNetworkList = TelephonyProperties.default_network();
+        long expectedSlot0Default = (defaultNetworkList != null && !defaultNetworkList.isEmpty()
+                && defaultNetworkList.get(0) != null)
+                ? RadioAccessFamily.getRafFromNetworkType(defaultNetworkList.get(0))
+                : RadioAccessFamily.getRafFromNetworkType(RILConstants.PREFERRED_NETWORK_MODE);
+        long expectedSlot1Default = (defaultNetworkList != null && defaultNetworkList.size() > 1
+                && defaultNetworkList.get(1) != null)
+                ? RadioAccessFamily.getRafFromNetworkType(defaultNetworkList.get(1))
+                : RadioAccessFamily.getRafFromNetworkType(RILConstants.PREFERRED_NETWORK_MODE);
+
+        // Slot 0
+        assertEquals(expectedSlot0Default, mPhoneUT.getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+
+        // Slot 1 (DSDS secondary phone)
+        GsmCdmaPhone phone1 = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier, true, 1,
+                PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory, (c, p) -> mImsManager,
+                mFeatureFlags);
+        try {
+            assertEquals(expectedSlot1Default, phone1.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+        } finally {
+            phone1.removeCallbacksAndMessages(null);
+            phone1.dispose();
+        }
+
+        // Out-of-bounds slot index fallback
+        GsmCdmaPhone phoneOutOfBounds = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier,
+                true, 999, PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory,
+                (c, p) -> mImsManager, mFeatureFlags);
+        try {
+            long expectedFallback = RadioAccessFamily.getRafFromNetworkType(
+                    RILConstants.PREFERRED_NETWORK_MODE);
+            assertEquals(expectedFallback, phoneOutOfBounds.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+        } finally {
+            phoneOutOfBounds.removeCallbacksAndMessages(null);
+            phoneOutOfBounds.dispose();
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testGetAllowedNetworkTypes_retentionAfterDbLoading_multiSim() {
+        doReturn(true).when(mFeatureFlags).useSlotDefaultNetworkType();
+
+        int subId0 = 1;
+        int subId1 = 2;
+        doReturn(subId0).when(mSubscriptionManagerService).getSubId(0);
+        doReturn(subId1).when(mSubscriptionManagerService).getSubId(1);
+
+        // Configure DB values for slot 0 (LTE) and slot 1 (NR)
+        long lteBitmask = TelephonyManager.NETWORK_TYPE_BITMASK_LTE;
+        long nrBitmask = TelephonyManager.NETWORK_TYPE_BITMASK_NR;
+
+        SubscriptionInfoInternal si0 = new SubscriptionInfoInternal.Builder()
+                .setId(subId0)
+                .setAllowedNetworkTypesForReasons("user=" + lteBitmask)
+                .build();
+        SubscriptionInfoInternal si1 = new SubscriptionInfoInternal.Builder()
+                .setId(subId1)
+                .setAllowedNetworkTypesForReasons("user=" + nrBitmask)
+                .build();
+
+        doReturn(si0).when(mSubscriptionManagerService).getSubscriptionInfoInternal(eq(subId0));
+        doReturn(si1).when(mSubscriptionManagerService).getSubscriptionInfoInternal(eq(subId1));
+
+        GsmCdmaPhone phone1 = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier, true, 1,
+                PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory, (c, p) -> mImsManager,
+                mFeatureFlags);
+        try {
+            // Before DB load, slot 1 returns slot default
+            assertFalse(phone1.isAllowedNetworkTypesLoadedFromDb());
+
+            // Load DB for slot 0 and slot 1
+            mPhoneUT.loadAllowedNetworksFromSubscriptionDatabase();
+            phone1.loadAllowedNetworksFromSubscriptionDatabase();
+
+            assertTrue(mPhoneUT.isAllowedNetworkTypesLoadedFromDb());
+            assertTrue(phone1.isAllowedNetworkTypesLoadedFromDb());
+
+            // After DB load, persisted values are retained and override slot default
+            assertEquals(lteBitmask, mPhoneUT.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+            assertEquals(nrBitmask, phone1.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+        } finally {
+            phone1.removeCallbacksAndMessages(null);
+            phone1.dispose();
+        }
     }
 
     /**
