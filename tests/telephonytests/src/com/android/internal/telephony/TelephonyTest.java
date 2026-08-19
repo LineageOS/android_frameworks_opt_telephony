@@ -575,8 +575,6 @@ public abstract class TelephonyTest {
         lenient().doReturn(true).when(mFeatureFlags).macroBasedOpportunisticNetworks();
         lenient().doReturn(true).when(mFeatureFlags).exposeOpptAutoDataSwitchPolicies();
         lenient().doReturn(true).when(mFeatureFlags)
-                .enableTrafficDescriptorConnectionCapability();
-        lenient().doReturn(true).when(mFeatureFlags)
                 .enableTrafficDescriptorMcxConnectionCapability();
         lenient().doReturn(true).when(mFeatureFlags).supportPsimToEsimConversion();
         lenient().doReturn(true).when(mFeatureFlags).getPhoneNumberTs43Api();

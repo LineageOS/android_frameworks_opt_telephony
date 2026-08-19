@@ -414,8 +414,7 @@ public class DataConfigManager extends Handler {
                 new ConfigProviderAdaptor.Callback() {
                     @Override
                     public void onChanged(@Nullable ConfigParser config) {
-                        if (config instanceof DataConfigParser
-                                && mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
+                        if (config instanceof DataConfigParser) {
                             DataConfig newDataConfig = (DataConfig) config.getConfig();
                             // Only update and notify if the new data configuration is
                             // functionally different
@@ -441,7 +440,7 @@ public class DataConfigManager extends Handler {
         // Initial load of the config
         ConfigParser parser = TelephonyConfigUpdateInstallReceiver.getInstance()
                 .getConfigParser(ConfigProviderAdaptor.DOMAIN_DATA);
-        if (parser != null && mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
+        if (parser != null) {
             mDataConfig = (DataConfig) parser.getConfig();
         }
     }

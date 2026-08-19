@@ -1091,7 +1091,6 @@ public class DataNetworkControllerTest extends TelephonyTest {
             boolean hasConnectionCapabilityAttribute = networkRequest.hasAttribute(
                     TelephonyNetworkRequest
                             .CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY);
-            hasConnectionCapabilityAttribute &= Flags.enableTrafficDescriptorConnectionCapability();
             boolean hasOsAppIdAttribute = networkRequest.hasAttribute(
                     TelephonyNetworkRequest
                             .CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_OS_APP_ID);
@@ -6821,7 +6820,6 @@ public class DataNetworkControllerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testIntentionalCidReuse() throws Exception {
         // 1. Set up the initial NET_CAPABILITY_PRIORITIZE_BANDWIDTH network.
         mDataNetworkControllerUT.addNetworkRequest(new TelephonyNetworkRequest(

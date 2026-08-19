@@ -184,7 +184,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_CarrierConfigFallback() {
         mBundle.putStringArray(CarrierConfigManager.KEY_CARRIER_METERED_APN_TYPES_STRINGS,
                 new String[]{ApnSetting.TYPE_MMS_STRING, ApnSetting.TYPE_DEFAULT_STRING});
@@ -254,7 +253,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testDynamicMapping_NetworkToConnection() {
         // Setup: Carrier 1 maps INTERNET(12) -> SUPL(2) (Just for testing override)
         // Also map a custom capability 99 -> 100
@@ -296,7 +294,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testDynamicMapping_ConnectionToNetwork() {
         // Setup: Carrier 1 maps INTERNET(12) -> SUPL(2)
         String rule = NetworkCapabilities.NET_CAPABILITY_INTERNET + ":"
@@ -327,7 +324,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testIsApnMatchedRequired() {
         // Rule: INTERNET -> INTERNET : ApnRequired = TRUE
         String rule = NetworkCapabilities.NET_CAPABILITY_INTERNET + ":"
@@ -358,7 +354,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_DynamicAndRoaming() {
         // Setup:
         // Home: INTERNET
@@ -398,7 +393,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_DefaultFallback() {
         // No update sent (DataConfig is null or empty)
 
@@ -409,7 +403,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_ExplicitEmpty() {
         // Setup: Carrier explicitly sets empty list for Home metering
         // This simulates a carrier wanting NO capabilities to be metered.
@@ -438,7 +431,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_NoConfigFallback() {
         // Setup: Proto has NO metered config sections
         // (simulate standard update without metered changes)
@@ -460,7 +452,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_CarrierVsDefaultProto() {
         // Setup:
         // Default in Proto: [MMS]

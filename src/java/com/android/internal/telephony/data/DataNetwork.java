@@ -1142,12 +1142,8 @@ public class DataNetwork extends StateMachine {
         mSatellite = isSatellite;
         mDataAllowedReason = dataAllowedReason;
 
-        if (mFlags.enableTrafficDescriptorConnectionCapability()) {
-            mDataNetworkController.getDataProfileManager().setDataProfileUsedTime(dataProfile,
-                    SystemClock.elapsedRealtime());
-        } else {
-            dataProfile.setLastSetupTimestamp(SystemClock.elapsedRealtime());
-        }
+        mDataNetworkController.getDataProfileManager().setDataProfileUsedTime(dataProfile,
+                SystemClock.elapsedRealtime());
 
         for (int transportType : mAccessNetworksManager.getAvailableTransports()) {
             mCid.put(transportType, INVALID_CID);
@@ -1783,8 +1779,7 @@ public class DataNetwork extends StateMachine {
                                 + " detected.", "62f66e7e-8d71-45de-a57b-dc5c78223fd5");
                     }
 
-                    if (mFlags.enableTrafficDescriptorConnectionCapability()
-                            && dataNetwork.getId() == response.getId()) {
+                    if (dataNetwork.getId() == response.getId()) {
                         mIsCidReuseTeardown = true;
                     }
                     // Do not actually invoke onTearDown, otherwise the existing data network will
@@ -1808,8 +1803,7 @@ public class DataNetwork extends StateMachine {
                 }
 
                 transitionTo(mConnectedState);
-            } else if (mFlags.enableTrafficDescriptorConnectionCapability()
-                    && mFailCause == DataFailCause.DUPLICATE_CID) {
+            } else if (mFailCause == DataFailCause.DUPLICATE_CID) {
                 int cid = response == null ? INVALID_CID : response.getId();
                 DataNetwork dataNetwork =
                         cid == INVALID_CID ? null : mDataNetworkController.getDataNetworkByCid(cid);
@@ -2632,13 +2626,11 @@ public class DataNetwork extends StateMachine {
         }
 
         // Extract network capabilities from the traffic descriptor.
-        if (mFlags.enableTrafficDescriptorConnectionCapability()) {
-            for (TrafficDescriptor trafficDescriptor : mTrafficDescriptors) {
-                int netCap = mDataConfigManager.connectionCapabilityToNetworkCapability(
-                        trafficDescriptor.getConnectionCapability());
-                if (netCap != -1) {
-                    builder.addCapability(netCap);
-                }
+        for (TrafficDescriptor trafficDescriptor : mTrafficDescriptors) {
+            int netCap = mDataConfigManager.connectionCapabilityToNetworkCapability(
+                    trafficDescriptor.getConnectionCapability());
+            if (netCap != -1) {
+                builder.addCapability(netCap);
             }
         }
 

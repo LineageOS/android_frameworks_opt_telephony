@@ -275,30 +275,21 @@ public class TelephonyNetworkRequest {
 
     private void updateCapabilitiesAttributes() {
         int capabilitiesAttributes = CAPABILITY_ATTRIBUTE_NONE;
-        if (mFeatureFlags.enableTrafficDescriptorConnectionCapability()) {
-            for (int networkCapability : mNativeNetworkRequest.getCapabilities()) {
-                int attr = CAPABILITY_ATTRIBUTE_MAP.getOrDefault(
-                        networkCapability, CAPABILITY_ATTRIBUTE_NONE);
-                if (networkCapability == NetworkCapabilities.NET_CAPABILITY_MCX
-                        && !mFeatureFlags.enableTrafficDescriptorMcxConnectionCapability()) {
-                    attr &= ~CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY;
-                }
-                capabilitiesAttributes |= attr;
-                if (mDataConfigManager != null) {
-                    int connectionCapability = mDataConfigManager
-                            .networkCapabilityToConnectionCapability(networkCapability);
-                    if (connectionCapability != TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN) {
-                        capabilitiesAttributes |=
-                                CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY;
-                    }
-                }
+        for (int networkCapability : mNativeNetworkRequest.getCapabilities()) {
+            int attr = CAPABILITY_ATTRIBUTE_MAP.getOrDefault(
+                    networkCapability, CAPABILITY_ATTRIBUTE_NONE);
+            if (networkCapability == NetworkCapabilities.NET_CAPABILITY_MCX
+                    && !mFeatureFlags.enableTrafficDescriptorMcxConnectionCapability()) {
+                attr &= ~CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY;
             }
-        } else {
-            // Previous logic without CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY
-            for (int networkCapability : mNativeNetworkRequest.getCapabilities()) {
-                capabilitiesAttributes |= (CAPABILITY_ATTRIBUTE_MAP.getOrDefault(
-                        networkCapability, CAPABILITY_ATTRIBUTE_NONE)
-                        & ~CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY);
+            capabilitiesAttributes |= attr;
+            if (mDataConfigManager != null) {
+                int connectionCapability = mDataConfigManager
+                        .networkCapabilityToConnectionCapability(networkCapability);
+                if (connectionCapability != TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN) {
+                    capabilitiesAttributes |=
+                            CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY;
+                }
             }
         }
         mCapabilitiesAttributes = capabilitiesAttributes;
@@ -505,8 +496,7 @@ public class TelephonyNetworkRequest {
         if (mDataConfigManager == null) return -1;
         return Arrays.stream(getCapabilities()).boxed()
                 .filter(cap -> CAPABILITY_ATTRIBUTE_MAP.containsKey(cap)
-                        || (mFeatureFlags.enableTrafficDescriptorConnectionCapability()
-                        && mDataConfigManager.networkCapabilityToConnectionCapability(cap)
+                        || (mDataConfigManager.networkCapabilityToConnectionCapability(cap)
                         != TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN))
                 .max(Comparator.comparingInt(mDataConfigManager::getNetworkCapabilityPriority))
                 .orElse(-1);

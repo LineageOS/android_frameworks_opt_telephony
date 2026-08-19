@@ -408,7 +408,6 @@ import com.android.internal.telephony.cdma.sms.CdmaSmsSubaddress;
 import com.android.internal.telephony.cdma.sms.SmsEnvelope;
 import com.android.internal.telephony.data.KeepaliveStatus;
 import com.android.internal.telephony.data.KeepaliveStatus.KeepaliveStatusCode;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsCallInfo;
 import com.android.internal.telephony.uicc.AdnCapacity;
 import com.android.internal.telephony.uicc.IccCardApplicationStatus;
@@ -1194,8 +1193,7 @@ public class RILUtils {
             osAppId.osAppId = trafficDescriptor.getOsAppId();
             td.osAppId = osAppId;
         }
-        if (Flags.enableTrafficDescriptorConnectionCapability() && radioHalVersion.greaterOrEqual(
-                RIL.RADIO_HAL_VERSION_2_4)) {
+        if (radioHalVersion.greaterOrEqual(RIL.RADIO_HAL_VERSION_2_4)) {
             td.connectionCapability = (byte) (trafficDescriptor.getConnectionCapability() & 0xFF);
         }
         return td;
@@ -3811,7 +3809,7 @@ public class RILUtils {
         if (osAppId != null) {
             builder.setOsAppId(osAppId);
         }
-        if (td.connectionCapability != 0 && Flags.enableTrafficDescriptorConnectionCapability()) {
+        if (td.connectionCapability != 0) {
             builder.setConnectionCapability(td.connectionCapability & 0xFF);
         }
         return builder.build();
