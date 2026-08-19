@@ -171,6 +171,7 @@ public class UpsellNotificationController extends Handler {
             "com.android.internal.telephony.satellite.ACTION_UPSELL_DISMISSED";
     private static final String ACTION_UPSELL_SUPPRESSED =
             "com.android.internal.telephony.satellite.ACTION_UPSELL_SUPPRESSED";
+    private static final String EXTRA_IS_SUPPRESSED = "is_suppressed";
 
     /** Map for holding carrier configs per subscription, Key: subId, Value: PersistableBundle. */
     private final Map<Integer, PersistableBundle> mCarrierConfigMap = new ConcurrentHashMap<>();
@@ -282,13 +283,11 @@ public class UpsellNotificationController extends Handler {
                 }
             }
             case EVENT_ACTION_UPSELL_SUPPRESSED -> {
-                if (msg.obj instanceof Integer) {
-                    int subId = (int) msg.obj;
-                    logd("EVENT_ACTION_UPSELL_SUPPRESSED: subId=" + subId);
-                    handleUpsellSuppressed(subId);
-                } else {
-                    loge("EVENT_ACTION_UPSELL_SUPPRESSED: Invalid or null subId object");
-                }
+                int subId = msg.arg1;
+                boolean suppressed = (msg.arg2 != 0);
+                logd("EVENT_ACTION_UPSELL_SUPPRESSED: subId=" + subId
+                        + ", suppressed=" + suppressed);
+                handleUpsellSuppressed(subId, suppressed);
             }
 
             case EVENT_SATELLITE_UPSELL_OOS_HYSTERESIS_TIMER_EXPIRED -> {
@@ -483,8 +482,12 @@ public class UpsellNotificationController extends Handler {
                         }
                         case ACTION_UPSELL_DISMISSED -> sendMessageAsync(
                                 EVENT_ACTION_UPSELL_DISMISSED, subId);
-                        case ACTION_UPSELL_SUPPRESSED -> sendMessageAsync(
-                                EVENT_ACTION_UPSELL_SUPPRESSED, subId);
+                        case ACTION_UPSELL_SUPPRESSED -> {
+                            boolean suppressed =
+                                    receivedIntent.getBooleanExtra(EXTRA_IS_SUPPRESSED, true);
+                            sendMessage(obtainMessage(
+                                    EVENT_ACTION_UPSELL_SUPPRESSED, subId, suppressed ? 1 : 0));
+                        }
                         default -> plogd("Unknown notification action: " + intentAction);
                     }
                 }
@@ -985,6 +988,7 @@ public class UpsellNotificationController extends Handler {
         // "Don't show again" to suppress future upsell notifications
         Intent suppressIntent = new Intent(ACTION_UPSELL_SUPPRESSED);
         suppressIntent.putExtra(EXTRA_SUBSCRIPTION_ID, subId);
+        suppressIntent.putExtra(EXTRA_IS_SUPPRESSED, true);
         PendingIntent suppressPendingIntent = getBroadcastPendingIntent(subId, suppressIntent);
         Notification.Action suppressAction = new Notification.Action.Builder(0,
                 mContext.getText(R.string.satellite_upsell_notification_suppress),
@@ -1546,9 +1550,11 @@ public class UpsellNotificationController extends Handler {
         mIsSatelliteUpsellNotificationShowing.set(false);
     }
 
-    private void handleUpsellSuppressed(int subId) {
-        setSatelliteUpsellNotificationSuppressedByUser(subId, true);
-        cancelSatelliteUpsellNotification(subId);
+    private void handleUpsellSuppressed(int subId, boolean suppressed) {
+        setSatelliteUpsellNotificationSuppressedByUser(subId, suppressed);
+        if (suppressed) {
+            cancelSatelliteUpsellNotification(subId);
+        }
     }
 
     private static class NotificationHistory {
