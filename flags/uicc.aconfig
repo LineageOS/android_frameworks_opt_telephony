@@ -150,3 +150,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=vipulluri TARGET=27Q1
+flag {
+    name: "dispose_stale_uicc_ports"
+    namespace: "telephony"
+    description: "Clean up stale ports and maps in UiccSlot when the number of reported ports decreases."
+    bug: "544889092"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
