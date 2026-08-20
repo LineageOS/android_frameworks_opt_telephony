@@ -191,11 +191,11 @@ public class ImsServiceTest {
         mTestImsServiceCompatBinder.removeFeatureStatusCallback(TEST_SLOT_0,
                 ImsFeature.FEATURE_MMTEL, mTestCallback);
         mTestImsServiceCompatBinder.removeImsFeature(TEST_SLOT_0, ImsFeature.FEATURE_MMTEL, true);
-        // make sure the feature is not removed because it is created with slot ID so is not
-        // affected by sub ID changing
         verify(mTestImsServiceCompat.mSpyMmTelFeature, never()).onFeatureRemoved();
         verify(mTestImsServiceCompat.mSpyMmTelFeature).removeImsFeatureStatusCallback(
                 mTestCallback);
+        assertEquals(1, mTestImsServiceCompat.getRegistrationCount);
+        assertEquals(1, mTestImsServiceCompat.getConfigCount);
         assertNotNull(mTestImsServiceCompat.getImsFeature(TEST_SLOT_0, ImsFeature.FEATURE_MMTEL));
         assertTrue(mTestImsServiceCompat.isImsFeatureCreatedForSlot(TEST_SLOT_0,
                 ImsFeature.FEATURE_MMTEL));
