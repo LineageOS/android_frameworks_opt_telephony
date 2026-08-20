@@ -24,6 +24,8 @@ import com.android.internal.telephony.uicc.IccUtils;
 
 import org.junit.Test;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 
 public class ValueParserTest {
@@ -327,6 +329,135 @@ public class ValueParserTest {
                 ResultException.class,
                 () -> ValueParser.retrieveAddress(ctlv));
         assertThat(e.result()).isEqualTo(ResultCode.CMD_DATA_NOT_UNDERSTOOD);
+    }
+
+    @Test
+    public void testRetrieveItemsIconIdForZeroLength() throws Exception {
+        ComprehensionTlv ctlv = new ComprehensionTlv(
+                ComprehensionTlvTag.ITEM_ICON_ID_LIST.value(),
+                false,
+                0,
+                IccUtils.hexStringToBytes(""),
+                0);
+
+        ResultException e = assertThrows(
+                ResultException.class,
+                () -> invokeRetrieveItemsIconId(ctlv));
+        assertThat(e.result()).isEqualTo(ResultCode.CMD_DATA_NOT_UNDERSTOOD);
+    }
+
+    @Test
+    public void testRetrieveItemsIconId() throws Exception {
+        ComprehensionTlv ctlv = new ComprehensionTlv(
+                ComprehensionTlvTag.ITEM_ICON_ID_LIST.value(),
+                false,
+                3,
+                IccUtils.hexStringToBytes("000102"),
+                0);
+
+        Object id = invokeRetrieveItemsIconId(ctlv);
+        assertThat(getSelfExplanatory(id)).isTrue();
+        assertThat(getRecordNumbers(id)).asList().containsExactly(1, 2).inOrder();
+    }
+
+    @Test
+    public void testRetrieveItemsIconId_notSelfExplanatory() throws Exception {
+        ComprehensionTlv ctlv = new ComprehensionTlv(
+                ComprehensionTlvTag.ITEM_ICON_ID_LIST.value(),
+                false,
+                2,
+                IccUtils.hexStringToBytes("0105"),
+                0);
+
+        Object id = invokeRetrieveItemsIconId(ctlv);
+        assertThat(getSelfExplanatory(id)).isFalse();
+        assertThat(getRecordNumbers(id)).asList().containsExactly(5).inOrder();
+    }
+
+    @Test
+    public void testRetrieveItemsIconId_zeroItems() throws Exception {
+        // Length 1: qualifier only, 0 item icon IDs
+        ComprehensionTlv ctlv = new ComprehensionTlv(
+                ComprehensionTlvTag.ITEM_ICON_ID_LIST.value(),
+                false,
+                1,
+                IccUtils.hexStringToBytes("00"),
+                0);
+
+        Object id = invokeRetrieveItemsIconId(ctlv);
+        assertThat(getSelfExplanatory(id)).isTrue();
+        assertThat(getRecordNumbers(id)).isEmpty();
+    }
+
+    @Test
+    public void testRetrieveItemsIconId_unsignedRecordNumber() throws Exception {
+        // Record ID 0xFE (254) should be treated as unsigned positive integer
+        ComprehensionTlv ctlv = new ComprehensionTlv(
+                ComprehensionTlvTag.ITEM_ICON_ID_LIST.value(),
+                false,
+                2,
+                IccUtils.hexStringToBytes("00FE"),
+                0);
+
+        Object id = invokeRetrieveItemsIconId(ctlv);
+        assertThat(getSelfExplanatory(id)).isTrue();
+        assertThat(getRecordNumbers(id)).asList().containsExactly(254).inOrder();
+    }
+
+    @Test
+    public void testRetrieveItemsIconId_truncatedBuffer() throws Exception {
+        // Declares length 5 but only 2 bytes provided in rawValue
+        ComprehensionTlv ctlv = new ComprehensionTlv(
+                ComprehensionTlvTag.ITEM_ICON_ID_LIST.value(),
+                false,
+                5,
+                IccUtils.hexStringToBytes("0001"),
+                0);
+
+        ResultException e = assertThrows(
+                ResultException.class,
+                () -> invokeRetrieveItemsIconId(ctlv));
+        assertThat(e.result()).isEqualTo(ResultCode.CMD_DATA_NOT_UNDERSTOOD);
+    }
+
+    private Object invokeRetrieveItemsIconId(ComprehensionTlv ctlv) throws ResultException {
+        try {
+            Method method = ValueParser.class.getDeclaredMethod(
+                    "retrieveItemsIconId", ComprehensionTlv.class);
+            method.setAccessible(true);
+            return method.invoke(null, ctlv);
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof ResultException) {
+                throw (ResultException) cause;
+            }
+            if (cause instanceof RuntimeException) {
+                throw (RuntimeException) cause;
+            }
+            throw new RuntimeException("Unexpected checked exception", cause);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to invoke retrieveItemsIconId", e);
+        }
+    }
+
+    private static boolean getSelfExplanatory(Object itemsIconId) {
+        try {
+            Field field = itemsIconId.getClass().getDeclaredField("selfExplanatory");
+            field.setAccessible(true);
+            return field.getBoolean(itemsIconId);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to access selfExplanatory field", e);
+        }
+    }
+
+    private static int[] getRecordNumbers(Object itemsIconId) {
+        try {
+            Field field = itemsIconId.getClass().getDeclaredField("recordNumbers");
+            field.setAccessible(true);
+            return (int[]) field.get(itemsIconId);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to access recordNumbers field", e);
+        }
     }
 
     private String invokeRetrieveUssdString(ComprehensionTlv ctlv, byte codingScheme) {
