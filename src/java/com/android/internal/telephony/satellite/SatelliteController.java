@@ -1172,17 +1172,12 @@ public class SatelliteController extends Handler {
         registerLocationServiceStateChanged();
         updateSupportedSatelliteServicesForActiveSubscriptions();
         mCarrierConfigChangeListener = (slotIndex, subId, carrierId, specificCarrierId) -> {
-            if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-                SomeArgs args = SomeArgs.obtain();
-                args.arg1 = slotIndex;
-                args.arg2 = subId;
-                args.arg3 = carrierId;
-                args.arg4 = specificCarrierId;
-                sendMessage(obtainMessage(EVENT_CARRIER_CONFIG_CHANGED, args));
-                return;
-            }
-
-            handleCarrierConfigChanged(slotIndex, subId, carrierId, specificCarrierId);
+            SomeArgs args = SomeArgs.obtain();
+            args.arg1 = slotIndex;
+            args.arg2 = subId;
+            args.arg3 = carrierId;
+            args.arg4 = specificCarrierId;
+            sendMessage(obtainMessage(EVENT_CARRIER_CONFIG_CHANGED, args));
         };
 
         if (mCarrierConfigManager != null) {
@@ -1465,12 +1460,7 @@ public class SatelliteController extends Handler {
         public void onStateChanged(int state, int reason) {
             plogd("UwbAdapterStateCallback#onStateChanged() called, state = " + toString(state));
             plogd("Adapter state changed reason " + String.valueOf(reason));
-            if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-                sendMessage(obtainMessage(EVENT_UWB_STATE_CHANGED, state));
-                return;
-            }
-
-            handleEventUwbStateChanged(state);
+            sendMessage(obtainMessage(EVENT_UWB_STATE_CHANGED, state));
         }
     }
 
@@ -1487,12 +1477,7 @@ public class SatelliteController extends Handler {
     protected class BTWifiNFCStateReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-                sendMessage(obtainMessage(EVENT_BT_WIFI_NFC_STATE_CHANGED, intent));
-                return;
-            }
-
-            handleEventBtWifiNfcStateChanged(intent);
+            sendMessage(obtainMessage(EVENT_BT_WIFI_NFC_STATE_CHANGED, intent));
         }
     }
 
@@ -2993,17 +2978,12 @@ public class SatelliteController extends Handler {
             boolean isEmergency, @NonNull IIntegerConsumer callback) {
         plogd("requestSatelliteEnabled enableSatellite: " + enableSatellite
                 + " enableDemoMode: " + enableDemoMode + " isEmergency: " + isEmergency);
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = enableSatellite;
-            args.arg2 = enableDemoMode;
-            args.arg3 = isEmergency;
-            args.arg4 = callback;
-            sendMessage(obtainMessage(REQUEST_SATELLITE_ENABLED, args));
-            return;
-        }
-
-        handleRequestSatelliteEnabled(enableSatellite, enableDemoMode, isEmergency, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = enableSatellite;
+        args.arg2 = enableDemoMode;
+        args.arg3 = isEmergency;
+        args.arg4 = callback;
+        sendMessage(obtainMessage(REQUEST_SATELLITE_ENABLED, args));
     }
 
     private void handleRequestSatelliteEnabled(boolean enableSatellite, boolean enableDemoMode,
@@ -3312,14 +3292,9 @@ public class SatelliteController extends Handler {
      *               if the request is successful or an error code if the request failed.
      */
     public void requestIsSatelliteEnabled(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_SATELLITE_ENABLED, args));
-            return;
-        }
-
-        handleRequestIsSatelliteEnabled(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_SATELLITE_ENABLED, args));
     }
 
     private void handleRequestIsSatelliteEnabled(@NonNull ResultReceiver result) {
@@ -3427,14 +3402,9 @@ public class SatelliteController extends Handler {
      *               if the request is successful or an error code if the request failed.
      */
     public void requestIsDemoModeEnabled(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_DEMO_MODE_ENABLED, args));
-            return;
-        }
-
-        handleRequestIsDemoModeEnabled(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_DEMO_MODE_ENABLED, args));
     }
 
     private void handleRequestIsDemoModeEnabled(@NonNull ResultReceiver result) {
@@ -3466,14 +3436,9 @@ public class SatelliteController extends Handler {
      *               if the request is successful or an error code if the request failed.
      */
     public void requestIsEmergencyModeEnabled(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_EMERGENCY_MODE_ENABLED, args));
-            return;
-        }
-
-        handleRequestIsEmergencyModeEnabled(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_EMERGENCY_MODE_ENABLED, args));
     }
 
     private void handleRequestIsEmergencyModeEnabled(@NonNull ResultReceiver result) {
@@ -3491,14 +3456,9 @@ public class SatelliteController extends Handler {
      *               the device if the request is successful or an error code if the request failed.
      */
     public void requestIsSatelliteSupported(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_SATELLITE_SUPPORTED, args));
-            return;
-        }
-
-        handleRequestIsSatelliteSupported(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_SATELLITE_SUPPORTED, args));
     }
 
     private void handleRequestIsSatelliteSupported(@NonNull ResultReceiver result) {
@@ -3524,14 +3484,9 @@ public class SatelliteController extends Handler {
      *               if the request is successful or an error code if the request failed.
      */
     public void requestSatelliteCapabilities(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_SATELLITE_CAPABILITIES, args));
-            return;
-        }
-
-        handleRequestSatelliteCapabilities(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_SATELLITE_CAPABILITIES, args));
     }
 
     private void handleRequestSatelliteCapabilities(@NonNull ResultReceiver result) {
@@ -3565,15 +3520,10 @@ public class SatelliteController extends Handler {
     public void startSatelliteTransmissionUpdates(
             @NonNull IIntegerConsumer errorCallback,
             @NonNull ISatelliteTransmissionUpdateCallback callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = errorCallback;
-            args.arg2 = callback;
-            sendMessage(obtainMessage(REQUEST_START_SATELLITE_TRANSMISSION_UPDATES, args));
-            return;
-        }
-
-        handleRequestStartSatelliteTransmissionUpdates(errorCallback, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = errorCallback;
+        args.arg2 = callback;
+        sendMessage(obtainMessage(REQUEST_START_SATELLITE_TRANSMISSION_UPDATES, args));
     }
 
     private void handleRequestStartSatelliteTransmissionUpdates(
@@ -3603,15 +3553,10 @@ public class SatelliteController extends Handler {
      */
     public void stopSatelliteTransmissionUpdates(@NonNull IIntegerConsumer errorCallback,
             @NonNull ISatelliteTransmissionUpdateCallback callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = errorCallback;
-            args.arg2 = callback;
-            sendMessage(obtainMessage(REQUEST_STOP_SATELLITE_TRANSMISSION_UPDATES, args));
-            return;
-        }
-
-        handleRequestStopSatelliteTransmissionUpdates(errorCallback, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = errorCallback;
+        args.arg2 = callback;
+        sendMessage(obtainMessage(REQUEST_STOP_SATELLITE_TRANSMISSION_UPDATES, args));
     }
 
     private void handleRequestStopSatelliteTransmissionUpdates(
@@ -3745,14 +3690,9 @@ public class SatelliteController extends Handler {
      *               request failed.
      */
     public void requestIsSatelliteProvisioned(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_SATELLITE_PROVISIONED, args));
-            return;
-        }
-
-        handleRequestIsSatelliteProvisioned(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_SATELLITE_PROVISIONED, args));
     }
 
     private void handleRequestIsSatelliteProvisioned(@NonNull ResultReceiver result) {
@@ -3868,14 +3808,9 @@ public class SatelliteController extends Handler {
      * @param callback The callback to get {@link SatelliteManager.SatelliteResult} of the request.
      */
     public void pollPendingDatagrams(@NonNull IIntegerConsumer callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = callback;
-            sendMessage(obtainMessage(REQUEST_POLL_PENDING_DATAGRAMS, args));
-            return;
-        }
-
-        handleRequestPollPendingDatagrams(callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = callback;
+        sendMessage(obtainMessage(REQUEST_POLL_PENDING_DATAGRAMS, args));
     }
 
     private void handleRequestPollPendingDatagrams(@NonNull IIntegerConsumer callback) {
@@ -3909,17 +3844,12 @@ public class SatelliteController extends Handler {
     public void sendDatagram(@SatelliteManager.DatagramType int datagramType,
             SatelliteDatagram datagram, boolean needFullScreenPointingUI,
             @NonNull IIntegerConsumer callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = datagramType;
-            args.arg2 = datagram;
-            args.arg3 = needFullScreenPointingUI;
-            args.arg4 = callback;
-            sendMessage(obtainMessage(REQUEST_SEND_DATAGRAM, args));
-            return;
-        }
-
-        handleRequestSendDatagram(datagramType, datagram, needFullScreenPointingUI, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = datagramType;
+        args.arg2 = datagram;
+        args.arg3 = needFullScreenPointingUI;
+        args.arg4 = callback;
+        sendMessage(obtainMessage(REQUEST_SEND_DATAGRAM, args));
     }
 
     private void handleRequestSendDatagram(@SatelliteManager.DatagramType int datagramType,
@@ -3954,14 +3884,9 @@ public class SatelliteController extends Handler {
      *               be visible if the request is successful or an error code if the request failed.
      */
     public void requestTimeForNextSatelliteVisibility(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_TIME_FOR_NEXT_SATELLITE_VISIBILITY, args));
-            return;
-        }
-
-        handleRequestTimeForNextSatelliteVisibility(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_TIME_FOR_NEXT_SATELLITE_VISIBILITY, args));
     }
 
     private void handleRequestTimeForNextSatelliteVisibility(@NonNull ResultReceiver result) {
@@ -3982,14 +3907,9 @@ public class SatelliteController extends Handler {
      * @param isAligned {@true} means device is aligned with the satellite, otherwise {@false}.
      */
     public void setDeviceAlignedWithSatellite(@NonNull boolean isAligned) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = isAligned;
-            sendMessage(obtainMessage(REQUEST_SET_DEVICE_ALIGNED_WITH_SATELLITE, args));
-            return;
-        }
-
-        handleRequestSetDeviceAlignedWithSatellite(isAligned);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = isAligned;
+        sendMessage(obtainMessage(REQUEST_SET_DEVICE_ALIGNED_WITH_SATELLITE, args));
     }
 
     private void handleRequestSetDeviceAlignedWithSatellite(boolean isAligned) {
@@ -4043,16 +3963,11 @@ public class SatelliteController extends Handler {
             }
             return;
         }
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = subId;
-            args.arg2 = reason;
-            args.arg3 = callback;
-            sendMessage(obtainMessage(REQUEST_ADD_ATTACH_RESTRICTION_FOR_CARRIER, args));
-            return;
-        }
-
-        handleRequestAddAttachRestrictionForCarrier(subId, reason, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = subId;
+        args.arg2 = reason;
+        args.arg3 = callback;
+        sendMessage(obtainMessage(REQUEST_ADD_ATTACH_RESTRICTION_FOR_CARRIER, args));
     }
 
     private void handleRequestAddAttachRestrictionForCarrier(int subId,
@@ -4118,16 +4033,11 @@ public class SatelliteController extends Handler {
             }
             return;
         }
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = subId;
-            args.arg2 = reason;
-            args.arg3 = callback;
-            sendMessage(obtainMessage(REQUEST_REMOVE_ATTACH_RESTRICTION_FOR_CARRIER, args));
-            return;
-        }
-
-        handleRequestRemoveAttachRestrictionForCarrier(subId, reason, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = subId;
+        args.arg2 = reason;
+        args.arg3 = callback;
+        sendMessage(obtainMessage(REQUEST_REMOVE_ATTACH_RESTRICTION_FOR_CARRIER, args));
     }
 
     private void handleRequestRemoveAttachRestrictionForCarrier(int subId,
@@ -4210,14 +4120,9 @@ public class SatelliteController extends Handler {
     public void requestNtnSignalStrength(@NonNull ResultReceiver result) {
         if (DBG) plogd("requestNtnSignalStrength()");
 
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_NTN_SIGNAL_STRENGTH, args));
-            return;
-        }
-
-        handleRequestNtnSignalStrength(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_NTN_SIGNAL_STRENGTH, args));
     }
 
     private void handleRequestNtnSignalStrength(@NonNull ResultReceiver result) {
@@ -5613,26 +5518,19 @@ public class SatelliteController extends Handler {
             @Nullable IIntegerConsumer callback) {
         plogd("onSatelliteEntitlementStatusUpdated: subId=" + subId
                 + ", entitlementEnabled=" + entitlementEnabled);
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            EntitlementStatusArgs entitlementStatusArgs = new EntitlementStatusArgs(
-                    subId,
-                    entitlementEnabled,
-                    allowedPlmnList,
-                    barredPlmnList,
-                    plmnDataPlanMap,
-                    plmnServiceTypeMap,
-                    plmnDataServicePolicyMap,
-                    plmnVoiceServicePolicyMap,
-                    purchaseCapablePLMNList,
-                    callback);
-            sendMessage(obtainMessage(EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED,
-                    entitlementStatusArgs));
-            return;
-        }
-
-        handleSatelliteEntitlementStatusUpdated(subId, entitlementEnabled, allowedPlmnList,
-                barredPlmnList, plmnDataPlanMap, plmnServiceTypeMap, plmnDataServicePolicyMap,
-                plmnVoiceServicePolicyMap, purchaseCapablePLMNList, callback);
+        EntitlementStatusArgs entitlementStatusArgs = new EntitlementStatusArgs(
+                subId,
+                entitlementEnabled,
+                allowedPlmnList,
+                barredPlmnList,
+                plmnDataPlanMap,
+                plmnServiceTypeMap,
+                plmnDataServicePolicyMap,
+                plmnVoiceServicePolicyMap,
+                purchaseCapablePLMNList,
+                callback);
+        sendMessage(obtainMessage(EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED,
+                entitlementStatusArgs));
     }
 
     private void handleSatelliteEntitlementStatusUpdated(int subId, boolean entitlementEnabled,
@@ -9845,14 +9743,9 @@ public class SatelliteController extends Handler {
      *               or an error code if the request failed.
      */
     public void requestSatelliteDisplayName(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_SATELLITE_DISPLAY_NAME, args));
-            return;
-        }
-
-        handleRequestSatelliteDisplayName(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_SATELLITE_DISPLAY_NAME, args));
     }
 
     private void handleRequestSatelliteDisplayName(@NonNull ResultReceiver result) {
@@ -9898,14 +9791,9 @@ public class SatelliteController extends Handler {
      * to be used for provision if the request is successful or an error code if the request failed.
      */
     public void requestSatelliteSubscriberProvisionStatus(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_SATELLITE_SUBSCRIBER_PROVISION_STATUS, args));
-            return;
-        }
-
-        handleRequestSatelliteSubscriberProvisionStatus(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_SATELLITE_SUBSCRIBER_PROVISION_STATUS, args));
     }
 
     private void handleRequestSatelliteSubscriberProvisionStatus(@NonNull ResultReceiver result) {
@@ -9981,14 +9869,9 @@ public class SatelliteController extends Handler {
      *               id if the request is successful or an error code if the request failed.
      */
     public void requestSelectedNbIotSatelliteSubscriptionId(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_SELECTED_NB_IOT_SATELLITE_SUBSCRIPTION_ID, args));
-            return;
-        }
-
-        handleRequestSelectedNbIotSatelliteSubscriptionId(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_SELECTED_NB_IOT_SATELLITE_SUBSCRIPTION_ID, args));
     }
 
     private void handleRequestSelectedNbIotSatelliteSubscriptionId(@NonNull ResultReceiver result) {
@@ -10201,16 +10084,10 @@ public class SatelliteController extends Handler {
      */
     public void provisionSatellite(@NonNull List<SatelliteSubscriberInfo> list,
             @NonNull ResultReceiver result) {
-
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = list;
-            args.arg2 = result;
-            sendMessage(obtainMessage(REQUEST_PROVISION_SATELLITE, args));
-            return;
-        }
-
-        handleRequestProvisionSatellite(list, result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = list;
+        args.arg2 = result;
+        sendMessage(obtainMessage(REQUEST_PROVISION_SATELLITE, args));
     }
 
     private void handleRequestProvisionSatellite(@NonNull List<SatelliteSubscriberInfo> list,
@@ -10273,15 +10150,10 @@ public class SatelliteController extends Handler {
      */
     public void deprovisionSatellite(@NonNull List<SatelliteSubscriberInfo> list,
             @NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = list;
-            args.arg2 = result;
-            sendMessage(obtainMessage(REQUEST_DEPROVISION_SATELLITE, args));
-            return;
-        }
-
-        handleRequestDeprovisionSatellite(list, result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = list;
+        args.arg2 = result;
+        sendMessage(obtainMessage(REQUEST_DEPROVISION_SATELLITE, args));
     }
 
     private void handleRequestDeprovisionSatellite(@NonNull List<SatelliteSubscriberInfo> list,
@@ -10308,14 +10180,9 @@ public class SatelliteController extends Handler {
      * @param ntnSmsSupported {@code true} If application supports NTN SMS, else {@code false}.
      */
     public void setNtnSmsSupportedByMessagesApp(boolean ntnSmsSupported) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = ntnSmsSupported;
-            sendMessage(obtainMessage(REQUEST_SET_NTN_SMS_SUPPORTED_BY_MESSAGES_APP, args));
-            return;
-        }
-
-        handleRequestSetNtnSmsSupportedByMessagesApp(ntnSmsSupported);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = ntnSmsSupported;
+        sendMessage(obtainMessage(REQUEST_SET_NTN_SMS_SUPPORTED_BY_MESSAGES_APP, args));
     }
 
     private void handleRequestSetNtnSmsSupportedByMessagesApp(boolean ntnSmsSupported) {
@@ -10611,13 +10478,8 @@ public class SatelliteController extends Handler {
                     SatelliteAccessConfiguration satelliteAccessConfiguration) {
                     plogd("onAccessConfigurationChanged: satelliteAccessConfiguration="
                         + satelliteAccessConfiguration);
-                    if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-                        sendMessage(obtainMessage(EVENT_SATELLITE_ACCESS_CONFIGURATION_CHANGED,
-                                satelliteAccessConfiguration));
-                        return;
-                    }
-
-                    handleSatelliteAccessConfigUpdateResult(satelliteAccessConfiguration);
+                    sendMessage(obtainMessage(EVENT_SATELLITE_ACCESS_CONFIGURATION_CHANGED,
+                            satelliteAccessConfiguration));
                 }
             };
         try {

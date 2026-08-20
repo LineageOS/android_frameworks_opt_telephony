@@ -826,7 +826,6 @@ public class SatelliteControllerTest extends TelephonyTest {
                 anyInt());
         doReturn("").when(mSubscriptionInfo).getIccId();
 
-        doReturn(true).when(mFeatureFlags).satelliteImproveMultiThreadDesign();
         doReturn(true).when(mFeatureFlags).supportCarrierIdsInGeofence();
         doReturn(true).when(mFeatureFlags).fixSatelliteProvisionStateOutOfSync();
         doReturn(true).when(mFeatureFlags).updateDeviceSatellitePlmnByConfigupdater();
@@ -6109,7 +6108,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testProvisionSatellite() throws Exception {
-        when(mFeatureFlags.satelliteImproveMultiThreadDesign()).thenReturn(true);
         verifyRequestSatelliteSubscriberProvisionStatus();
         List<SatelliteSubscriberInfo> inputList = getExpectedSatelliteSubscriberInfoList();
 

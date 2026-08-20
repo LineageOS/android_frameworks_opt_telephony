@@ -74,7 +74,6 @@ public class DemoSimulatorTest extends TelephonyTest {
         when(mMockSatelliteController.getDemoPointingNotAlignedDurationMillis()).thenReturn(
                 TEST_DEVICE_POINTING_NOT_ALIGNED_DURATION_MILLIS);
 
-        doReturn(true).when(mFeatureFlags).satelliteImproveMultiThreadDesign();
         mTestDemoSimulator = new TestDemoSimulator(mContext, Looper.myLooper(),
                 mMockSatelliteController);
         mTestDemoSimulator.setSatelliteListener(mISatelliteListener);

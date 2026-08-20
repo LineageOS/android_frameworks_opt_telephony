@@ -438,16 +438,11 @@ public class PointingAppController extends Handler {
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     protected void startPointingUI(boolean needFullScreenPointingUI, boolean isDemoMode,
             boolean isEmergency) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = needFullScreenPointingUI;
-            args.arg2 = isDemoMode;
-            args.arg3 = isEmergency;
-            sendMessage(obtainMessage(REQUEST_START_POINTING_UI, args));
-            return;
-        }
-
-        handleRequestStartPointingUI(needFullScreenPointingUI, isDemoMode, isEmergency);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = needFullScreenPointingUI;
+        args.arg2 = isDemoMode;
+        args.arg3 = isEmergency;
+        sendMessage(obtainMessage(REQUEST_START_POINTING_UI, args));
     }
 
     private void handleRequestStartPointingUI(boolean needFullScreenPointingUI, boolean isDemoMode,
@@ -481,12 +476,7 @@ public class PointingAppController extends Handler {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     protected void removeListenerForPointingUI() {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            sendMessage(obtainMessage(REQUEST_REMOVE_LISTENER_FOR_POINTING_UI));
-            return;
-        }
-
-        handleRequestRemoveListenerForPointingUI();
+        sendMessage(obtainMessage(REQUEST_REMOVE_LISTENER_FOR_POINTING_UI));
     }
 
     private void handleRequestRemoveListenerForPointingUI() {

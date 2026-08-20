@@ -820,14 +820,9 @@ public class DatagramDispatcher extends Handler {
      * @param state Current satellite modem state.
      */
     public void onSatelliteModemStateChanged(@SatelliteManager.SatelliteModemState int state) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = state;
-            sendMessage(obtainMessage(EVENT_SATELLITE_MODEM_STATE_CHANGED, args));
-            return;
-        }
-
-        handleEventSatelliteModemStateChanged(state);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = state;
+        sendMessage(obtainMessage(EVENT_SATELLITE_MODEM_STATE_CHANGED, args));
     }
 
     private void handleEventSatelliteModemStateChanged(
