@@ -124,6 +124,28 @@ public class AutoDataSwitchController extends Handler {
     public @interface AutoDataSwitchEvaluationReason {}
 
     /**
+     * For comparePhones, how the candidate compared to the baseline.
+     *
+     * While discouraged, for convenience, it is valid to do some comparison operations:
+     * - score < 0 => candidate is worse
+     * - score == 0 => candidate and baseline are equal (prefer == CANDIDATE_BASELINE_EQUAL)
+     * - score > 0 => candidate is better
+     * Other than this, no ordering is guaranteed.
+     */
+    private static final int CANDIDATE_WORSE_SIGNAL_SCORE = -2;
+    private static final int CANDIDATE_WORSE_SERVICE_STATE = -1;
+    private static final int CANDIDATE_BASELINE_EQUAL = 0;
+    private static final int CANDIDATE_BETTER_SERVICE_STATE = 1;
+    private static final int CANDIDATE_BETTER_SIGNAL_SCORE = 2;
+    @IntDef(value = {CANDIDATE_WORSE_SIGNAL_SCORE,
+                     CANDIDATE_WORSE_SERVICE_STATE,
+                     CANDIDATE_BASELINE_EQUAL,
+                     CANDIDATE_BETTER_SERVICE_STATE,
+                     CANDIDATE_BETTER_SIGNAL_SCORE,
+            })
+    private @interface ComparePhonesResult {}
+
+    /**
      * Defines the switch type for considering a subscription as out of service before switching
      * data, in milliseconds.
      * If one SIM has service while the other is out of service for this duration,
@@ -1039,9 +1061,11 @@ public class AutoDataSwitchController extends Handler {
                 .append(" : ").append(targetUsableState)
                 .append(" , current phone: ").append(currentUsableState);
 
+        @ComparePhonesResult
         int comparison = comparePhones(currentPhoneId, targetPhoneId, debugMessage);
 
-        if (comparison > 0) {
+        if (comparison == CANDIDATE_BETTER_SERVICE_STATE
+                || comparison == CANDIDATE_BETTER_SIGNAL_SCORE) {
             // Current is better (meaning Candidate/Current > Target)
             return null;
         }
@@ -1049,14 +1073,16 @@ public class AutoDataSwitchController extends Handler {
         boolean isCurrentUsable = currentUsableState.mScore
                 > PhoneSignalStatus.UsableState.NOT_USABLE.mScore;
 
-        if (comparison < 0) {
+        if (comparison == CANDIDATE_WORSE_SERVICE_STATE
+                || comparison == CANDIDATE_WORSE_SIGNAL_SCORE) {
             // Target is strictly better (Target > Current)
             // Require validation if the current preferred phone is usable.
             return new StabilityEventExtra(targetPhoneId, STABILITY_CHECK_AVAILABILITY_SWITCH,
                     isCurrentUsable && mRequirePingTestBeforeSwitch);
         }
 
-        // Comparison == 0. Both phones are in the same usable state and within score tolerance.
+        // Comparison == CANDIDATE_BASELINE_EQUAL. Both phones are in the same usable state and
+        // within score tolerance.
         if (!isCurrentUsable) {
             debugMessage.append(", back to target as both phones are unusable.");
             return new StabilityEventExtra(targetPhoneId,
@@ -1157,9 +1183,11 @@ public class AutoDataSwitchController extends Handler {
             Phone secondaryDataPhone = null;
             debugMessage.append(", found phone ").append(phoneId);
 
+            @ComparePhonesResult
             int comparison = comparePhones(phoneId, stickyTargetPhoneId, debugMessage);
 
-            if (comparison > 0) {
+            if (comparison == CANDIDATE_BETTER_SERVICE_STATE
+                    || comparison == CANDIDATE_BETTER_SIGNAL_SCORE) {
                 // Candidate is better
                 secondaryDataPhone = PhoneFactory.getPhone(phoneId);
                 // Determine switch type based on usability or performance
@@ -1214,23 +1242,26 @@ public class AutoDataSwitchController extends Handler {
      * @param candidateId The phone ID of the candidate.
      * @param baselineId The phone ID of the baseline (e.g. current default or preferred).
      * @param debugMessage StringBuilder for debug logs.
-     * @return 1 if candidate is better, -1 if baseline is better, 0 if equal (within tolerance).
+     * @return a @ComparePhonesResult indicating how the candidate compared to the baseline.
      */
-    private int comparePhones(int candidateId, int baselineId, StringBuilder debugMessage) {
+    private @ComparePhonesResult int comparePhones(
+            int candidateId, int baselineId, StringBuilder debugMessage) {
         PhoneSignalStatus.UsableState candidateState =
                 mPhonesSignalStatus[candidateId].getUsableState();
         PhoneSignalStatus.UsableState baselineState =
                 mPhonesSignalStatus[baselineId].getUsableState();
 
         if (candidateState.mScore > baselineState.mScore) {
-            return 1;
+            return CANDIDATE_BETTER_SERVICE_STATE;
         } else if (candidateState.mScore < baselineState.mScore) {
-            return -1;
+            return CANDIDATE_WORSE_SERVICE_STATE;
         }
 
         // Usable states are equal.
         if (isRatSignalStrengthBaseSwitchQualified(baselineState, candidateState)) {
             DataConfigManager ddsDataConfigManager = getDdsDataConfigManager();
+            // TODO(b/552528726): Handle this case in a different way to avoid conflict with
+            // CANDIDATE_BASELINE_EQUAL.
             if (ddsDataConfigManager == null) return 0;
             int baselineScore =
                     calculateRatSignalScoreForPhone(ddsDataConfigManager, baselineId);
@@ -1241,20 +1272,20 @@ public class AutoDataSwitchController extends Handler {
             if (diff > mScoreTolerance) {
                 debugMessage.append(" candidate score ").append(candidateScore)
                         .append(" > baseline ").append(baselineScore);
-                return 1;
+                return CANDIDATE_BETTER_SIGNAL_SCORE;
             } else if (diff < -mScoreTolerance) {
                 // If candidate is significantly worse (baseline significantly better)
                 debugMessage.append(" candidate score ").append(candidateScore)
                         .append(" < baseline ").append(baselineScore);
-                return -1;
+                return CANDIDATE_WORSE_SIGNAL_SCORE;
             } else {
                 debugMessage.append(" candidate score ").append(candidateScore)
                         .append(" within tolerance of baseline ").append(baselineScore);
-                return 0;
+                return CANDIDATE_BASELINE_EQUAL;
             }
         }
 
-        return 0;
+        return CANDIDATE_BASELINE_EQUAL;
     }
 
     // Returns the DDS's DataConfigManager, or null if unable to retrieve the DDS Phone. This is
