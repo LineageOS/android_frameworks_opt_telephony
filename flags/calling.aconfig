@@ -294,3 +294,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=stevestatia TARGET=26Q3
+flag {
+    name: "safe_update_connection_extras"
+    namespace: "telephony"
+    description: "Safely updates and remaps telephony connection extras without concurrent bundle modification or stale state."
+    bug: "547909909"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
