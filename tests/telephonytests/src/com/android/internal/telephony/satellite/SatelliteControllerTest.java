@@ -126,8 +126,8 @@ import static org.mockito.ArgumentMatchers.intThat;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
-import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -143,6 +143,7 @@ import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.StatusBarManager;
 import android.app.usage.NetworkStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -166,12 +167,12 @@ import android.os.OutcomeReceiver;
 import android.os.PersistableBundle;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
-import android.os.RegistrantList;
 import android.os.WorkSource;
 import android.platform.test.annotations.RequiresFlagsDisabled;
 import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.platform.test.flag.junit.CheckFlagsRule;
 import android.platform.test.flag.junit.DeviceFlagsValueProvider;
+import android.provider.Settings;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellSignalStrength;
@@ -328,6 +329,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     @Mock private SessionMetricsStats mMockSessionMetricsStats;
     @Mock private SubscriptionManagerService mMockSubscriptionManagerService;
     @Mock private NotificationManager mMockNotificationManager;
+    @Mock private StatusBarManager mMockStatusBarManager;
     private List<Integer> mIIntegerConsumerResults =  new ArrayList<>();
     @Mock private ISatelliteTransmissionUpdateCallback mStartTransmissionUpdateCallback;
     @Mock private ISatelliteTransmissionUpdateCallback mStopTransmissionUpdateCallback;
@@ -807,6 +809,10 @@ public class SatelliteControllerTest extends TelephonyTest {
                 NotificationManager.class);
         doReturn(mMockNotificationManager).when(mContext).getSystemService(
                 Context.NOTIFICATION_SERVICE);
+        doReturn(Context.STATUS_BAR_SERVICE).when(mContext).getSystemServiceName(
+                StatusBarManager.class);
+        doReturn(mMockStatusBarManager).when(mContext).getSystemService(
+                Context.STATUS_BAR_SERVICE);
         mSatelliteControllerUT =
                 new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
         verify(mMockTelephonyConfigUpdateInstallReceiver)
@@ -8066,16 +8072,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_flagDisabled() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(false);
-        String redirectionNumber = mSatelliteControllerUT
-                .getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination(SUB_ID);
-        assertEquals("", redirectionNumber);
-    }
-
-    @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_keyNotPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         String key = CarrierConfigManager
                 .KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING;
         mCarrierConfigBundle.putString(key, null);
@@ -8088,7 +8085,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_keyPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         String expectedNumber = "12345";
         String key = CarrierConfigManager
                 .KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING;
@@ -8101,18 +8097,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_flagDisabled() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(false);
-        int provider = mSatelliteControllerUT
-                .getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(SUB_ID);
-        assertEquals(
-                SatelliteManager.CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_PROVIDER_UNKNOWN,
-                provider);
-    }
-
-    @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_emptyNetworkMcc() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "";
@@ -8128,7 +8113,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_keyNotPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "310260";
@@ -8150,7 +8134,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_keyPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "310260";
@@ -9776,6 +9759,111 @@ public class SatelliteControllerTest extends TelephonyTest {
         for (Notification.Action action : notification.actions) {
             assertTrue(action.isAuthenticationRequired());
         }
+    }
+
+    @Test
+    public void testNotificationInteraction_openMessageButton_defaultSmsNull() throws Exception {
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_should_notify_availability, true);
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        invokeCarrierConfigChanged();
+
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
+        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
+        ArgumentCaptor<IntentFilter> filterCaptor =
+                ArgumentCaptor.forClass(IntentFilter.class);
+        verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                filterCaptor.capture(), anyInt());
+
+        BroadcastReceiver notificationReceiver = null;
+        List<BroadcastReceiver> receivers = receiverCaptor.getAllValues();
+        List<IntentFilter> filters = filterCaptor.getAllValues();
+        for (int i = 0; i < filters.size(); i++) {
+            if (filters.get(i).hasAction(SatelliteController.OPEN_MESSAGE_BUTTON)) {
+                notificationReceiver = receivers.get(i);
+                break;
+            }
+        }
+        assertNotNull(notificationReceiver);
+
+        Intent openMessageIntent = new Intent(SatelliteController.OPEN_MESSAGE_BUTTON);
+        notificationReceiver.onReceive(mContext, openMessageIntent);
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).startActivity(intentCaptor.capture());
+        Intent launchedIntent = intentCaptor.getValue();
+        assertEquals(Intent.ACTION_VIEW, launchedIntent.getAction());
+        assertEquals(Uri.parse("sms:"), launchedIntent.getData());
+        assertTrue((launchedIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
+        verify(mMockNotificationManager).cancelAsUser(eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID), any());
+        verify(mMockStatusBarManager).collapsePanels();
+        assertTrue(mSharedPreferences.getBoolean(SATELLITE_SYSTEM_NOTIFICATION_DONE_KEY, false));
+    }
+
+    @Test
+    public void testNotificationInteraction_howItWorksButton() throws Exception {
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_should_notify_availability, true);
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        invokeCarrierConfigChanged();
+
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
+        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
+        ArgumentCaptor<IntentFilter> filterCaptor =
+                ArgumentCaptor.forClass(IntentFilter.class);
+        verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                filterCaptor.capture(), anyInt());
+
+        BroadcastReceiver notificationReceiver = null;
+        List<BroadcastReceiver> receivers = receiverCaptor.getAllValues();
+        List<IntentFilter> filters = filterCaptor.getAllValues();
+        for (int i = 0; i < filters.size(); i++) {
+            if (filters.get(i).hasAction(SatelliteController.HOW_IT_WORKS_BUTTON)) {
+                notificationReceiver = receivers.get(i);
+                break;
+            }
+        }
+        assertNotNull(notificationReceiver);
+
+        Intent howItWorksIntent = new Intent(SatelliteController.HOW_IT_WORKS_BUTTON);
+        howItWorksIntent.putExtra("SUBID", SUB_ID);
+        notificationReceiver.onReceive(mContext, howItWorksIntent);
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).startActivity(intentCaptor.capture());
+        Intent launchedIntent = intentCaptor.getValue();
+        assertEquals(Settings.ACTION_SATELLITE_SETTING, launchedIntent.getAction());
+        assertEquals(SUB_ID, launchedIntent.getIntExtra("sub_id", -1));
+        assertTrue((launchedIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
+        verify(mMockNotificationManager).cancelAsUser(eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID), any());
+        verify(mMockStatusBarManager).collapsePanels();
+        assertTrue(mSharedPreferences.getBoolean(SATELLITE_SYSTEM_NOTIFICATION_DONE_KEY, false));
     }
 
     @Test

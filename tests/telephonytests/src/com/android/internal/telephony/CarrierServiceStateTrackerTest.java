@@ -289,7 +289,6 @@ public class CarrierServiceStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testEmergencyNotificationBehaviorWhenSilenced() {
-        when(mFeatureFlags.stopSpammingEmergencyNotification()).thenReturn(true);
         logd(LOG_TAG + ":testEmergencyNotificationBehaviorWhenSilenced()");
         sendMessageOnHandler(CarrierServiceStateTracker.NOTIFICATION_EMERGENCY_NETWORK);
 
@@ -314,7 +313,6 @@ public class CarrierServiceStateTrackerTest extends TelephonyTest {
     @SmallTest
     public void testEmergencyNotificationActionIntentIsExplicit() {
         // Setup
-        when(mFeatureFlags.stopSpammingEmergencyNotification()).thenReturn(true);
         String packageName = "com.android.internal.telephony.test";
         when(mContext.getPackageName()).thenReturn(packageName);
         when(mPhone.getContext()).thenReturn(mContext);

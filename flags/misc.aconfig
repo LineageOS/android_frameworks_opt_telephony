@@ -9,14 +9,6 @@ flag {
   bug: "275225402"
 }
 
-# OWNER=tjstuart TARGET=24Q3
-flag {
-  name: "stop_spamming_emergency_notification"
-  namespace: "telephony"
-  description: "When set, the no wifi emergency calling availability notif will have a do not ask again button"
-  bug: "275225402"
-}
-
 # OWNER=avinashmp TARGET=24Q3
 flag {
   name: "enable_wps_check_api_flag"

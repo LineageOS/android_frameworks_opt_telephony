@@ -268,6 +268,25 @@ public class UiccSlot extends Handler {
                     // But we should really make them symmetric.
                 }
             }
+
+            if (mFeatureFlags.disposeStaleUiccPorts()) {
+                // Clean up any stale ports and maps if number of reported ports decreased
+                if (mUiccCard != null && !ArrayUtils.isEmpty(mUiccCard.getUiccPortList())) {
+                    for (UiccPort port : mUiccCard.getUiccPortList()) {
+                        if (port != null && port.getPortIdx() >= simPortInfos.length) {
+                            if (DBG) {
+                                log("update: disposing stale portIdx=" + port.getPortIdx());
+                            }
+                            disposeUiccCardIfNeeded(false /* isStateUnknown */, port.getPortIdx());
+                        }
+                    }
+                }
+
+                mCardState.keySet().removeIf(portIdx -> portIdx >= simPortInfos.length);
+                mIccIds.keySet().removeIf(portIdx -> portIdx >= simPortInfos.length);
+                mLastRadioState.keySet().removeIf(portIdx -> portIdx >= simPortInfos.length);
+            }
+
             // From MEP, Card can have multiple ports. So dispose UiccCard only when all the
             // ports are inactive.
             if (!hasActivePort(simPortInfos)) {

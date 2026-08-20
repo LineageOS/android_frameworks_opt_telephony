@@ -874,8 +874,10 @@ public class SatelliteController extends Handler {
     private SubscriptionManager mInjectSubscriptionManager = null;
     private String mConfigSatelliteGatewayServicePackage = "";
     private String mConfigSatelliteCarrierRoamingEsosProvisionedClass = "";
-    private static final String OPEN_MESSAGE_BUTTON = "open_message_button";
-    private static final String HOW_IT_WORKS_BUTTON = "how_it_works_button";
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    static final String OPEN_MESSAGE_BUTTON = "open_message_button";
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    static final String HOW_IT_WORKS_BUTTON = "how_it_works_button";
     private static final String ACTION_NOTIFICATION_CLICK = "action_notification_click";
     private static final String ACTION_NOTIFICATION_DISMISS = "action_notification_dismiss";
     private static final String ACTION_DEFAULT_SMS_PACKAGE_CHANGED_INTERNAL =
@@ -9282,6 +9284,7 @@ public class SatelliteController extends Handler {
                                 newIntent.setData(Uri.parse("sms:"));
                                 return newIntent;
                             });
+                            finalIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                             context.startActivity(finalIntent);
                         }
                         case HOW_IT_WORKS_BUTTON -> {
@@ -12209,12 +12212,6 @@ public class SatelliteController extends Handler {
      */
     @NonNull
     protected String getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination: "
-                + "flag disabled");
-            return "";
-        }
-
         String destination = getConfigForSubId(subId).getString(
             KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING, "");
         plogd("getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination: "
@@ -12223,12 +12220,6 @@ public class SatelliteController extends Handler {
     }
 
     private boolean isSatelliteEmergencyMessagingProviderSupportedInCurrentRegion(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("isSatelliteEmergencyMessagingProviderSupportedInCurrentRegion: "
-                + "flag disabled - return true");
-            return true;
-        }
-
         int emergencyMessagingProvider =
             getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(subId);
         boolean supported = emergencyMessagingProvider
@@ -12247,11 +12238,6 @@ public class SatelliteController extends Handler {
      */
     @SatelliteManager.CarrierRoamingSatelliteEmergencyMessagingProvider
     protected int getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("getCarrierRoamingSatelliteEmergencyMessagingProvider: flag disabled");
-            return SatelliteManager.CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_PROVIDER_UNKNOWN;
-        }
-
         SatellitePerPlmnConfiguration config = getSatellitePerPlmnConfiguration(subId);
         if (config == null) {
             plogd("getCarrierRoamingSatelliteEmergencyMessagingProvider: perPlmnConfig is null");

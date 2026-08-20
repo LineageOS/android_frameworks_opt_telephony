@@ -267,11 +267,21 @@ public class CarrierKeyDownloadManager extends Handler {
         }
     }
 
+    private void unregisterDownloadReceiver() {
+        if (mDownloadReceiver != null) {
+            try {
+                mContext.unregisterReceiver(mDownloadReceiver);
+            } catch (IllegalArgumentException e) {
+                logd("Safe to ignore: receiver already unregistered (" + e.getMessage() + ")");
+            }
+        }
+    }
+
     private void onPostDownloadProcessing() {
         resetRenewalAlarm();
         mDownloadId = -1;
         // unregister from DOWNLOAD_COMPLETE
-        mContext.unregisterReceiver(mDownloadReceiver);
+        unregisterDownloadReceiver();
     }
 
     private void handleAlarmOrConfigChange() {
@@ -332,24 +342,45 @@ public class CarrierKeyDownloadManager extends Handler {
     private boolean isOtherSlotHasCarrier() {
         SubscriptionManager subscriptionManager = mPhone.getContext().getSystemService(
                 SubscriptionManager.class);
+        if (subscriptionManager == null) {
+            return false;
+        }
+        int currentCarrierId = mPhone.getCarrierId();
+        if (currentCarrierId <= 0) {
+            return false;
+        }
         List<SubscriptionInfo> subscriptionInfoList =
                 subscriptionManager.getActiveSubscriptionInfoList();
-        loge("handleAlarmOrConfigChange ActiveSubscriptionInfoList = " + (
+        logd("handleAlarmOrConfigChange ActiveSubscriptionInfoList = " + (
                 (subscriptionInfoList != null) ? subscriptionInfoList.size() : null));
-        for (SubscriptionInfo subInfo : subscriptionInfoList) {
-            if (mPhone.getSubId() != subInfo.getSubscriptionId()
-                    && subInfo.getCarrierId() == mPhone.getCarrierId()) {
-                // We do not proceed to remove the Key from the DB as another slot contains
-                // same operator sim which is in active state.
-                loge("handleAlarmOrConfigChange same operator sim in another slot");
-                return true;
+        if (subscriptionInfoList != null) {
+            for (SubscriptionInfo subInfo : subscriptionInfoList) {
+                if (mPhone.getSubId() != subInfo.getSubscriptionId()
+                        && subInfo.getCarrierId() == currentCarrierId) {
+                    // We do not proceed to remove the Key from the DB as another slot contains
+                    // same operator sim which is in active state.
+                    logd("handleAlarmOrConfigChange same operator sim in another slot");
+                    return true;
+                }
             }
         }
         return false;
     }
 
-    private void cleanupDownloadInfo() {
+    @VisibleForTesting
+    public void cleanupDownloadInfo() {
         logd("Cleaning up download info");
+        if (mDownloadId != -1) {
+            try {
+                logd("Removing previous download: " + mDownloadId);
+                if (mDownloadManager != null) {
+                    mDownloadManager.remove(mDownloadId);
+                }
+            } catch (Exception e) {
+                loge("Failed to remove download: " + e.getMessage());
+            }
+        }
+        unregisterDownloadReceiver();
         mDownloadId = -1;
         mMccMncForDownload = "";
         mCarrierId = TelephonyManager.UNKNOWN_CARRIER_ID;
@@ -729,10 +760,10 @@ public class CarrierKeyDownloadManager extends Handler {
 
     private boolean downloadKey() {
         logd("starting download from: " + mURL);
-        String mccMnc = null;
-        int carrierId = -1;
-        if (TextUtils.isEmpty(mMccMncForDownload)
-                || mCarrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
+        String mccMnc = mMccMncForDownload;
+        int carrierId = mCarrierId;
+        if (TextUtils.isEmpty(mccMnc)
+                || carrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
             loge("mccmnc or carrierId is UnKnown");
             return false;
         }
@@ -741,14 +772,9 @@ public class CarrierKeyDownloadManager extends Handler {
             // This prevents concurrent download conflicts and server-side stalls.
             if (mDownloadId != -1) {
                 logd("Removing previous download: " + mDownloadId);
-                mDownloadManager.remove(mDownloadId);
-                mDownloadId = -1; // Reset immediately to avoid stale ID if enqueue fails
-                try {
-                    mContext.unregisterReceiver(mDownloadReceiver);
-                } catch (IllegalArgumentException e) {
-                    // Ignore if receiver was not registered
-                    logd("Receiver was not registered: " + e.getMessage());
-                }
+                cleanupDownloadInfo();
+                mMccMncForDownload = mccMnc;
+                mCarrierId = carrierId;
             }
 
             // Register receiver for the new download
@@ -767,9 +793,10 @@ public class CarrierKeyDownloadManager extends Handler {
             logd("saving values mccmnc: " + mMccMncForDownload + ", downloadId: "
                     + carrierKeyDownloadRequestId + ", carrierId: " + mCarrierId);
         } catch (Exception e) {
-            loge( "exception trying to download key from url: " + mURL + ",  Exception = "
+            loge("exception trying to download key from url: " + mURL + ",  Exception = "
                     + e.getMessage());
             printDeviceLockStatus();
+            cleanupDownloadInfo();
             return false;
         }
         return true;

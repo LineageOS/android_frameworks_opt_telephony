@@ -258,17 +258,6 @@ flag {
   }
 }
 
-# OWNER=amallampati TARGET=26Q2
-flag {
-  name: "emergency_messaging_routing_for_international_roaming"
-  namespace: "telephony"
-  description: "This flag controls the changes for emergency messaging routing feature"
-  bug: "469434135"
-  metadata {
-    purpose: PURPOSE_FEATURE
-  }
-}
-
 # OWNER=tnd TARGET=26Q2
 flag {
   name: "system_selection_specifier_enhancement"
@@ -333,7 +322,7 @@ flag {
   name: "satellite_data_saver_mode"
   namespace: "telephony"
   description: "This flag controls the satellite data saver mode."
-  bug: "542941367"
+  bug: "533186353"
   metadata {
     purpose: PURPOSE_FEATURE
   }
