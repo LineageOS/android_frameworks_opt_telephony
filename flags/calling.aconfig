@@ -305,3 +305,15 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=stevestatia TARGET=26Q4
+flag {
+    name: "prevent_radio_on_when_apm_on"
+    namespace: "telephony"
+    description: "Prevent turning on radio when an emergency call is canceled while airplane mode is on."
+    bug: "547903770"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
