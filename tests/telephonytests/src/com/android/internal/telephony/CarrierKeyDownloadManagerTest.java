@@ -22,6 +22,8 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -97,7 +99,8 @@ public class CarrierKeyDownloadManagerTest extends TelephonyTest {
         logd("CarrierKeyDownloadManagerTest +Setup!");
         super.setUp(getClass().getSimpleName());
         mBundle = mContextFixture.getCarrierConfigBundle();
-        when(mCarrierConfigManager.getConfigForSubId(anyInt(), any())).thenReturn(mBundle);
+        doReturn(mBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(), any());
+        doReturn(mBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt());
         when(mUserManager.isUserUnlocked()).thenReturn(true);
         when(mKeyguardManager.isDeviceLocked()).thenReturn(false);
         // Capture listener to emulate the carrier config change notification used later
@@ -534,6 +537,76 @@ public class CarrierKeyDownloadManagerTest extends TelephonyTest {
         verify(downloadManager).remove(firstDownloadId);
         verify(downloadManager, times(2)).enqueue(any());
         assertEquals(secondDownloadId, mCarrierKeyDM.mDownloadId);
+    }
+
+    @Test
+    @SmallTest
+    public void testCleanupDownloadInfoRemovesActiveDownload() {
+        DownloadManager downloadManager = mContext.getSystemService(DownloadManager.class);
+
+        long downloadId = 789;
+        when(downloadManager.enqueue(any())).thenReturn(downloadId);
+
+        // Setup carrier config to trigger download
+        CarrierConfigManager carrierConfigManager = (CarrierConfigManager)
+                mContext.getSystemService(Context.CARRIER_CONFIG_SERVICE);
+        PersistableBundle bundle = carrierConfigManager.getConfigForSubId(mPhone.getSubId());
+        bundle.putInt(CarrierConfigManager.IMSI_KEY_AVAILABILITY_INT, 3);
+        bundle.putString(CarrierConfigManager.IMSI_KEY_DOWNLOAD_URL_STRING, mURL);
+
+        when(mPhone.getOperatorNumeric()).thenReturn("310260");
+        when(mPhone.getCarrierId()).thenReturn(1);
+
+        // Trigger download
+        mCarrierConfigChangeListener.onCarrierConfigChanged(0 /* slotIndex */,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                1, TelephonyManager.UNKNOWN_CARRIER_ID);
+        processAllMessages();
+
+        assertEquals(downloadId, mCarrierKeyDM.mDownloadId);
+        verify(downloadManager, times(1)).enqueue(any());
+
+        // Clear previous invocations to isolate cleanupDownloadInfo verification
+        clearInvocations(mContext);
+
+        // Call cleanupDownloadInfo to clean up active download
+        mCarrierKeyDM.cleanupDownloadInfo();
+
+        // Verify active download was removed and receiver unregistered
+        verify(downloadManager).remove(downloadId);
+        verify(mContext, times(1)).unregisterReceiver(any());
+        assertEquals(-1, mCarrierKeyDM.mDownloadId);
+    }
+
+    @Test
+    @SmallTest
+    public void testCleanupDownloadInfoIdleNoActiveDownload() {
+        DownloadManager downloadManager = mContext.getSystemService(DownloadManager.class);
+        mCarrierKeyDM.mDownloadId = -1;
+
+        clearInvocations(downloadManager);
+        mCarrierKeyDM.cleanupDownloadInfo();
+
+        verify(downloadManager, never()).remove(anyInt());
+        assertEquals(-1, mCarrierKeyDM.mDownloadId);
+        assertEquals(TelephonyManager.UNKNOWN_CARRIER_ID, mCarrierKeyDM.mCarrierId);
+    }
+
+    @Test
+    @SmallTest
+    public void testCleanupDownloadInfoExceptionResilience() {
+        DownloadManager downloadManager = mContext.getSystemService(DownloadManager.class);
+        long downloadId = 456;
+        mCarrierKeyDM.mDownloadId = downloadId;
+        when(downloadManager.remove(downloadId)).thenThrow(new RuntimeException("IPC failure"));
+
+        clearInvocations(mContext);
+        // Should not throw exception and should reset state cleanly
+        mCarrierKeyDM.cleanupDownloadInfo();
+
+        verify(downloadManager).remove(downloadId);
+        verify(mContext, times(1)).unregisterReceiver(any());
+        assertEquals(-1, mCarrierKeyDM.mDownloadId);
     }
 
     /**
