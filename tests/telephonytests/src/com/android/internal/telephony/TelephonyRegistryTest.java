@@ -38,6 +38,7 @@ import static android.telephony.TelephonyManager.SATELLITE_PURCHASE_MODE_STATE_A
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -57,12 +58,14 @@ import android.os.IBinder;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.UserHandle;
+import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.Annotation;
 import android.telephony.BarringInfo;
 import android.telephony.CallState;
+import android.telephony.CarrierConfigManager;
 import android.telephony.CellIdentity;
 import android.telephony.CellIdentityGsm;
 import android.telephony.CellIdentityLte;
@@ -74,6 +77,7 @@ import android.telephony.LinkCapacityEstimate;
 import android.telephony.NetworkRegistrationInfo;
 import android.telephony.NetworkSecurityEvent;
 import android.telephony.PhoneCapability;
+import android.telephony.PhoneStateListener;
 import android.telephony.PhysicalChannelConfig;
 import android.telephony.PreciseDataConnectionState;
 import android.telephony.SecurityAlgorithmUpdate;
@@ -83,10 +87,12 @@ import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
+import android.telephony.TelephonyRegistryManager;
 import android.telephony.data.ApnSetting;
 import android.telephony.satellite.NtnSignalStrength;
 import android.telephony.satellite.SatelliteEntitlementStatus;
 import android.telephony.satellite.SatelliteManager;
+import android.telephony.satellite.SatelliteStateChangeListener;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.text.TextUtils;
@@ -105,14 +111,17 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @RunWith(AndroidTestingRunner.class)
@@ -2567,6 +2576,500 @@ public class TelephonyRegistryTest extends TelephonyTest {
 
         // Should receive the active WLAN state (count 1)
         assertEquals(1, newCallback.invocationCount.get());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testTelephonyRegistryManager_nullRegistryHandling_flagEnabled() throws Exception {
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+        when(mockDeadBinder.queryLocalInterface(anyString())).thenReturn(mockDeadRegistry);
+
+        Field field = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        field.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) field.get(null);
+
+        Field satMapField = TelephonyRegistryManager.class.getDeclaredField(
+                "sSatelliteStateChangeListeners");
+        satMapField.setAccessible(true);
+        Map<?, ?> satMap = (Map<?, ?>) satMapField.get(null);
+
+        Field cpMapField = TelephonyRegistryManager.class.getDeclaredField(
+                "sCarrierPrivilegeCallbacks");
+        cpMapField.setAccessible(true);
+        Map<?, ?> cpMap = (Map<?, ?>) cpMapField.get(null);
+
+        mServiceManagerMockedServices.put("telephony.registry", mockDeadBinder);
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+            field.set(null, mockDeadRegistry);
+
+            Field subMapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mSubscriptionChangedListenerMap");
+            subMapField.setAccessible(true);
+            Map<?, ?> subMap = (Map<?, ?>) subMapField.get(trm);
+
+            Field oppMapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mOpportunisticSubscriptionChangedListenerMap");
+            oppMapField.setAccessible(true);
+            Map<?, ?> oppMap = (Map<?, ?>) oppMapField.get(trm);
+
+            Field ccMapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mCarrierConfigChangeListenerMap");
+            ccMapField.setAccessible(true);
+            Map<?, ?> ccMap = (Map<?, ?>) ccMapField.get(trm);
+
+            // 1 & 2. SubscriptionsChangedListener - assert onAddListenerFailed is invoked
+            AtomicBoolean addFailedCalled = new AtomicBoolean(false);
+            SubscriptionManager.OnSubscriptionsChangedListener subListener =
+                    new SubscriptionManager.OnSubscriptionsChangedListener() {
+                        @Override
+                        public void onAddListenerFailed() {
+                            addFailedCalled.set(true);
+                        }
+                    };
+            trm.addOnSubscriptionsChangedListener(subListener, mSimpleExecutor);
+            assertTrue("onAddListenerFailed must be called when registry is unavailable",
+                    addFailedCalled.get());
+            assertFalse("Subscription map must not retain listener on failed registration",
+                    subMap.containsKey(subListener));
+            trm.removeOnSubscriptionsChangedListener(subListener);
+
+            // 3 & 4. OpportunisticSubscriptionsChangedListener
+            SubscriptionManager.OnOpportunisticSubscriptionsChangedListener oppListener =
+                    new SubscriptionManager.OnOpportunisticSubscriptionsChangedListener();
+            trm.addOnOpportunisticSubscriptionsChangedListener(oppListener, mSimpleExecutor);
+            assertFalse("Opportunistic map must not retain listener on failed registration",
+                    oppMap.containsKey(oppListener));
+            trm.removeOnOpportunisticSubscriptionsChangedListener(oppListener);
+
+            // 5 & 6. CarrierPrivilegesCallback
+            TelephonyManager.CarrierPrivilegesCallback carrierCallback =
+                    new TelephonyManager.CarrierPrivilegesCallback() {
+                        @Override
+                        public void onCarrierPrivilegesChanged(
+                                @NonNull Set<String> pkgNames, @NonNull Set<Integer> uids) {}
+                    };
+            trm.addCarrierPrivilegesCallback(0, mSimpleExecutor, carrierCallback);
+            synchronized (cpMap) {
+                assertFalse(
+                        "Carrier privileges map must not retain callback on failed registration",
+                        cpMap.containsKey(carrierCallback));
+            }
+            trm.removeCarrierPrivilegesCallback(carrierCallback);
+
+            // 7 & 8. SatelliteStateChangeListener
+            SatelliteStateChangeListener satelliteListener =
+                    isEnabled -> {};
+            trm.addSatelliteStateChangeListener(mSimpleExecutor, satelliteListener);
+            synchronized (satMap) {
+                assertFalse("Satellite map must not retain listener on failed registration",
+                        satMap.containsKey(satelliteListener));
+            }
+            trm.removeSatelliteStateChangeListener(satelliteListener);
+
+            // 9 & 10. CarrierConfigChangeListener
+            CarrierConfigManager.CarrierConfigChangeListener carrierConfigListener =
+                    (slotIndex, subId, carrierId, specificCarrierId) -> {};
+            trm.addCarrierConfigChangedListener(mSimpleExecutor, carrierConfigListener);
+            assertFalse("Carrier config map must not retain listener on failed registration",
+                    ccMap.containsKey(carrierConfigListener));
+            trm.removeCarrierConfigChangedListener(carrierConfigListener);
+
+            // 11. listenFromListener
+            PhoneStateListener phoneStateListener = new PhoneStateListener();
+            trm.listenFromListener(0, false, false, mContext.getOpPackageName(),
+                    mContext.getAttributionTag(), phoneStateListener, 0, false);
+
+            // 12. registerTelephonyCallback & unregisterTelephonyCallback
+            TelephonyCallback telephonyCallback = new TelephonyCallbackWrapper();
+            trm.registerTelephonyCallback(false, false, mSimpleExecutor, 0,
+                    mContext.getOpPackageName(), mContext.getAttributionTag(),
+                    telephonyCallback, false);
+            trm.unregisterTelephonyCallback(0, mContext.getOpPackageName(),
+                    mContext.getAttributionTag(), telephonyCallback, false);
+        } finally {
+            mServiceManagerMockedServices.put("telephony.registry",
+                    mTelephonyRegistry.asBinder());
+            field.set(null, originalRegistry);
+            synchronized (satMap) {
+                satMap.clear();
+            }
+            synchronized (cpMap) {
+                cpMap.clear();
+            }
+        }
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testTelephonyRegistryManager_nullRegistryHandling_flagDisabled() throws Exception {
+        Field field = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        field.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) field.get(null);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+        mServiceManagerMockedServices.put("telephony.registry", mockDeadBinder);
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+            field.set(null, null);
+
+            // When flag is disabled, null registry throws NullPointerException on registration
+            SubscriptionManager.OnSubscriptionsChangedListener subListener =
+                    new SubscriptionManager.OnSubscriptionsChangedListener();
+            assertThrows(NullPointerException.class, () ->
+                    trm.addOnSubscriptionsChangedListener(subListener, mSimpleExecutor));
+
+            SubscriptionManager.OnOpportunisticSubscriptionsChangedListener oppListener =
+                    new SubscriptionManager.OnOpportunisticSubscriptionsChangedListener();
+            assertThrows(NullPointerException.class, () ->
+                    trm.addOnOpportunisticSubscriptionsChangedListener(
+                            oppListener, mSimpleExecutor));
+
+            TelephonyManager.CarrierPrivilegesCallback carrierCallback =
+                    new TelephonyManager.CarrierPrivilegesCallback() {
+                        @Override
+                        public void onCarrierPrivilegesChanged(
+                                @NonNull Set<String> pkgNames, @NonNull Set<Integer> uids) {}
+                    };
+            assertThrows(NullPointerException.class, () ->
+                    trm.addCarrierPrivilegesCallback(0, mSimpleExecutor, carrierCallback));
+
+            SatelliteStateChangeListener satelliteListener =
+                    isEnabled -> {};
+            assertThrows(NullPointerException.class, () ->
+                    trm.addSatelliteStateChangeListener(mSimpleExecutor, satelliteListener));
+
+            CarrierConfigManager.CarrierConfigChangeListener carrierConfigListener =
+                    (slotIndex, subId, carrierId, specificCarrierId) -> {};
+            assertThrows(NullPointerException.class, () ->
+                    trm.addCarrierConfigChangedListener(mSimpleExecutor, carrierConfigListener));
+
+            PhoneStateListener phoneStateListener = new PhoneStateListener();
+            assertThrows(NullPointerException.class, () ->
+                    trm.listenFromListener(0, false, false, mContext.getOpPackageName(),
+                            mContext.getAttributionTag(), phoneStateListener, 0, false));
+
+            TelephonyCallback telephonyCallback = new TelephonyCallbackWrapper();
+            assertThrows(NullPointerException.class, () ->
+                    trm.registerTelephonyCallback(false, false, mSimpleExecutor, 0,
+                            mContext.getOpPackageName(), mContext.getAttributionTag(),
+                            telephonyCallback, false));
+        } finally {
+            mServiceManagerMockedServices.put("telephony.registry",
+                    mTelephonyRegistry.asBinder());
+            field.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testTelephonyRegistryManager_serviceRecovery_flagEnabled() throws Exception {
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+        when(mockDeadBinder.queryLocalInterface(anyString())).thenReturn(mockDeadRegistry);
+
+        Field field = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        field.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) field.get(null);
+
+        mServiceManagerMockedServices.put("telephony.registry", mockDeadBinder);
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+            field.set(null, mockDeadRegistry);
+
+            // 1. Initial attempt fails gracefully when binder is dead
+            SubscriptionManager.OnOpportunisticSubscriptionsChangedListener oppListener =
+                    new SubscriptionManager.OnOpportunisticSubscriptionsChangedListener();
+            trm.addOnOpportunisticSubscriptionsChangedListener(oppListener, mSimpleExecutor);
+
+            // 2. Service recovers: replace with live mock registry in ServiceManager
+            mServiceManagerMockedServices.put("telephony.registry", mTelephonyRegistry.asBinder());
+
+            // 3. Subsequent registration should rebind and succeed
+            trm.addOnOpportunisticSubscriptionsChangedListener(oppListener, mSimpleExecutor);
+
+            Field oppMapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mOpportunisticSubscriptionChangedListenerMap");
+            oppMapField.setAccessible(true);
+            Map<?, ?> oppMap = (Map<?, ?>) oppMapField.get(trm);
+            assertTrue("Map should contain listener after service recovery",
+                    oppMap.containsKey(oppListener));
+            trm.removeOnOpportunisticSubscriptionsChangedListener(oppListener);
+        } finally {
+            mServiceManagerMockedServices.put("telephony.registry",
+                    mTelephonyRegistry.asBinder());
+            field.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testRemoveSatelliteStateChangeListener_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                "sSatelliteStateChangeListeners");
+        mapField.setAccessible(true);
+        Map<?, ?> map = (Map<?, ?>) mapField.get(null);
+
+        SatelliteStateChangeListener listener = isEnabled -> {};
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            // 1. Add listener with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addSatelliteStateChangeListener(mSimpleExecutor, listener);
+
+            synchronized (map) {
+                assertTrue("Map should contain listener after addition",
+                        map.containsKey(listener));
+            }
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove listener while registry is null/invalid
+            trm.removeSatelliteStateChangeListener(listener);
+
+            // 4. Assert listener was removed from local map
+            synchronized (map) {
+                assertFalse("Map must not contain listener after removal when registry is invalid",
+                        map.containsKey(listener));
+            }
+        } finally {
+            synchronized (map) {
+                map.remove(listener);
+            }
+            registryField.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testRemoveCarrierPrivilegesCallback_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                "sCarrierPrivilegeCallbacks");
+        mapField.setAccessible(true);
+        Map<?, ?> map = (Map<?, ?>) mapField.get(null);
+
+        TelephonyManager.CarrierPrivilegesCallback callback =
+                new TelephonyManager.CarrierPrivilegesCallback() {
+                    @Override
+                    public void onCarrierPrivilegesChanged(
+                            @NonNull Set<String> pkgNames, @NonNull Set<Integer> uids) {}
+                };
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            // 1. Add callback with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addCarrierPrivilegesCallback(0, mSimpleExecutor, callback);
+
+            synchronized (map) {
+                assertTrue("Map should contain callback after addition",
+                        map.containsKey(callback));
+            }
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove callback while registry is null/invalid
+            trm.removeCarrierPrivilegesCallback(callback);
+
+            // 4. Assert callback was removed from local map
+            synchronized (map) {
+                assertFalse("Map must not contain callback after removal when registry is invalid",
+                        map.containsKey(callback));
+            }
+        } finally {
+            synchronized (map) {
+                map.remove(callback);
+            }
+            registryField.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testRemoveCarrierConfigChangedListener_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        CarrierConfigManager.CarrierConfigChangeListener listener =
+                (slotIndex, subId, carrierId, specificCarrierId) -> {};
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mCarrierConfigChangeListenerMap");
+            mapField.setAccessible(true);
+            Map<?, ?> map = (Map<?, ?>) mapField.get(trm);
+
+            // 1. Add listener with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addCarrierConfigChangedListener(mSimpleExecutor, listener);
+
+            assertTrue("Map should contain listener after addition", map.containsKey(listener));
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove listener while registry is null/invalid
+            trm.removeCarrierConfigChangedListener(listener);
+
+            // 4. Assert listener was removed from local map
+            assertFalse("Map must not contain listener after removal when registry is invalid",
+                    map.containsKey(listener));
+        } finally {
+            registryField.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testRemoveSubscriptionsChangedListener_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        SubscriptionManager.OnSubscriptionsChangedListener listener =
+                new SubscriptionManager.OnSubscriptionsChangedListener();
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mSubscriptionChangedListenerMap");
+            mapField.setAccessible(true);
+            Map<?, ?> map = (Map<?, ?>) mapField.get(trm);
+
+            // 1. Add listener with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addOnSubscriptionsChangedListener(listener, mSimpleExecutor);
+
+            assertTrue("Map should contain listener after addition", map.containsKey(listener));
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove listener while registry is null/invalid
+            trm.removeOnSubscriptionsChangedListener(listener);
+
+            // 4. Assert listener was removed from local map
+            assertFalse("Map must not contain listener after removal when registry is invalid",
+                    map.containsKey(listener));
+        } finally {
+            registryField.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void
+            testRemoveOpportunisticSubscriptionsChangedListener_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        SubscriptionManager.OnOpportunisticSubscriptionsChangedListener listener =
+                new SubscriptionManager.OnOpportunisticSubscriptionsChangedListener();
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mOpportunisticSubscriptionChangedListenerMap");
+            mapField.setAccessible(true);
+            Map<?, ?> map = (Map<?, ?>) mapField.get(trm);
+
+            // 1. Add listener with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addOnOpportunisticSubscriptionsChangedListener(listener, mSimpleExecutor);
+
+            assertTrue("Map should contain listener after addition", map.containsKey(listener));
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove listener while registry is null/invalid
+            trm.removeOnOpportunisticSubscriptionsChangedListener(listener);
+
+            // 4. Assert listener was removed from local map
+            assertFalse("Map must not contain listener after removal when registry is invalid",
+                    map.containsKey(listener));
+        } finally {
+            registryField.set(null, originalRegistry);
+        }
     }
 
 }

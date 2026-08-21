@@ -615,15 +615,10 @@ public class DatagramReceiver extends Handler {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     protected void pollPendingSatelliteDatagrams(int subId, @NonNull Consumer<Integer> callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = subId;
-            args.arg2 = callback;
-            sendMessage(obtainMessage(REQUEST_POLL_PENDING_SATELLITE_DATAGRAMS, args));
-            return;
-        }
-
-        handleRequestPollPendingSatelliteDatagrams(subId, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = subId;
+        args.arg2 = callback;
+        sendMessage(obtainMessage(REQUEST_POLL_PENDING_SATELLITE_DATAGRAMS, args));
     }
 
     private void handleRequestPollPendingSatelliteDatagrams(int subId,
@@ -712,14 +707,9 @@ public class DatagramReceiver extends Handler {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     protected void onSatelliteModemStateChanged(@SatelliteManager.SatelliteModemState int state) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = state;
-            sendMessage(obtainMessage(EVENT_SATELLITE_MODEM_STATE_CHANGED, args));
-            return;
-        }
-
-        handleEventSatelliteModemStateChanged(state);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = state;
+        sendMessage(obtainMessage(EVENT_SATELLITE_MODEM_STATE_CHANGED, args));
     }
 
     private void handleEventSatelliteModemStateChanged(
@@ -843,14 +833,9 @@ public class DatagramReceiver extends Handler {
 
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     protected void setDeviceAlignedWithSatellite(boolean isAligned) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = isAligned;
-            sendMessage(obtainMessage(REQUEST_SET_DEVICE_ALIGNED_WITH_SATELLITE, args));
-            return;
-        }
-
-        handleRequestSetDeviceAlignedWithSatellite(isAligned);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = isAligned;
+        sendMessage(obtainMessage(REQUEST_SET_DEVICE_ALIGNED_WITH_SATELLITE, args));
     }
 
     private void handleRequestSetDeviceAlignedWithSatellite(boolean isAligned) {

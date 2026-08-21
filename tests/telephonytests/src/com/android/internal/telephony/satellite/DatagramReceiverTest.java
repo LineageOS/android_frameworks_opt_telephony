@@ -130,7 +130,6 @@ public class DatagramReceiverTest extends TelephonyTest {
         replaceInstance(SessionMetricsStats.class, "sInstance", null,
                 mMockSessionMetricsStats);
 
-        doReturn(true).when(mFeatureFlags).satelliteImproveMultiThreadDesign();
         doReturn(SatelliteConstants.DEFAULT_PLMN).when(mPhone).getOperatorNumeric();
         mDatagramReceiverUT = new TestDatagramReceiver(mContext, Looper.myLooper(), mFeatureFlags,
                 mMockDatagramController);

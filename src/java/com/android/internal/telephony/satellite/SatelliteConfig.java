@@ -188,6 +188,10 @@ public class SatelliteConfig {
                 config.mIsSatelliteNetworkAttachControlledWithFplmn =
                         carrierProto.getSatelliteNetworkAttachControlledWithFplmn();
             }
+            if (carrierProto.hasUpsellSupported()) {
+                config.mIsUpsellSupported =
+                        carrierProto.getUpsellSupported();
+            }
             mSatelliteCarrierConfig.put(carrierId, config);
         }
         logd("mSatelliteCarrierConfig: " + mSatelliteCarrierConfig);
@@ -538,6 +542,28 @@ public class SatelliteConfig {
     public Boolean isSatelliteNetworkAttachControlledWithFplmnByCarrierId(int carrierId) {
         SatelliteCarrierConfig config = mSatelliteCarrierConfig.get(carrierId);
         return (config != null) ? config.mIsSatelliteNetworkAttachControlledWithFplmn : null;
+    }
+
+    /**
+     * @param subId the subscription identifier.
+     * @return Whether carrier roaming satellite upsell is supported for the
+     * subscription id. Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Boolean isUpsellSupportedBySubId(int subId) {
+        int carrierId = SatelliteServiceUtils.getCarrierIdFromSubscription(subId);
+        return isUpsellSupportedByCarrierId(carrierId);
+    }
+
+    /**
+     * @param carrierId the carrier identifier.
+     * @return Whether carrier roaming satellite upsell is supported for the carrier.
+     * Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Boolean isUpsellSupportedByCarrierId(int carrierId) {
+        SatelliteCarrierConfig config = mSatelliteCarrierConfig.get(carrierId);
+        return (config != null) ? config.mIsUpsellSupported : null;
     }
 
     /**
@@ -944,6 +970,8 @@ public class SatelliteConfig {
         Integer mConnectHysteresisSec;
         @Nullable
         Boolean mIsSatelliteNetworkAttachControlledWithFplmn;
+        @Nullable
+        Boolean mIsUpsellSupported;
 
         @Override
         public String toString() {
@@ -966,6 +994,8 @@ public class SatelliteConfig {
                     + mConnectHysteresisSec
                     + ", mIsSatelliteNetworkAttachControlledWithFplmn="
                     + mIsSatelliteNetworkAttachControlledWithFplmn
+                    + ", mIsUpsellSupported="
+                    + mIsUpsellSupported
                     + '}';
         }
     }

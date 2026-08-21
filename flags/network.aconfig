@@ -144,3 +144,13 @@ flag {
     }
 }
 
+# OWNER=melhuishj TARGET=27Q1
+flag {
+    name: "return_signal_strength_copy"
+    namespace: "telephony"
+    description: "Return a copy of SignalStrength from SignalStrengthController to avoid unexpected data mutations."
+    bug: "540920817"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}

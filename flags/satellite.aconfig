@@ -87,17 +87,6 @@ flag {
     }
 }
 
-# OWNER=amallampati TARGET=25Q3
-flag {
-    name: "satellite_improve_multi_thread_design"
-    is_exported: false
-    namespace: "telephony"
-    description: "Improve multi-thread design in satellite module"
-    bug:"398227332"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
 # OWNER=youngtaecha TARGET=26Q2
 flag {
@@ -323,6 +312,17 @@ flag {
   namespace: "telephony"
   description: "This flag controls the satellite data saver mode."
   bug: "533186353"
+  metadata {
+    purpose: PURPOSE_FEATURE
+  }
+}
+
+# OWNER=paulsoumyadeep TARGET=27Q2
+flag {
+  name: "satellite_data_saver_mode_apis"
+  namespace: "telephony"
+  description: "This flag controls the satellite data saver mode APIs."
+  bug: "546365488"
   metadata {
     purpose: PURPOSE_FEATURE
   }
