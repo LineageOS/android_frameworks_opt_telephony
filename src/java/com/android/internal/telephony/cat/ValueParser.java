@@ -201,17 +201,22 @@ public abstract class ValueParser {
         CatLog.d("ValueParser", "retrieveItemsIconId:");
         ItemsIconId id = new ItemsIconId();
 
+        int length = ctlv.getLength();
+        if (length < 1) {
+            throw new ResultException(ResultCode.CMD_DATA_NOT_UNDERSTOOD);
+        }
+
         byte[] rawValue = ctlv.getRawValue();
         int valueIndex = ctlv.getValueIndex();
-        int numOfItems = ctlv.getLength() - 1;
-        id.recordNumbers = new int[numOfItems];
+        int numOfItems = length - 1;
 
         try {
+            id.recordNumbers = new int[numOfItems];
             // get icon self-explanatory
             id.selfExplanatory = (rawValue[valueIndex++] & 0xff) == 0x00;
 
             for (int index = 0; index < numOfItems;) {
-                id.recordNumbers[index++] = rawValue[valueIndex++];
+                id.recordNumbers[index++] = rawValue[valueIndex++] & 0xff;
             }
         } catch (IndexOutOfBoundsException e) {
             throw new ResultException(ResultCode.CMD_DATA_NOT_UNDERSTOOD);
