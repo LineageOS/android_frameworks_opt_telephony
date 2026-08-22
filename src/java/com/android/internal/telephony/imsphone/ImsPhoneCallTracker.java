@@ -4879,20 +4879,6 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                     queueAndSendProvisioningChanged(new ProvisioningItem(item, value));
                 }
 
-                // send IMS_CONFIG_CHANGED intent for older services that do not implement the new
-                // callback interface.
-                private void sendConfigChangedIntent(int item, String value) {
-                    log("sendConfigChangedIntent - [" + item + ", " + value + "]");
-                    Intent configChangedIntent = new Intent(ImsConfig.ACTION_IMS_CONFIG_CHANGED);
-                    configChangedIntent.putExtra(ImsConfig.EXTRA_CHANGED_ITEM, item);
-                    configChangedIntent.putExtra(ImsConfig.EXTRA_NEW_VALUE, value);
-                    if (mPhone != null && mPhone.getContext() != null) {
-                        mPhone.getContext().sendBroadcastAsUser(configChangedIntent,
-                                UserHandle.ALL,
-                                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
-                    }
-                }
-
                 private void queueAndSendProvisioningChanged(ProvisioningItem provisioningItem) {
                     boolean bQueueOffer = mProvisioningItemQueue.offer(provisioningItem);
 
@@ -6564,13 +6550,18 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
      */
     private void sendConfigChangedIntent(int item, String value) {
         log("sendConfigChangedIntent - [" + item + ", " + value + "]");
+        if (mPhone == null || mPhone.getContext() == null) {
+            return;
+        }
         Intent configChangedIntent = new Intent(ImsConfig.ACTION_IMS_CONFIG_CHANGED);
         configChangedIntent.putExtra(ImsConfig.EXTRA_CHANGED_ITEM, item);
         configChangedIntent.putExtra(ImsConfig.EXTRA_NEW_VALUE, value);
-        if (mPhone != null && mPhone.getContext() != null) {
-            mPhone.getContext().sendBroadcastAsUser(configChangedIntent, UserHandle.ALL,
-                    Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        if (mFeatureFlags.addSubIdToImsConfigChangedIntent()) {
+            SubscriptionManager.putPhoneIdAndSubIdExtra(configChangedIntent, mPhone.getPhoneId(),
+                    mPhone.getSubId());
         }
+        mPhone.getContext().sendBroadcastAsUser(configChangedIntent, UserHandle.ALL,
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
     }
 
     @VisibleForTesting

@@ -213,3 +213,15 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=donaldahn TARGET=26Q4
+flag {
+    name: "add_sub_id_to_ims_config_changed_intent"
+    namespace: "telephony"
+    description: "Add subID and phoneID in ACTION_IMS_CONFIG_CHANGED broadcast intent to support DSDS devices."
+    bug: "548886923"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
