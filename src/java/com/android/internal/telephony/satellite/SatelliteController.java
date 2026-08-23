@@ -34,6 +34,7 @@ import static android.telephony.CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATEL
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE;
 import static android.telephony.CarrierConfigManager.KEY_EMERGENCY_CALL_TO_SATELLITE_T911_HANDOVER_TIMEOUT_MILLIS_INT;
 import static android.telephony.CarrierConfigManager.KEY_EMERGENCY_MESSAGING_SUPPORTED_BOOL;
+import static android.telephony.CarrierConfigManager.KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_REGIONAL_SATELLITE_EARFCN_BUNDLE;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE;
@@ -6927,6 +6928,7 @@ public class SatelliteController extends Handler {
                         KEY_SATELLITE_SUPPORTED_MSG_APPS_STRING_ARRAY,
                         KEY_REGIONAL_SATELLITE_EARFCN_BUNDLE,
                         KEY_SATELLITE_DATA_SUPPORT_MODE_INT,
+                        KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL,
                         KEY_SATELLITE_CONNECTED_NOTIFICATION_THROTTLE_MILLIS_INT,
                         KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE,
                         KEY_SATELLITE_SUPPORTED_EMERGENCY_PLMN_STRING_ARRAY,
@@ -11663,6 +11665,8 @@ public class SatelliteController extends Handler {
      * @return Supported modes {@link CarrierConfigManager.SATELLITE_DATA_SUPPORT_MODE}
      */
     public int getSatelliteDataServicePolicyForPlmn(int subId, String plmn) {
+        // TODO(b/545194615): Clone getSatelliteDataServicePolicyForPlmn into
+        // SatelliteDataController and redirect to that from data saver feature flag onwards.
         plogd("getSatelliteDataServicePolicyForPlmn: subId=" + subId + " plmn=" + plmn);
         int maxAllowedDataMode = getMaxAllowedDataMode();
         plogd("getSatelliteDataServicePolicyForPlmn: maxAllowedDataMode=" + maxAllowedDataMode);
@@ -11686,7 +11690,16 @@ public class SatelliteController extends Handler {
                 if (!TextUtils.isEmpty(plmn) && dataServicePolicy.containsKey(plmn)) {
                     plogd("getSatelliteDataServicePolicyForPlmn: "
                             + "return policy using dataServicePolicy map");
-                    if (dataServicePolicy.get(plmn) > maxAllowedDataMode) {
+                    int policy = dataServicePolicy.get(plmn);
+                    if (policy == CarrierConfigManager.SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED
+                            && mFeatureFlags.satelliteDataSaverMode()
+                            && getConfigForSubId(subId).getBoolean(
+                                    KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, false)) {
+                        plogd("getSatelliteDataServicePolicyForPlmn: "
+                                + "override satellite as unconstrained");
+                        policy = CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
+                    }
+                    if (policy > maxAllowedDataMode) {
                         plogd(
                                 "getSatelliteDataServicePolicyForPlmn: dataServicePolicy shouldn't "
                                         + "be bigger than maxAllowedDataMode: "
@@ -11697,8 +11710,8 @@ public class SatelliteController extends Handler {
                     plogd(
                             "getSatelliteDataServicePolicyForPlmn: "
                                     + "return policy using dataServicePolicy map: "
-                                    + dataServicePolicy.get(plmn));
-                    return dataServicePolicy.get(plmn);
+                                    + policy);
+                    return policy;
                 } else if (TextUtils.isEmpty(plmn)) {
                     int preferredPolicy =
                             CarrierConfigManager.SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED;
@@ -11722,6 +11735,17 @@ public class SatelliteController extends Handler {
                                         + "preferredPolicy="
                                         + preferredPolicy);
 
+                        if (preferredPolicy
+                                == CarrierConfigManager
+                                        .SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED
+                                && mFeatureFlags.satelliteDataSaverMode()
+                                && getConfigForSubId(subId).getBoolean(
+                                        KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, false)) {
+                            plogd("getSatelliteDataServicePolicyForPlmn: "
+                                    + "override satellite as unconstrained");
+                            preferredPolicy = CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
+                        }
+
                         if (preferredPolicy > maxAllowedDataMode) {
                             plogd(
                                     "getSatelliteDataServicePolicyForPlmn: preferredPolicy"
@@ -11743,6 +11767,16 @@ public class SatelliteController extends Handler {
                 plogd("getSatelliteDataServicePolicyForPlmn: return data support mode from config");
                 int carrierSatelliteDataSupportedMode =
                         getCarrierSatelliteDataSupportedModeFromConfig(subId);
+                if (carrierSatelliteDataSupportedMode
+                        == CarrierConfigManager.SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED
+                        && mFeatureFlags.satelliteDataSaverMode()
+                        && getConfigForSubId(subId).getBoolean(
+                                KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, false)) {
+                    plogd("getSatelliteDataServicePolicyForPlmn: "
+                            + "override satellite as unconstrained");
+                    carrierSatelliteDataSupportedMode =
+                            CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
+                }
                 if (carrierSatelliteDataSupportedMode > maxAllowedDataMode) {
                     plogd(
                             "getSatelliteDataServicePolicyForPlmn:"

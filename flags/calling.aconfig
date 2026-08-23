@@ -317,3 +317,14 @@ flag {
     }
 }
 
+# OWNER=stevestatia TARGET=26Q4
+flag {
+    name: "add_existing_connection_before_place_outgoing_connection"
+    namespace: "telephony"
+    description: "Add existing connection before placing outgoing connection when phone type changes during emergency dial."
+    bug: "547902036"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
