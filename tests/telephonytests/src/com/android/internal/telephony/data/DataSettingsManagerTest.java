@@ -91,7 +91,6 @@ public class DataSettingsManagerTest extends TelephonyTest {
         mMockDataServiceManagerSparseArray.put(AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
                 mMockedWlanDataServiceManager);
         doReturn(true).when(mDataConfigManager).isConfigCarrierSpecific();
-        doReturn(true).when(mFeatureFlags).dataServiceUserDataToggleNotify();
 
         doReturn(new SubscriptionInfoInternal.Builder().setId(1).build())
                 .when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());

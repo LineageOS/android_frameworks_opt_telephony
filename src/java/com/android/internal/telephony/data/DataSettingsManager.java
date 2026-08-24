@@ -451,12 +451,10 @@ public class DataSettingsManager extends Handler {
      * @param isEnabled {@code true} if user data is enabled and {@code false} otherwise.
      */
     private void notifyDataServiceUserDataEnabled(boolean isEnabled) {
-        if (mFeatureFlags.dataServiceUserDataToggleNotify()) {
-            log("notifyDataServiceUserDataEnabled: enabled=" + isEnabled);
-            for (int i = 0; i < mDataServiceManagers.size(); i++) {
-                mDataServiceManagers.valueAt(i).notifyUserDataEnabled(isEnabled,
-                        null);
-            }
+        log("notifyDataServiceUserDataEnabled: enabled=" + isEnabled);
+        for (int i = 0; i < mDataServiceManagers.size(); i++) {
+            mDataServiceManagers.valueAt(i).notifyUserDataEnabled(isEnabled,
+                    null);
         }
     }
 
@@ -466,12 +464,10 @@ public class DataSettingsManager extends Handler {
      * @param isEnabled {@code true} if user data roaming is enabled and {@code false} otherwise.
      */
     private void notifyDataServiceUserDataRoamingEnabled(boolean isEnabled) {
-        if (mFeatureFlags.dataServiceUserDataToggleNotify()) {
-            log("notifyDataServiceUserDataRoamingEnabled: enabled=" + isEnabled);
-            for (int i = 0; i < mDataServiceManagers.size(); i++) {
-                mDataServiceManagers.valueAt(i).notifyUserDataRoamingEnabled(isEnabled,
-                        null);
-            }
+        log("notifyDataServiceUserDataRoamingEnabled: enabled=" + isEnabled);
+        for (int i = 0; i < mDataServiceManagers.size(); i++) {
+            mDataServiceManagers.valueAt(i).notifyUserDataRoamingEnabled(isEnabled,
+                    null);
         }
     }
 
