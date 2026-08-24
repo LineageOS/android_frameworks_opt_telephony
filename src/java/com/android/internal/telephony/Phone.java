@@ -143,6 +143,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -2062,6 +2063,24 @@ public abstract class Phone extends Handler implements PhoneInternalInterface {
      */
     public DisplayInfoController getDisplayInfoController() {
         return null;
+    }
+
+    /**
+     * Asynchronously checks whether the radio interface capability is supported.
+     *
+     * @param capability The radio interface capability to check.
+     * @return A {@link CompletableFuture} that completes with {@code true} if supported,
+     *         {@code false} otherwise when radio interface capabilities become available.
+     */
+    @NonNull
+    public CompletableFuture<Boolean> isRadioInterfaceCapabilitySupportedAsync(
+            @NonNull @TelephonyManager.RadioInterfaceCapability String capability) {
+        RadioInterfaceCapabilityController ricc = RadioInterfaceCapabilityController.getInstance();
+        if (ricc == null) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return ricc.getCapabilitiesAsync()
+                .thenApply(capabilities -> capabilities.contains(capability));
     }
 
     /**

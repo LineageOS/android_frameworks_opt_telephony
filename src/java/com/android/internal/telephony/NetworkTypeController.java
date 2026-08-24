@@ -443,9 +443,15 @@ public class NetworkTypeController extends StateMachine {
                 EVENT_MODEM_DISPLAY_NETWORK_TYPE_OVERRIDE, null);
         mPhone.getServiceStateTracker().registerForServiceStateChanged(getHandler(),
                 EVENT_SERVICE_STATE_CHANGED, null);
-        mIsPhysicalChannelConfig16Supported = mPhone.getContext().getSystemService(
-                TelephonyManager.class).isRadioInterfaceCapabilitySupported(
-                TelephonyManager.CAPABILITY_PHYSICAL_CHANNEL_CONFIG_1_6_SUPPORTED);
+        if (mFeatureFlags.asyncRadioInterfaceCapabilitiesQuery()) {
+            mPhone.isRadioInterfaceCapabilitySupportedAsync(
+                    TelephonyManager.CAPABILITY_PHYSICAL_CHANNEL_CONFIG_1_6_SUPPORTED)
+                    .thenAcceptAsync(this::onPhysicalChannelConfig16Loaded, getHandler()::post);
+        } else {
+            mIsPhysicalChannelConfig16Supported = mPhone.getContext().getSystemService(
+                    TelephonyManager.class).isRadioInterfaceCapabilitySupported(
+                    TelephonyManager.CAPABILITY_PHYSICAL_CHANNEL_CONFIG_1_6_SUPPORTED);
+        }
         mPhone.getDeviceStateMonitor().registerForPhysicalChannelConfigNotifChanged(getHandler(),
                 EVENT_PHYSICAL_CHANNEL_CONFIG_NOTIF_CHANGED, null);
         mPhone.getDataNetworkController().registerDataNetworkControllerCallback(
@@ -471,6 +477,24 @@ public class NetworkTypeController extends StateMachine {
         CarrierConfigManager ccm = mPhone.getContext().getSystemService(CarrierConfigManager.class);
         if (ccm != null && mCarrierConfigChangeListener != null) {
             ccm.unregisterCarrierConfigChangeListener(mCarrierConfigChangeListener);
+        }
+    }
+
+    private void onPhysicalChannelConfig16Loaded(boolean isSupported) {
+        if (mIsPhysicalChannelConfig16Supported != isSupported) {
+            mIsPhysicalChannelConfig16Supported = isSupported;
+            if (DBG) {
+                log("mIsPhysicalChannelConfig16Supported loaded: "
+                        + mIsPhysicalChannelConfig16Supported);
+            }
+            List<PhysicalChannelConfig> configs = mPhysicalChannelConfigs != null
+                    ? mPhysicalChannelConfigs
+                    : mPhone.getServiceStateTracker().getPhysicalChannelConfigList();
+            updatePhysicalChannelConfigs(configs);
+            if (isUsingPhysicalChannelConfigForRrcDetection()) {
+                mPhysicalLinkStatus = getPhysicalLinkStatusFromPhysicalChannelConfig();
+            }
+            sendMessage(EVENT_UPDATE);
         }
     }
 
