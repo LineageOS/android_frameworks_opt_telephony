@@ -2146,6 +2146,9 @@ public class SubscriptionManagerService extends ISub.Stub {
         Bundle args = new Bundle();
         args.putBoolean(TelephonyManager.EXTRA_SHOW_PIN_DIALOG, true);
         args.putInt(Settings.EXTRA_SUB_ID, subInfoInternal.getSubscriptionId());
+        if (!TextUtils.isEmpty(name)) {
+            args.putCharSequence(TelephonyManager.EXTRA_SIM_NAME, name);
+        }
         intent.putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args);
         intent.setPackage(mContext.getString(R.string.config_settingsPackageName));
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
