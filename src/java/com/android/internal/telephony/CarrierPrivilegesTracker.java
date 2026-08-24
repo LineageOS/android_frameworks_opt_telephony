@@ -127,7 +127,8 @@ public class CarrierPrivilegesTracker {
     private static final int INSTALLED_PACKAGES_QUERY_FLAGS =
             PackageManager.GET_SIGNING_CERTIFICATES
                     | PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
-                    | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS;
+                    | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
+                    | PackageManager.MATCH_ANY_USER;
 
     /**
      * Action for tracking when the Phone's SIM state changes.
