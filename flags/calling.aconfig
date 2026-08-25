@@ -337,3 +337,15 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=sangyun TARGET=27Q1
+flag {
+    name: "strip_domain_for_conference_host_filtering"
+    namespace: "telephony"
+    description: "Strip domain from SIP URI before conference host filtering to prevent incorrect host filtering failure when domain contains digits."
+    bug: "550082705"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
