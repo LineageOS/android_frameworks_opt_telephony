@@ -1447,7 +1447,6 @@ public class ImsResolver implements ImsServiceController.ImsServiceControllerCal
                     .filter(feature -> info.name.getPackageName().equals(
                             getCarrierConfiguredPackageName(feature.slotId, feature.featureType)))
                     .toList());
-            return imsFeaturesBySlot;
         }
         if (isDeviceService(info)) {
             imsFeaturesBySlot.addAll(info.getSupportedFeatures().stream()
