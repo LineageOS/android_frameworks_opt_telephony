@@ -59,7 +59,9 @@ import androidx.test.InstrumentationRegistry;
 
 import com.android.internal.R;
 import com.android.internal.telephony.CommandException;
+import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
+import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.nano.StoredPinProto;
 
@@ -73,6 +75,7 @@ import org.mockito.Mockito;
 
 import java.security.GeneralSecurityException;
 import java.security.InvalidAlgorithmParameterException;
+import java.security.KeyStore;
 import java.security.NoSuchAlgorithmException;
 import java.security.NoSuchProviderException;
 import java.util.List;
@@ -128,7 +131,7 @@ public class PinStorageTest extends TelephonyTest {
                 ArgumentCaptor.forClass(CarrierConfigManager.CarrierConfigChangeListener.class);
         mPinStorage = new PinStorage(mContext, Looper.myLooper());
         processAllMessages();
-        mPinStorage.mShortTermSecretKeyDurationMinutes = 0;
+        mPinStorage.mShortTermSecretKeyDurationSeconds = 0;
         verify(mCarrierConfigManager, atLeastOnce()).registerCarrierConfigChangeListener(any(),
                 listenerArgumentCaptor.capture());
         mCarrierConfigChangeListener = listenerArgumentCaptor.getAllValues().get(0);
@@ -207,7 +210,7 @@ public class PinStorageTest extends TelephonyTest {
         // Simulate crash
         mPinStorage = new PinStorage(mContext, Looper.myLooper());
         processAllMessages();
-        mPinStorage.mShortTermSecretKeyDurationMinutes = 0;
+        mPinStorage.mShortTermSecretKeyDurationSeconds = 0;
 
         assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("");
     }
@@ -614,6 +617,105 @@ public class PinStorageTest extends TelephonyTest {
         simulateReboot();
         assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("1234");
         assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("");
+    }
+
+    @Test
+    public void storePin_platformManaged_cannotReadIfRebootPersistentKeyUnavailable()
+            throws Exception {
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isTrue();
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+
+        when(mKeyguardManager.isDeviceSecure()).thenReturn(true);
+        when(mKeyguardManager.isDeviceLocked()).thenReturn(true);
+
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(/*param=*/ null);
+        keyStore.deleteEntry("PinStorage_crossReboot_key");
+
+        simulateReboot();
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("");
+        assertThat(keyStore.containsAlias("PinStorage_crossReboot_key")).isFalse();
+    }
+
+    @Test
+    public void storePin_platformManaged_cannotReadWhenRebootReadyKeyExpires() throws Exception {
+        mPinStorage.mShortTermSecretKeyDurationSeconds = -10;
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isTrue();
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+
+        when(mKeyguardManager.isDeviceSecure()).thenReturn(true);
+        when(mKeyguardManager.isDeviceLocked()).thenReturn(true);
+        simulateReboot();
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("");
+    }
+
+    @Test
+    public void storePin_platformManaged_rebootReadyKeyRefreshed() throws Exception {
+        mPinStorage.mShortTermSecretKeyDurationSeconds = -10;
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isEqualTo(true);
+
+        mPinStorage.mShortTermSecretKeyDurationSeconds = 60;
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+        when(mKeyguardManager.isDeviceSecure()).thenReturn(true);
+        when(mKeyguardManager.isDeviceLocked()).thenReturn(true);
+        simulateReboot();
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("1234");
+    }
+
+    @Test
+    public void storePin_platformManaged_multiSlot_UnlockEvent_bothPinsReadableAfterReboot()
+            throws Exception {
+        mPhones = new Phone[] {mPhone, mPhone2};
+        doReturn(ICCID_2).when(mPhone2).getFullIccSerialNumber();
+        replaceInstance(PhoneFactory.class, "sPhones", null, mPhones);
+        // Store PIN for Slot 0 and Slot 1 in separate invocations
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+        mPinStorage.storePlatformManagedPin(1, "5678", "1111");
+
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_1)).isEqualTo(true);
+        assertThat(mPinStorage.isPinPlatformManaged(ICCID_2)).isEqualTo(true);
+
+        mPinStorage.handleMessage(mPinStorage.obtainMessage(7 /* DEVICE_UNLOCKED_EVENT */));
+        when(mKeyguardManager.isDeviceSecure()).thenReturn(true);
+        when(mKeyguardManager.isDeviceLocked()).thenReturn(true);
+
+        simulateReboot();
+
+        // Verify that PINs are available post-reboot for both slots.
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("1234");
+        assertThat(mPinStorage.getPin(1, ICCID_2)).isEqualTo("5678");
+        // Verify that neither is readable more than once.
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("");
+        assertThat(mPinStorage.getPin(1, ICCID_2)).isEqualTo("");
+    }
+
+    @Test
+    public void storePin_platformManaged_multiSlot_bothPinsReadableAfterReboot() throws Exception {
+        mPhones = new Phone[] {mPhone, mPhone2};
+        doReturn(ICCID_2).when(mPhone2).getFullIccSerialNumber();
+        replaceInstance(PhoneFactory.class, "sPhones", null, mPhones);
+
+        // Store PIN for Slot 0 and Slot 1 in separate invocations
+        mPinStorage.mShortTermSecretKeyDurationSeconds = 60;
+        mPinStorage.storePlatformManagedPin(0, "1234", "0000");
+        mPinStorage.storePlatformManagedPin(1, "5678", "1111");
+        when(mKeyguardManager.isDeviceSecure()).thenReturn(true);
+        when(mKeyguardManager.isDeviceLocked()).thenReturn(true);
+
+        simulateReboot();
+
+        // Verify that PINs are available post-reboot for both slots.
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("1234");
+        assertThat(mPinStorage.getPin(1, ICCID_2)).isEqualTo("5678");
+        // Verify that neither is readable more than once.
+        assertThat(mPinStorage.getPin(0, ICCID_1)).isEqualTo("");
+        assertThat(mPinStorage.getPin(1, ICCID_2)).isEqualTo("");
     }
 
     @Test
