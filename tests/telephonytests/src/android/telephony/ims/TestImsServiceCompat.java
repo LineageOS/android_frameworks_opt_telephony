@@ -21,7 +21,9 @@ import static org.mockito.Mockito.spy;
 import android.content.Context;
 import android.telephony.ims.feature.MmTelFeature;
 import android.telephony.ims.feature.RcsFeature;
+import android.telephony.ims.stub.ImsConfigImplBase;
 import android.telephony.ims.stub.ImsFeatureConfiguration;
+import android.telephony.ims.stub.ImsRegistrationImplBase;
 
 import org.mockito.MockitoAnnotations;
 
@@ -33,11 +35,15 @@ public class TestImsServiceCompat extends android.telephony.ims.ImsService {
 
     public TestMmTelFeature mSpyMmTelFeature;
     public TestMmTelFeature mTestMmTelFeature;
+    public ImsRegistrationImplBase mTestRegistrationImpl;
+    public ImsConfigImplBase mTestConfigImpl;
 
     public ImsFeatureConfiguration testFeatureConfig;
 
     public long testCaps;
     public int createMmtelfeatureCount = 0;
+    public int getRegistrationCount = 0;
+    public int getConfigCount = 0;
 
     public TestImsServiceCompat(Context context) {
         attachBaseContext(context);
@@ -45,6 +51,20 @@ public class TestImsServiceCompat extends android.telephony.ims.ImsService {
         // Must create real MMTelFeature to initialize ImsFeature objects.
         mTestMmTelFeature = new TestMmTelFeature();
         mSpyMmTelFeature = spy(mTestMmTelFeature);
+        mTestRegistrationImpl = new ImsRegistrationImplBase();
+        mTestConfigImpl = new ImsConfigImplBase();
+    }
+
+    @Override
+    public ImsRegistrationImplBase getRegistration(int slotId) {
+        getRegistrationCount++;
+        return mTestRegistrationImpl;
+    }
+
+    @Override
+    public ImsConfigImplBase getConfig(int slotId) {
+        getConfigCount++;
+        return mTestConfigImpl;
     }
 
     @Override
