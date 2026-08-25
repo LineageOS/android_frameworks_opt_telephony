@@ -1043,11 +1043,6 @@ public class DataServiceManager extends Handler {
      */
     public void notifyUserDataEnabled(boolean enabled, Message onCompleteMessage) {
         if (DBG) log("notifyUserDataEnabled");
-        if (!mFeatureFlags.dataServiceUserDataToggleNotify()) {
-            if (DBG) log("Data service user data toggle notification is not enabled.");
-            sendCompleteMessage(onCompleteMessage, DataServiceCallback.RESULT_ERROR_UNSUPPORTED);
-            return;
-        }
         if (!mBound) {
             loge("Data service not bound.");
             sendCompleteMessage(onCompleteMessage, DataServiceCallback.RESULT_ERROR_ILLEGAL_STATE);
@@ -1083,11 +1078,6 @@ public class DataServiceManager extends Handler {
      */
     public void notifyUserDataRoamingEnabled(boolean enabled, Message onCompleteMessage) {
         if (DBG) log("notifyUserDataRoamingEnabled");
-        if (!mFeatureFlags.dataServiceUserDataToggleNotify()) {
-            if (DBG) log("Data service user data toggle notification is not enabled.");
-            sendCompleteMessage(onCompleteMessage, DataServiceCallback.RESULT_ERROR_UNSUPPORTED);
-            return;
-        }
         if (!mBound) {
             loge("Data service not bound.");
             sendCompleteMessage(onCompleteMessage, DataServiceCallback.RESULT_ERROR_ILLEGAL_STATE);

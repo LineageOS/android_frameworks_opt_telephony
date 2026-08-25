@@ -2096,6 +2096,78 @@ public class ImsResolverTest extends ImsTestBase {
         verify(deviceController, never()).unbind();
     }
 
+    /**
+     * In a multi-SIM (DSDS) setup, verify that when the carrier package override on Slot 0
+     * is the same as the device default package, and Slot 1 has no carrier package override,
+     * features are correctly calculated and bound for both Slot 0 (Carrier) and Slot 1 (Device).
+     */
+    @Test
+    @SmallTest
+    public void testCarrierPackageSameAsDevicePackage_multiSim() throws RemoteException {
+        setupResolver(2 /*numSlots*/, TEST_DEVICE_DEFAULT_NAME.getPackageName(),
+                TEST_DEVICE_DEFAULT_NAME.getPackageName());
+        Set<String> deviceFeatures = new HashSet<>();
+        deviceFeatures.add(ImsResolver.METADATA_MMTEL_FEATURE);
+        deviceFeatures.add(ImsResolver.METADATA_RCS_FEATURE);
+
+        // Slot 0 has carrier override pointing to the device default package
+        setConfigCarrierStringMmTelRcs(0, TEST_DEVICE_DEFAULT_NAME.getPackageName());
+        // Slot 1 has no carrier override (defaults to device config)
+
+        List<ResolveInfo> info = new ArrayList<>();
+        info.add(getResolveInfo(TEST_DEVICE_DEFAULT_NAME, deviceFeatures, true));
+        setupPackageQuery(info);
+
+        ImsServiceController controller = setupController();
+
+        startBindCarrierConfigAlreadySet();
+
+        HashSet<ImsFeatureConfiguration.FeatureSlotPair> expectedFeatures =
+                convertToHashSet(deviceFeatures, 0);
+        expectedFeatures.addAll(convertToHashSet(deviceFeatures, 1));
+
+        verify(controller).bind(eq(mContext.getUser()), eq(expectedFeatures),
+                any(SparseIntArray.class));
+        verify(controller, never()).unbind();
+        assertEquals(TEST_DEVICE_DEFAULT_NAME, controller.getComponentName());
+    }
+
+    /**
+     * In a multi-SIM (DSDS) setup, verify that when only MMTel on Slot 0 has a carrier package
+     * override set to the device default package, and Slot 1 has no carrier package override,
+     * all features across both slots are correctly bound without being dropped.
+     */
+    @Test
+    @SmallTest
+    public void testCarrierPackageSameAsDevicePackage_partialOverride_multiSim()
+            throws RemoteException {
+        setupResolver(2 /*numSlots*/, TEST_DEVICE_DEFAULT_NAME.getPackageName(),
+                TEST_DEVICE_DEFAULT_NAME.getPackageName());
+        Set<String> deviceFeatures = new HashSet<>();
+        deviceFeatures.add(ImsResolver.METADATA_MMTEL_FEATURE);
+        deviceFeatures.add(ImsResolver.METADATA_RCS_FEATURE);
+
+        // Slot 0 has MMTel carrier override pointing to device default, but no RCS override
+        setConfigCarrierStringMmTel(0, TEST_DEVICE_DEFAULT_NAME.getPackageName());
+
+        List<ResolveInfo> info = new ArrayList<>();
+        info.add(getResolveInfo(TEST_DEVICE_DEFAULT_NAME, deviceFeatures, true));
+        setupPackageQuery(info);
+
+        ImsServiceController controller = setupController();
+
+        startBindCarrierConfigAlreadySet();
+
+        HashSet<ImsFeatureConfiguration.FeatureSlotPair> expectedFeatures =
+                convertToHashSet(deviceFeatures, 0);
+        expectedFeatures.addAll(convertToHashSet(deviceFeatures, 1));
+
+        verify(controller).bind(eq(mContext.getUser()), eq(expectedFeatures),
+                any(SparseIntArray.class));
+        verify(controller, never()).unbind();
+        assertEquals(TEST_DEVICE_DEFAULT_NAME, controller.getComponentName());
+    }
+
     private void setCurrentUser(UserHandle handle) {
         when(mTestActivityManagerProxy.getCurrentUser()).thenReturn(handle);
     }

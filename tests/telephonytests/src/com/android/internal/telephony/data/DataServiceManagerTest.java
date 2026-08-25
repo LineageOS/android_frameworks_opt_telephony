@@ -299,19 +299,7 @@ public class DataServiceManagerTest extends TelephonyTest {
     }
 
     @Test
-    public void testNotifyUserDataEnabled_FlagDisabled() throws Exception {
-        createDataServiceManager(true);
-        Message message = mHandler.obtainMessage(1234);
-        mDataServiceManagerUT.notifyUserDataEnabled(true, message);
-        waitAndVerifyResult(message, DataServiceCallback.RESULT_ERROR_UNSUPPORTED);
-        verify(mSimulatedCommandsVerifier, never()).setUserDataRoamingEnabled(any(Message.class),
-                anyBoolean());
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_DATA_SERVICE_USER_DATA_TOGGLE_NOTIFY)
     public void testNotifyUserDataEnabled_ServiceNotBound() throws Exception {
-        doReturn(true).when(mFeatureFlags).dataServiceUserDataToggleNotify();
         createDataServiceManager(false);
         Message message = mHandler.obtainMessage(1234);
         mDataServiceManagerUT.notifyUserDataEnabled(true, message);
@@ -321,9 +309,7 @@ public class DataServiceManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_DATA_SERVICE_USER_DATA_TOGGLE_NOTIFY)
-    public void testNotifyUserDataEnabled_FlagEnabled() throws Exception {
-        doReturn(true).when(mFeatureFlags).dataServiceUserDataToggleNotify();
+    public void testNotifyUserDataEnabled() throws Exception {
         createDataServiceManager(true);
         Message message = mHandler.obtainMessage(1234);
         mDataServiceManagerUT.notifyUserDataEnabled(true, message);
@@ -332,19 +318,7 @@ public class DataServiceManagerTest extends TelephonyTest {
     }
 
     @Test
-    public void testNotifyUserDataRoamingEnabled_FlagDisabled() throws Exception {
-        createDataServiceManager(true);
-        Message message = mHandler.obtainMessage(1234);
-        mDataServiceManagerUT.notifyUserDataRoamingEnabled(true, message);
-        waitAndVerifyResult(message, DataServiceCallback.RESULT_ERROR_UNSUPPORTED);
-        verify(mSimulatedCommandsVerifier, never()).setUserDataRoamingEnabled(any(Message.class),
-                anyBoolean());
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_DATA_SERVICE_USER_DATA_TOGGLE_NOTIFY)
     public void testNotifyUserDataRoamingEnabled_ServiceNotBound() throws Exception {
-        doReturn(true).when(mFeatureFlags).dataServiceUserDataToggleNotify();
         createDataServiceManager(false);
         Message message = mHandler.obtainMessage(1234);
         mDataServiceManagerUT.notifyUserDataRoamingEnabled(true, message);
@@ -354,9 +328,7 @@ public class DataServiceManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_DATA_SERVICE_USER_DATA_TOGGLE_NOTIFY)
-    public void testNotifyUserDataRoamingEnabled_FlagEnabled() throws Exception {
-        doReturn(true).when(mFeatureFlags).dataServiceUserDataToggleNotify();
+    public void testNotifyUserDataRoamingEnabled() throws Exception {
         createDataServiceManager(true);
         Message message = mHandler.obtainMessage(1234);
         mDataServiceManagerUT.notifyUserDataRoamingEnabled(true, message);
