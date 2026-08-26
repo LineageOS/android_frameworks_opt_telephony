@@ -444,13 +444,13 @@ public class CellularNetworkValidatorTest extends TelephonyTest {
         verify(mCallback, never()).onValidationDone(anyBoolean(), eq(subId1));
     }
 
-    private void assertNetworkRecentlyValidated(int subId, boolean shouldBeRecentlyValidated) {
+    private void assertNetworkRecentlyValidated(int subId, boolean expectRecentlyValidated) {
         // Start validation and send network available callback.
         resetStates();
         mValidatorUT.validate(subId, 1000, true, mCallback);
         mValidatorUT.mNetworkCallback.onAvailable(new Network(1000));
 
-        if (shouldBeRecentlyValidated) {
+        if (expectRecentlyValidated) {
             assertValidationResult(subId, true);
         } else {
             assertInValidation(subId);
@@ -502,5 +502,154 @@ public class CellularNetworkValidatorTest extends TelephonyTest {
         PersistableBundle bundle = carrierConfigManager.getConfigForSubId(anyInt());
         bundle.putLong(CarrierConfigManager.KEY_DATA_SWITCH_VALIDATION_MIN_INTERVAL_MILLIS_LONG,
                 ttl);
+    }
+
+    @Test
+    @SmallTest
+    public void testNetworkCachingNonLte() {
+        int timeout = 1000;
+        int subId = 1;
+        android.telephony.CellIdentity mockCellId = mock(android.telephony.CellIdentity.class);
+        doReturn("mock_non_lte_global_id").when(mockCellId).getGlobalCellId();
+
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setCellIdentity(mockCellId)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Validate subId.
+        assertNetworkRecentlyValidated(subId, /* expectRecentlyValidated= */ false);
+
+        mValidatorUT.validate(subId, timeout, /* requireTestPass= */ true, mCallback);
+        mValidatorUT.mNetworkCallback.onCapabilitiesChanged(null, new NetworkCapabilities()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+
+        // release the request
+        moveTimeForward(CLEANUP_VALIDATION_TIMEOUT);
+        processAllMessages();
+        assertNetworkRecentlyValidated(subId, /* expectRecentlyValidated= */ true);
+    }
+
+    @Test
+    @SmallTest
+    public void testNetworkCachingIdentityChange() {
+        int timeout = 1000;
+        int subId = 1;
+        android.telephony.CellIdentity mockCellId1 = mock(android.telephony.CellIdentity.class);
+        doReturn("global_id_1").when(mockCellId1).getGlobalCellId();
+
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setCellIdentity(mockCellId1)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Validate subId with cell 1
+        assertNetworkRecentlyValidated(subId, /* expectRecentlyValidated= */ false);
+        mValidatorUT.validate(subId, timeout, /* requireTestPass= */ true, mCallback);
+        mValidatorUT.mNetworkCallback.onCapabilitiesChanged(null, new NetworkCapabilities()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+        moveTimeForward(CLEANUP_VALIDATION_TIMEOUT);
+        processAllMessages();
+
+        assertNetworkRecentlyValidated(subId, /* expectRecentlyValidated= */ true);
+
+        // Change reg state to a different cell ID
+        android.telephony.CellIdentity mockCellId2 = mock(android.telephony.CellIdentity.class);
+        doReturn("global_id_2").when(mockCellId2).getGlobalCellId();
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setCellIdentity(mockCellId2)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Should NOT skip validation
+        assertNetworkRecentlyValidated(subId, /* expectRecentlyValidated= */ false);
+    }
+
+    @Test
+    @SmallTest
+    public void testNetworkCachingDifferentSubIdsDistinct() {
+        int timeout = 1000;
+        int subId1 = 1;
+        int subId2 = 2;
+
+        // Ensure getPhone works for both subIds by mocking getPhoneId
+        doReturn(0).when(mSubscriptionManagerService).getPhoneId(subId1);
+        doReturn(0).when(mSubscriptionManagerService).getPhoneId(subId2);
+
+        android.telephony.CellIdentity mockCellId = mock(android.telephony.CellIdentity.class);
+        doReturn("global_id_shared").when(mockCellId).getGlobalCellId();
+
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setCellIdentity(mockCellId)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Validate sub 1
+        assertNetworkRecentlyValidated(subId1, /* expectRecentlyValidated= */ false);
+        mValidatorUT.validate(subId1, timeout, /* requireTestPass= */ true, mCallback);
+        mValidatorUT.mNetworkCallback.onCapabilitiesChanged(null, new NetworkCapabilities()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+        moveTimeForward(CLEANUP_VALIDATION_TIMEOUT);
+        processAllMessages();
+
+        // sub 1 should be cached
+        assertNetworkRecentlyValidated(subId1, /* expectRecentlyValidated= */ true);
+
+        // sub 2 should NOT be cached, even though the cell identity is identical,
+        // because the cache key must be distinct per subId.
+        assertNetworkRecentlyValidated(subId2, /* expectRecentlyValidated= */ false);
+
+        // Validate sub 2 now
+        mValidatorUT.validate(subId2, timeout, /* requireTestPass= */ true, mCallback);
+        mValidatorUT.mNetworkCallback.onCapabilitiesChanged(null, new NetworkCapabilities()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+        moveTimeForward(CLEANUP_VALIDATION_TIMEOUT);
+        processAllMessages();
+
+        // Both should now be cached without invalidating each other
+        assertNetworkRecentlyValidated(subId1, /* expectRecentlyValidated= */ true);
+        assertNetworkRecentlyValidated(subId2, /* expectRecentlyValidated= */ true);
+    }
+
+    @Test
+    @SmallTest
+    public void testNetworkCaching_nullGlobalCellId_doesNotCache() {
+        int timeout = 1000;
+        int subId = 1;
+
+        android.telephony.CellIdentity mockCellId = mock(android.telephony.CellIdentity.class);
+        doReturn(null).when(mockCellId).getGlobalCellId();
+
+        mNetworkRegistrationInfo = new NetworkRegistrationInfo.Builder()
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setCellIdentity(mockCellId)
+                .build();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Initial validation check
+        assertNetworkRecentlyValidated(subId, /* expectRecentlyValidated= */ false);
+
+        mValidatorUT.validate(subId, timeout, /* requireTestPass= */ true, mCallback);
+        mValidatorUT.mNetworkCallback.onCapabilitiesChanged(null, new NetworkCapabilities()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED));
+        moveTimeForward(CLEANUP_VALIDATION_TIMEOUT);
+        processAllMessages();
+
+        // Since globalCellId is null, caching should have aborted, and cache remains empty.
+        assertNetworkRecentlyValidated(subId, /* expectRecentlyValidated= */ false);
     }
 }
