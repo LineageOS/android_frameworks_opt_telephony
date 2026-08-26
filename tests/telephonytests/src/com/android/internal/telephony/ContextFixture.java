@@ -406,6 +406,8 @@ public class ContextFixture implements TestFixture<Context> {
                 return Context.SATELLITE_SERVICE;
             } else if (serviceClass == android.hardware.devicestate.DeviceStateManager.class) {
                 return Context.DEVICE_STATE_SERVICE;
+            } else if (serviceClass == WifiManager.class) {
+                return Context.WIFI_SERVICE;
             }
             return super.getSystemServiceName(serviceClass);
         }

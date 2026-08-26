@@ -5172,7 +5172,7 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                     if (!imsCall.isWifiCall()) {
                         // Call did not handover to wifi, notify of handover failure.
                         ImsPhoneConnection conn = findConnection(imsCall);
-                        if (conn != null) {
+                        if (conn != null && isWifiConnected()) {
                             Rlog.i(LOG_TAG, "handoverCheck: handover failed.");
                             conn.onHandoverToWifiFailed();
                         }
