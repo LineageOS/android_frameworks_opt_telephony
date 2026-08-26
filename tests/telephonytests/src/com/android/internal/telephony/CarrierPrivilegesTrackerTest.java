@@ -21,6 +21,7 @@ import static android.telephony.CarrierConfigManager.KEY_CARRIER_CERTIFICATE_STR
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_CONFIG_APPLIED_BOOL;
 import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 import static android.telephony.TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS;
+import static android.telephony.TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS;
 import static android.telephony.TelephonyManager.CARRIER_PRIVILEGE_STATUS_RULES_NOT_LOADED;
 import static android.telephony.TelephonyManager.EXTRA_SIM_STATE;
 import static android.telephony.TelephonyManager.SIM_STATE_ABSENT;
@@ -30,6 +31,7 @@ import static android.telephony.TelephonyManager.SIM_STATE_READY;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -50,13 +52,18 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.pm.UserInfo;
+import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.PersistableBundle;
 import android.os.Process;
 import android.os.UserHandle;
+import android.provider.Telephony;
 import android.service.carrier.CarrierService;
 import android.telephony.CarrierConfigManager;
+import android.test.mock.MockContentProvider;
+import android.test.mock.MockContentResolver;
 import android.telephony.TelephonyManager;
 import android.telephony.UiccAccessRule;
 import android.testing.AndroidTestingRunner;
@@ -134,6 +141,7 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
     private PersistableBundle mCarrierConfigs;
     private CarrierPrivilegesTracker mCarrierPrivilegesTracker;
     private CarrierConfigManager.CarrierConfigChangeListener mCarrierConfigChangeListener;
+    private FakeCarrierPrivilegesProvider mFakeCarrierPrivilegesProvider;
 
     @Before
     public void setUp() throws Exception {
@@ -142,6 +150,10 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
 
         when(mPhone.getPhoneId()).thenReturn(PHONE_ID);
         when(mPhone.getSubId()).thenReturn(SUB_ID);
+
+        mFakeCarrierPrivilegesProvider = new FakeCarrierPrivilegesProvider();
+        ((MockContentResolver) mContext.getContentResolver()).addProvider(
+                Telephony.CarrierPrivileges.AUTHORITY, mFakeCarrierPrivilegesProvider);
 
         mCarrierConfigs = new PersistableBundle();
 
@@ -1286,6 +1298,232 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
             resolveInfo.serviceInfo = mServiceInfo;
             resolveInfo.providerInfo = mProviderInfo;
             return resolveInfo;
+        }
+    }
+
+    @Test
+    public void testCarrierPrivilegeSegmentationDisabled_throwsException() throws Exception {
+        when(mFeatureFlags.carrierPrivilegeSegmentation()).thenReturn(false);
+        mCarrierPrivilegesTracker = createCarrierPrivilegesTracker();
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_1, 1));
+    }
+
+    @Test
+    public void testGetCarrierPrivilegeStatusForPackageAndUid_withSegmentation() throws Exception {
+        when(mFeatureFlags.carrierPrivilegeSegmentation()).thenReturn(true);
+
+        MatrixCursor cursor =
+                new MatrixCursor(
+                        new String[] {
+                            Telephony.CarrierPrivileges.COLUMN_PACKAGE_NAME,
+                            Telephony.CarrierPrivileges.COLUMN_CERTIFICATE_HASH,
+                            Telephony.CarrierPrivileges.COLUMN_ALLOWED_SEGMENTS
+                        });
+        cursor.addRow(
+                new Object[] {
+                    PACKAGE_1, IccUtils.hexStringToBytes(getHash(CERT_1)), "[1, 2]"
+                });
+        mFakeCarrierPrivilegesProvider.setCursor(cursor);
+
+        setupInstalledPackages(
+                new PackageCertInfo(PACKAGE_1, CERT_1, USER_1, UID_1),
+                new PackageCertInfo(PACKAGE_2, CERT_2, USER_1, UID_2));
+        mCarrierPrivilegesTracker = createCarrierPrivilegesTracker();
+
+        // Verify package status for PACKAGE_1 (has segment access 1 & 2, but no full privileges)
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 2));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 3));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_2, 1));
+
+        // Verify UID status for UID_1
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_1));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_1, 1));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_1, 2));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_1, 3));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_2, 1));
+    }
+
+    @Test
+    public void testGetCarrierPrivilegeStatusForPackageAndUid_fullPrivilegeSupercedesSegment()
+            throws Exception {
+        when(mFeatureFlags.carrierPrivilegeSegmentation()).thenReturn(true);
+
+        setupCarrierConfigRules(carrierConfigRuleString(getHash(CERT_1)));
+        setupInstalledPackages(new PackageCertInfo(PACKAGE_1, CERT_1, USER_1, UID_1));
+        mCarrierPrivilegesTracker = createCarrierPrivilegesTracker();
+
+        // PACKAGE_1 has full carrier privileges, so any segment check should return HAS_ACCESS
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 99));
+
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_1));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_1, 1));
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForUid(UID_1, 99));
+    }
+
+    @Test
+    public void testCarrierSegmentsUpdated() throws Exception {
+        when(mFeatureFlags.carrierPrivilegeSegmentation()).thenReturn(true);
+
+        setupInstalledPackages(new PackageCertInfo(PACKAGE_1, CERT_1, USER_1, UID_1));
+        mCarrierPrivilegesTracker = createCarrierPrivilegesTracker();
+
+        // Initially no segment rules
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+
+        // Update provider cursor with segment rules
+        MatrixCursor cursor =
+                new MatrixCursor(
+                        new String[] {
+                            Telephony.CarrierPrivileges.COLUMN_PACKAGE_NAME,
+                            Telephony.CarrierPrivileges.COLUMN_CERTIFICATE_HASH,
+                            Telephony.CarrierPrivileges.COLUMN_ALLOWED_SEGMENTS
+                        });
+        cursor.addRow(
+                new Object[] {
+                    PACKAGE_1, IccUtils.hexStringToBytes(getHash(CERT_1)), "[1]"
+                });
+        mFakeCarrierPrivilegesProvider.setCursor(cursor);
+
+        // Notify content observer of change
+        mCarrierPrivilegesTracker
+                .getContentObserver()
+                .dispatchChange(false, Telephony.CarrierPrivileges.CONTENT_URI);
+        mTestableLooper.processAllMessages();
+
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+    }
+
+    @Test
+    public void testCarrierConfigUpdated_withSegmentation_refreshesSegmentedRules()
+            throws Exception {
+        when(mFeatureFlags.carrierPrivilegeSegmentation()).thenReturn(true);
+
+        setupInstalledPackages(new PackageCertInfo(PACKAGE_1, CERT_1, USER_1, UID_1));
+        mCarrierPrivilegesTracker = createCarrierPrivilegesTracker();
+
+        // Initially no segment rules
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+
+        // Update provider cursor with segment rules
+        MatrixCursor cursor =
+                new MatrixCursor(
+                        new String[] {
+                            Telephony.CarrierPrivileges.COLUMN_PACKAGE_NAME,
+                            Telephony.CarrierPrivileges.COLUMN_CERTIFICATE_HASH,
+                            Telephony.CarrierPrivileges.COLUMN_ALLOWED_SEGMENTS
+                        });
+        cursor.addRow(
+                new Object[] {
+                    PACKAGE_1, IccUtils.hexStringToBytes(getHash(CERT_1)), "[1]"
+                });
+        mFakeCarrierPrivilegesProvider.setCursor(cursor);
+
+        // Send CarrierConfig change to refresh segmented rules
+        sendCarrierConfigChanged(SUB_ID, PHONE_ID);
+        mTestableLooper.processAllMessages();
+
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+    }
+
+    @Test
+    public void testCarrierConfigUpdated_withSegmentation_clearsSegmentedRulesOnSimRemoval()
+            throws Exception {
+        when(mFeatureFlags.carrierPrivilegeSegmentation()).thenReturn(true);
+
+        MatrixCursor cursor =
+                new MatrixCursor(
+                        new String[] {
+                            Telephony.CarrierPrivileges.COLUMN_PACKAGE_NAME,
+                            Telephony.CarrierPrivileges.COLUMN_CERTIFICATE_HASH,
+                            Telephony.CarrierPrivileges.COLUMN_ALLOWED_SEGMENTS
+                        });
+        cursor.addRow(
+                new Object[] {
+                    PACKAGE_1, IccUtils.hexStringToBytes(getHash(CERT_1)), "[1]"
+                });
+        mFakeCarrierPrivilegesProvider.setCursor(cursor);
+
+        setupInstalledPackages(new PackageCertInfo(PACKAGE_1, CERT_1, USER_1, UID_1));
+        mCarrierPrivilegesTracker = createCarrierPrivilegesTracker();
+
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_HAS_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+
+        // SIM removed -> INVALID_SUBSCRIPTION_ID
+        sendCarrierConfigChanged(INVALID_SUBSCRIPTION_ID, PHONE_ID);
+        mTestableLooper.processAllMessages();
+
+        assertEquals(
+                CARRIER_PRIVILEGE_STATUS_NO_ACCESS,
+                mCarrierPrivilegesTracker.getCarrierPrivilegeStatusForPackage(PACKAGE_1, 1));
+    }
+
+    private static class FakeCarrierPrivilegesProvider extends MockContentProvider {
+        private MatrixCursor mCursor;
+
+        public void setCursor(MatrixCursor cursor) {
+            mCursor = cursor;
+        }
+
+        @Override
+        public Cursor query(
+                Uri uri,
+                String[] projection,
+                String selection,
+                String[] selectionArgs,
+                String sortOrder) {
+            return mCursor;
         }
     }
 }
