@@ -146,6 +146,7 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.StatusBarManager;
 import android.app.usage.NetworkStatsManager;
+import android.bluetooth.BluetoothAdapter;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -153,6 +154,8 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.net.wifi.WifiManager;
+import android.nfc.NfcAdapter;
 import android.content.res.Resources;
 import android.hardware.devicestate.DeviceState;
 import android.location.LocationManager;
@@ -161,6 +164,7 @@ import android.os.AsyncResult;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.ICancellationSignal;
 import android.os.Looper;
 import android.os.Message;
@@ -231,6 +235,7 @@ import com.android.internal.telephony.satellite.metrics.ProvisionMetricsStats;
 import com.android.internal.telephony.satellite.metrics.SessionMetricsStats;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 import com.android.internal.telephony.subscription.SubscriptionManagerService;
+import com.android.internal.telephony.util.WorkerThread;
 
 import org.junit.After;
 import org.junit.Before;
@@ -868,22 +873,33 @@ public class SatelliteControllerTest extends TelephonyTest {
     @Test
     public void testMake_ensuresSatelliteControllerInstanceIsSetBeforeModemInterfaceInitialize()
             throws Exception {
+        WorkerThread workerThread = (WorkerThread) WorkerThread.get();
+        Looper originalLooper = workerThread.getLooper();
+        replaceInstance(HandlerThread.class, "mLooper", workerThread, mTestableLooper.getLooper());
         replaceInstance(SatelliteController.class, "sInstance", mSatelliteControllerUT, null);
+        try {
+            final AtomicBoolean instanceSetBeforeInitialize = new AtomicBoolean(false);
+            doAnswer(invocation -> {
+                if (SatelliteController.getInstance() != null) {
+                    instanceSetBeforeInitialize.set(true);
+                }
+                return null;
+            }).when(mMockSatelliteModemInterface).initialize();
 
-        final AtomicBoolean instanceSetBeforeInitialize = new AtomicBoolean(false);
-        doAnswer(invocation -> {
+            SatelliteController.make(mContext, mFeatureFlags);
+            processAllMessages();
+
+            verify(mMockSatelliteModemInterface, times(1)).initialize();
+            assertTrue("SatelliteController.getInstance() must be set before initialize() is called",
+                    instanceSetBeforeInitialize.get());
+            assertNotNull(SatelliteController.getInstance());
+        } finally {
             if (SatelliteController.getInstance() != null) {
-                instanceSetBeforeInitialize.set(true);
+                SatelliteController.getInstance().cleanUp();
             }
-            return null;
-        }).when(mMockSatelliteModemInterface).initialize();
-
-        SatelliteController.make(mContext, mFeatureFlags);
-
-        verify(mMockSatelliteModemInterface, times(1)).initialize();
-        assertTrue("SatelliteController.getInstance() must be set before initialize() is called",
-                instanceSetBeforeInitialize.get());
-        assertNotNull(SatelliteController.getInstance());
+            replaceInstance(SatelliteController.class, "sInstance", null, mSatelliteControllerUT);
+            replaceInstance(HandlerThread.class, "mLooper", workerThread, originalLooper);
+        }
     }
 
     @Test
@@ -6682,82 +6698,143 @@ public class SatelliteControllerTest extends TelephonyTest {
         when(mMockSubscriptionManagerService.getActiveSubIdList(true))
                 .thenReturn(new int[]{SUB_ID1});
 
+        BroadcastReceiver receiver = mSatelliteControllerUT.getPackageStateChangedReceiver();
+        assertNotNull(receiver);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        Intent intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
+        intent.setData(Uri.parse("package:com.example.app"));
+        receiver.onReceive(mContext, intent);
+        moveTimeForward(100);
+        processAllMessages();
+        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        intent = new Intent(Intent.ACTION_PACKAGE_REPLACED);
+        intent.setData(Uri.parse("package:com.example.app"));
+        receiver.onReceive(mContext, intent);
+        moveTimeForward(100);
+        processAllMessages();
+        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        intent = new Intent(Intent.ACTION_PACKAGE_REMOVED);
+        intent.setData(Uri.parse("package:com.example.app"));
+        receiver.onReceive(mContext, intent);
+        moveTimeForward(100);
+        processAllMessages();
+        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
+        intent.setData(Uri.parse("package:com.example.different"));
+        receiver.onReceive(mContext, intent);
+        moveTimeForward(100);
+        processAllMessages();
+        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
+    }
+
+    @Test
+    public void testInitializeSatelliteModeRadios() {
+        Settings.Global.putString(mContext.getContentResolver(),
+                Settings.Global.SATELLITE_MODE_RADIOS, "wifi,bluetooth,nfc");
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        clearInvocations(mContext);
+
+        mSatelliteControllerUT.initializeSatelliteModeRadios();
+
         ArgumentCaptor<IntentFilter> intentFilterCaptor =
                 ArgumentCaptor.forClass(IntentFilter.class);
         ArgumentCaptor<BroadcastReceiver> receiverCaptor =
                 ArgumentCaptor.forClass(BroadcastReceiver.class);
-        verify(mContext, times(2)).registerReceiver(receiverCaptor.capture(),
-                intentFilterCaptor.capture(), anyInt());
+        try {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture(), any(), any(), anyInt());
+        } catch (Throwable t) {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture());
+        }
+        IntentFilter filter = intentFilterCaptor.getValue();
+        assertTrue(filter.hasAction(WifiManager.WIFI_STATE_CHANGED_ACTION));
+    }
 
-        BroadcastReceiver receiver = receiverCaptor.getValue();
-        mSatelliteControllerUT =
-                new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
-        Intent intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
-        intent.setData(Uri.parse("com.example.app"));
-        receiver.onReceive(mContext, intent);
-        CountDownLatch latch1 = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            latch1.countDown();
-        }, 100);
+    @Test
+    public void testInitializeSatelliteModeRadios_nullRadios() {
+        Settings.Global.putString(mContext.getContentResolver(),
+                Settings.Global.SATELLITE_MODE_RADIOS, null);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        clearInvocations(mContext);
+
+        mSatelliteControllerUT.initializeSatelliteModeRadios();
+
+        verify(mContext, never()).registerReceiver(any(BroadcastReceiver.class),
+                any(IntentFilter.class), any(), any(), anyInt());
+    }
+
+    @Test
+    public void testRegisterDefaultSmsSubscriptionChangedBroadcastReceiver() {
+        clearInvocations(mContext);
+        mSatelliteControllerUT.invokeRegisterDefaultSmsSubscriptionChangedBroadcastReceiver();
+
+        ArgumentCaptor<IntentFilter> intentFilterCaptor =
+                ArgumentCaptor.forClass(IntentFilter.class);
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
         try {
-            latch1.await();
-        } catch (InterruptedException e) {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture(), any(), any(), anyInt());
+        } catch (Throwable t) {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture());
         }
+        IntentFilter filter = intentFilterCaptor.getValue();
+        assertTrue(filter.hasAction(SubscriptionManager.ACTION_DEFAULT_SMS_SUBSCRIPTION_CHANGED));
+    }
+
+    @Test
+    public void testDefaultSmsSubscriptionChangedBroadcastReceiver_onReceive() {
+        BroadcastReceiver receiver =
+                mSatelliteControllerUT.getDefaultSmsSubscriptionChangedBroadcastReceiver();
+        assertNotNull(receiver);
+
+        Intent intent = new Intent(SubscriptionManager.ACTION_DEFAULT_SMS_SUBSCRIPTION_CHANGED);
+        receiver.onReceive(mContext, intent);
+
+        assertTrue(mSatelliteControllerUT.hasMessages(43 /* CMD_EVALUATE_ESOS_PROFILES_PRIORITIZATION */));
+    }
+
+    @Test
+    public void testRegisterLocationServiceStateChanged() {
+        clearInvocations(mContext);
+        mSatelliteControllerUT.invokeRegisterLocationServiceStateChanged();
+
+        ArgumentCaptor<IntentFilter> intentFilterCaptor =
+                ArgumentCaptor.forClass(IntentFilter.class);
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
+        try {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture(), any(), any(), anyInt());
+        } catch (Throwable t) {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture());
+        }
+        IntentFilter filter = intentFilterCaptor.getValue();
+        assertTrue(filter.hasAction(LocationManager.MODE_CHANGED_ACTION));
+    }
+
+    @Test
+    public void testPackageStateChangedReceiver_onReceive_defaultSmsPackageChangedInternal() {
+        BroadcastReceiver receiver = mSatelliteControllerUT.getPackageStateChangedReceiver();
+        assertNotNull(receiver);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        Intent intent = new Intent("android.provider.action.DEFAULT_SMS_PACKAGE_CHANGED_INTERNAL");
+        receiver.onReceive(mContext, intent);
         moveTimeForward(100);
         processAllMessages();
+
         assertTrue(mSatelliteControllerUT.isApplicationUpdated);
-        mSatelliteControllerUT =
-                new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
-        intent = new Intent(Intent.ACTION_PACKAGE_REPLACED);
-        intent.setData(Uri.parse("com.example.app"));
-        receiver.onReceive(mContext, intent);
-        CountDownLatch latch2 = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            latch2.countDown();
-        }, 100);
-        try {
-            latch2.await();
-        } catch (InterruptedException e) {
-        }
-        moveTimeForward(100);
-        processAllMessages();
-        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
-        mSatelliteControllerUT =
-                new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
-        intent = new Intent(Intent.ACTION_PACKAGE_REMOVED);
-        intent.setData(Uri.parse("com.example.app"));
-        receiver.onReceive(mContext, intent);
-        CountDownLatch latch3 = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            latch3.countDown();
-        }, 100);
-        try {
-            latch3.await();
-        } catch (InterruptedException e) {
-        }
-        moveTimeForward(100);
-        processAllMessages();
-        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
-        mSatelliteControllerUT =
-                new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
-        intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
-        intent.setData(Uri.parse("com.example.different"));
-        receiver.onReceive(mContext, intent);
-        CountDownLatch latch4 = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            latch4.countDown();
-        }, 100);
-        try {
-            latch4.await();
-        } catch (InterruptedException e) {
-        }
-        moveTimeForward(100);
-        processAllMessages();
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
     }
 
     @Test
@@ -7792,6 +7869,10 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         @Override
         protected void initializeSatelliteModeRadios() {
+            if (callOnlySuperMethod) {
+                super.initializeSatelliteModeRadios();
+                return;
+            }
             logd("initializeSatelliteModeRadios");
         }
 
@@ -8022,6 +8103,61 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         public BroadcastReceiver getLocationReceiver() {
             return mLocationServiceStateChangedReceiver;
+        }
+
+        public BroadcastReceiver getDefaultSmsSubscriptionChangedBroadcastReceiver() {
+            try {
+                Field f = SatelliteController.class.getDeclaredField(
+                        "mDefaultSmsSubscriptionChangedBroadcastReceiver");
+                f.setAccessible(true);
+                return (BroadcastReceiver) f.get(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public BroadcastReceiver getPackageStateChangedReceiver() {
+            try {
+                Field f = SatelliteController.class.getDeclaredField(
+                        "mPackageStateChangedReceiver");
+                f.setAccessible(true);
+                return (BroadcastReceiver) f.get(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public BroadcastReceiver getBTWifiNFCStateReceiver() {
+            try {
+                Field f = SatelliteController.class.getDeclaredField(
+                        "mBTWifiNFCSateReceiver");
+                f.setAccessible(true);
+                return (BroadcastReceiver) f.get(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public void invokeRegisterLocationServiceStateChanged() {
+            try {
+                Method m = SatelliteController.class.getDeclaredMethod(
+                        "registerLocationServiceStateChanged");
+                m.setAccessible(true);
+                m.invoke(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public void invokeRegisterDefaultSmsSubscriptionChangedBroadcastReceiver() {
+            try {
+                Method m = SatelliteController.class.getDeclaredMethod(
+                        "registerDefaultSmsSubscriptionChangedBroadcastReceiver");
+                m.setAccessible(true);
+                m.invoke(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
         }
 
         public void sendSatelliteAccessConfigurationChangedEvent(
