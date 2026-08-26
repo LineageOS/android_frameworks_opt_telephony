@@ -245,7 +245,10 @@ public class CellularNetworkValidator {
     public synchronized void validate(int subId, long timeoutInMs,
             boolean requireTestPass, ValidationCallback callback) {
         // If it's already validating the same subscription, do nothing.
-        if (subId == mSubId) return;
+        if (subId == mSubId) {
+            logd("Received duplicate validation request for subId " + mSubId);
+            return;
+        }
 
         SubscriptionInfoInternal subInfo = SubscriptionManagerService.getInstance()
                 .getSubscriptionInfoInternal(subId);
@@ -292,6 +295,7 @@ public class CellularNetworkValidator {
         if (mNetworkCallback != null) {
             mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
         }
+        logd("Stopping validation on subId " + mSubId);
         mState = STATE_IDLE;
         mHandler.removeCallbacksAndMessages(null);
         mSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
@@ -331,13 +335,23 @@ public class CellularNetworkValidator {
 
     private synchronized void reportValidationResult(boolean passed, int subId) {
         // If the validation result is not for current subId, do nothing.
-        if (mSubId != subId) return;
+        if (mSubId != subId) {
+            logd(
+                    "reportValidationResult for subId that is not currently being validated: "
+                            + subId);
+            return;
+        }
 
         mHandler.removeCallbacksAndMessages(null);
 
         // Deal with the result only when state is still VALIDATING. This is to avoid
         // receiving multiple callbacks in queue.
         if (mState == STATE_VALIDATING) {
+            logd(
+                    "reportValidationResult: "
+                            + (passed ? "passed" : "failed")
+                            + " on subId "
+                            + subId);
             mValidationCallback.onValidationDone(passed, mSubId);
             mState = STATE_VALIDATED;
             boolean keepRequest = passed || !mRequireTestPass;
@@ -352,7 +366,12 @@ public class CellularNetworkValidator {
 
     private synchronized void reportNetworkAvailable(Network network, int subId) {
         // If the validation result is not for current subId, do nothing.
-        if (mSubId != subId) return;
+        if (mSubId != subId) {
+            logd(
+                    "reportNetworkAvailable for subId that is not currently being validated: "
+                            + subId);
+            return;
+        }
         mValidationCallback.onNetworkAvailable(network, subId);
     }
 
