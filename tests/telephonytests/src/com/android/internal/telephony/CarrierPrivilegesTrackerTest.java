@@ -16,7 +16,6 @@
 
 package com.android.internal.telephony;
 
-import static android.os.UserHandle.SYSTEM;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_CERTIFICATE_STRING_ARRAY;
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_CONFIG_APPLIED_BOOL;
 import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
@@ -136,7 +135,8 @@ public class CarrierPrivilegesTrackerTest extends TelephonyTest {
     private static final int PM_FLAGS =
             PackageManager.GET_SIGNING_CERTIFICATES
                     | PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
-                    | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS;
+                    | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
+                    | PackageManager.MATCH_ANY_USER;
 
     private PersistableBundle mCarrierConfigs;
     private CarrierPrivilegesTracker mCarrierPrivilegesTracker;
