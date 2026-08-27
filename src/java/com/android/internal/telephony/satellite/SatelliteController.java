@@ -5600,6 +5600,14 @@ public class SatelliteController extends Handler {
             }
         }
 
+        if (mSatelliteEntitlementStatusPerCarrier.computeIfAbsent(subId, k -> false)) {
+            removeAttachRestrictionForCarrier(subId,
+                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
+        } else {
+            addAttachRestrictionForCarrier(subId,
+                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
+        }
+
         if (isValidPlmnList(allowedPlmnList) && isValidPlmnList(barredPlmnList)) {
             mMergedPlmnListPerCarrier.remove(subId);
             mEntitlementPlmnListPerCarrier.put(subId, allowedPlmnList);
@@ -5621,14 +5629,6 @@ public class SatelliteController extends Handler {
         } else {
             loge("handleSatelliteEntitlementStatusUpdated: either invalid allowedPlmnList "
                     + "or invalid barredPlmnList");
-        }
-
-        if (mSatelliteEntitlementStatusPerCarrier.computeIfAbsent(subId, k -> false)) {
-            removeAttachRestrictionForCarrier(subId,
-                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
-        } else {
-            addAttachRestrictionForCarrier(subId,
-                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
         }
 
         if (mFeatureFlags.satelliteUpsell26q4()) {
@@ -6714,18 +6714,16 @@ public class SatelliteController extends Handler {
             plogd("updatePlmnListPerCarrier: entitlementPlmnList="
                     + String.join(",", entitlementPlmnList)
                     + " size=" + entitlementPlmnList.size());
-            if (!entitlementPlmnList.isEmpty()) {
-                mMergedPlmnListPerCarrier.put(subId, entitlementPlmnList);
-                plogd("mMergedPlmnListPerCarrier is updated by Entitlement");
-                mCarrierRoamingSatelliteControllerStats.reportConfigDataSource(subId,
-                        SatelliteConstants.CONFIG_DATA_SOURCE_ENTITLEMENT);
-                // update service data policy configured for the device
-                int dataPolicy = mapDataPolicyForMetrics(getSatelliteDataSupportMode(subId));
-                plogd("supported satellite data mode reported: " + dataPolicy);
-                mCarrierRoamingSatelliteControllerStats.reportServiceDataPolicy(
-                        subId, dataPolicy);
-                return;
-            }
+            mMergedPlmnListPerCarrier.put(subId, entitlementPlmnList);
+            plogd("mMergedPlmnListPerCarrier is updated by Entitlement");
+            mCarrierRoamingSatelliteControllerStats.reportConfigDataSource(subId,
+                    SatelliteConstants.CONFIG_DATA_SOURCE_ENTITLEMENT);
+            // update service data policy configured for the device
+            int dataPolicy = mapDataPolicyForMetrics(getSatelliteDataSupportMode(subId));
+            plogd("supported satellite data mode reported: " + dataPolicy);
+            mCarrierRoamingSatelliteControllerStats.reportServiceDataPolicy(
+                    subId, dataPolicy);
+            return;
         }
 
         SatelliteConfig satelliteConfig = getSatelliteConfig();

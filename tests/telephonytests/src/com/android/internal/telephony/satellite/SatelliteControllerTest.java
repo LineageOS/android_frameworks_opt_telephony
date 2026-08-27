@@ -2890,7 +2890,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testConfigureEmergencyAndDisasterPlmnsOnCarrierConfigChanged() {
+    public void testConfigureEmergencyAndDisasterPlmnsOnCarrierConfigChanged() throws Exception {
         logd("testConfigureEmergencyAndDisasterPlmnsOnCarrierConfigChanged");
         mSatelliteControllerUT.setCallOnlySuperMethod();
 
@@ -2916,6 +2916,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", supportedServices3);
         List<String> expectedCarrierPlmnList = Arrays.asList("00102", "00103");
         List<String> expectedAllSatellitePlmnList = new ArrayList<>(expectedCarrierPlmnList);
+        setEntitlementPlmnList(expectedCarrierPlmnList);
 
         mCarrierConfigBundle.putPersistableBundle(
                 CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
@@ -3038,7 +3039,9 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // Make sure the satellite is enabled for the carrier.
         logd("Trigger satellite entitlement status updated");
-        mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
+        List<String> allowedPlmnList = new ArrayList<>(expectedCarrierPlmnList);
+        allowedPlmnList.addAll(expectedDisasterPlmnList);
+        mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, allowedPlmnList,
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
                 new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
@@ -4144,17 +4147,17 @@ public class SatelliteControllerTest extends TelephonyTest {
                 overlayConfigPlmnList, barredPlmnList, false);
 
         // If the entitlement plmn list is empty and the overlay config plmn list and the carrier
-        // plmn list are available, verify passing to the modem.
+        // plmn list are available, verify not falling back to carrier plmn list.
         reset(mMockSatelliteModemInterface);
         reset(mPhone);
         entitlementPlmnList = new ArrayList<>();
-        mergedPlmnList = carrierConfigPlmnList;
+        mergedPlmnList = entitlementPlmnList;
         verifyPassingToModemAfterQueryCompleted(entitlementPlmnList, mergedPlmnList,
                 overlayConfigPlmnList, barredPlmnList, false);
 
 
         // If the entitlement plmn list is empty and the overlay config plmn list, the carrier
-        // plmn list and the barred plmn list are available, verify passing to the modem.
+        // plmn list and the barred plmn list are available, verify not falling back.
         reset(mMockSatelliteModemInterface);
         reset(mPhone);
         barredPlmnList = Arrays.stream(new String[]{"00105", "00107"}).toList();
@@ -4162,11 +4165,11 @@ public class SatelliteControllerTest extends TelephonyTest {
                 overlayConfigPlmnList, barredPlmnList, false);
 
         // If the entitlement plmn list is null and the overlay config plmn list and the carrier
-        // plmn list are available, verify passing to the modem.
+        // plmn list are available, verify not passing to the modem.
         reset(mMockSatelliteModemInterface);
         reset(mPhone);
         entitlementPlmnList = null;
-        mergedPlmnList = carrierConfigPlmnList;
+        mergedPlmnList = new ArrayList<>();
         verifyPassingToModemAfterQueryCompleted(entitlementPlmnList, mergedPlmnList,
                 overlayConfigPlmnList, barredPlmnList, false);
 
@@ -4213,6 +4216,36 @@ public class SatelliteControllerTest extends TelephonyTest {
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
+    }
+
+    @Test
+    public void testUpdatePlmnListPerCarrier_entitlementSupported_emptyAllowedList() throws Exception {
+        logd("testUpdatePlmnListPerCarrier_entitlementSupported_emptyAllowedList");
+        mCarrierConfigBundle.putBoolean(
+                KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, true);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+
+        ConcurrentHashMap<Integer, Map<String, Set<Integer>>>
+                satelliteServicesSupportedByCarriers = new ConcurrentHashMap<>();
+        List<String> carrierConfigPlmnList = Arrays.asList("44055");
+        Map<String, Set<Integer>> plmnAndService = new HashMap<>();
+        plmnAndService.put(carrierConfigPlmnList.get(0), new HashSet<>(Arrays.asList(2, 3)));
+        satelliteServicesSupportedByCarriers.put(SUB_ID, plmnAndService);
+        replaceInstance(SatelliteController.class,
+                "mSatelliteServicesSupportedByCarriersFromConfig",
+                mSatelliteControllerUT, satelliteServicesSupportedByCarriers);
+
+        // Entitlement returns empty allowed list and barred list containing 44055
+        List<String> entitlementPlmnList = new ArrayList<>();
+        List<String> barredPlmnList = Arrays.asList("44055");
+        mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
+                entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
+        processAllMessages();
+
+        List<String> plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
+        assertTrue(plmnListPerCarrier.isEmpty());
     }
 
     private void verifyPassingToModemAfterQueryCompleted(List<String> entitlementPlmnList,
@@ -4406,7 +4439,8 @@ public class SatelliteControllerTest extends TelephonyTest {
         plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
         assertEquals(new ArrayList<>(), plmnListPerCarrier.stream().sorted().toList());
 
-        // Verify whether the carrier config plmn list is returned with conditions below
+        // Verify whether an empty list is returned when entitlement is supported and
+        // entitlement plmn list is empty
         // the entitlement plmn list : empty
         // the config data plmn list : empty
         // the carrier config plmn list : exist
@@ -4415,10 +4449,10 @@ public class SatelliteControllerTest extends TelephonyTest {
         setCarrierConfigDataPlmnList(Arrays.asList("00101", "00102", "00104"));
         invokeCarrierConfigChanged();
         plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
-        assertEquals(Arrays.asList("00101", "00102", "00104").stream().sorted().toList(),
-                plmnListPerCarrier.stream().sorted().toList());
+        assertEquals(new ArrayList<>(), plmnListPerCarrier.stream().sorted().toList());
 
-        // Verify whether config data plmn list is returned with conditions below
+        // Verify whether an empty list is returned when entitlement is supported and
+        // entitlement plmn list is empty
         // the entitlement plmn list : empty
         // the config data plmn list : exist
         // the carrier config plmn list : exist
@@ -4427,8 +4461,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         setCarrierConfigDataPlmnList(Arrays.asList("00101", "00102", "00104"));
         invokeCarrierConfigChanged();
         plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
-        assertEquals(Arrays.asList("11111", "22222", "33333").stream().sorted().toList(),
-                plmnListPerCarrier.stream().sorted().toList());
+        assertEquals(new ArrayList<>(), plmnListPerCarrier.stream().sorted().toList());
 
         // Verify whether the entitlement plmn list is returned with conditions below
         // the entitlement plmn list : exist
@@ -4440,6 +4473,26 @@ public class SatelliteControllerTest extends TelephonyTest {
         invokeCarrierConfigChanged();
         plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
         assertEquals(Arrays.asList("99090", "88080", "77070").stream().sorted().toList(),
+                plmnListPerCarrier.stream().sorted().toList());
+
+        // Verify fallback to carrier config when entitlement is not supported
+        mCarrierConfigBundle.putBoolean(
+                KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, false);
+        setEntitlementPlmnList(new ArrayList<>());
+        setConfigDataPlmnList(new ArrayList<>());
+        setCarrierConfigDataPlmnList(Arrays.asList("00101", "00102", "00104"));
+        invokeCarrierConfigChanged();
+        plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
+        assertEquals(Arrays.asList("00101", "00102", "00104").stream().sorted().toList(),
+                plmnListPerCarrier.stream().sorted().toList());
+
+        // Verify fallback to config data when entitlement is not supported
+        setEntitlementPlmnList(new ArrayList<>());
+        setConfigDataPlmnList(Arrays.asList("11111", "22222", "33333"));
+        setCarrierConfigDataPlmnList(Arrays.asList("00101", "00102", "00104"));
+        invokeCarrierConfigChanged();
+        plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
+        assertEquals(Arrays.asList("11111", "22222", "33333").stream().sorted().toList(),
                 plmnListPerCarrier.stream().sorted().toList());
     }
 
@@ -4600,8 +4653,8 @@ public class SatelliteControllerTest extends TelephonyTest {
                 mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID));
 
         // If the Satellite entitlement plmn list read from the DB is empty and carrier config
-        // plmn list is valid, check whether valid carrier config plmn list is returned when
-        // calling getSatellitePlmnsForCarrier before the entitlement query.
+        // plmn list is valid, check whether an empty list is returned when calling
+        // getSatellitePlmnsForCarrier before the entitlement query since entitlement is supported.
         replaceInstance(SatelliteController.class, "mEntitlementPlmnListPerCarrier",
                 mSatelliteControllerUT, new ConcurrentHashMap<>());
         doReturn(new ArrayList<>()).when(
@@ -4614,9 +4667,8 @@ public class SatelliteControllerTest extends TelephonyTest {
         }
         processAllMessages();
 
-        assertEquals(carrierConfigPlmnList.stream().sorted().toList(),
-                mSatelliteControllerUT.getSatellitePlmnsForCarrier(
-                        SUB_ID).stream().sorted().toList());
+        assertEquals(new ArrayList<>(),
+                mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID));
     }
 
     @Test
