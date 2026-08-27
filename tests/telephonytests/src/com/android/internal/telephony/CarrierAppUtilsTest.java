@@ -92,7 +92,19 @@ public class CarrierAppUtilsTest {
                 Mockito.any(UserHandle.class))).thenReturn(mContext);
         Mockito.when(mContext.getPackageManager()).thenReturn(mPackageManager);
         Mockito.when(mContext.getPackageName()).thenReturn(CALLING_PACKAGE);
-        // Placeholder, cannot mock final PermissionManager
+
+        android.permission.ILegacyPermissionManager mockLegacyPermissionManager =
+                Mockito.mock(android.permission.ILegacyPermissionManager.class);
+        android.permission.LegacyPermissionManager legacyPermissionManager =
+                new android.permission.LegacyPermissionManager(mockLegacyPermissionManager);
+        Mockito.when(mContext.getSystemService(Context.LEGACY_PERMISSION_SERVICE))
+                .thenReturn(legacyPermissionManager);
+
+        android.app.AppOpsManager appOpsManager = Mockito.mock(android.app.AppOpsManager.class);
+        Mockito.when(mContext.getSystemServiceName(android.app.AppOpsManager.class))
+                .thenReturn(Context.APP_OPS_SERVICE);
+        Mockito.when(mContext.getSystemService(Context.APP_OPS_SERVICE))
+                .thenReturn(appOpsManager);
 
         mContentResolver = new MockContentResolver();
         mContentProvider = new SettingsMockContentProvider();
@@ -123,7 +135,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo("com.example.missing.app",
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY)).thenReturn(null);
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER)).thenReturn(null);
         ArraySet<String> systemCarrierAppsDisabledUntilUsed = new ArraySet<>();
         systemCarrierAppsDisabledUntilUsed.add("com.example.missing.app");
 
@@ -181,7 +194,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY)).thenReturn(appInfo);
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER)).thenReturn(appInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS);
 
@@ -208,7 +222,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY)).thenReturn(appInfo);
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER)).thenReturn(appInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS);
 
@@ -235,7 +250,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY)).thenReturn(appInfo);
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER)).thenReturn(appInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS);
 
@@ -260,7 +276,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY)).thenReturn(appInfo);
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER)).thenReturn(appInfo);
         Mockito.when(mPackageManager
                 .getApplicationEnabledSetting(Mockito.anyString()))
                 .thenReturn(PackageManager.COMPONENT_ENABLED_STATE_ENABLED);
@@ -291,7 +308,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY)).thenReturn(appInfo);
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER)).thenReturn(appInfo);
         Mockito.when(mPackageManager
                 .getApplicationEnabledSetting(Mockito.anyString()))
                 .thenReturn(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT);
@@ -329,7 +347,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -337,7 +356,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS);
@@ -370,7 +390,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -381,7 +402,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(null);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS);
@@ -414,7 +436,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -424,7 +447,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS);
@@ -454,7 +478,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -483,7 +508,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
 
         CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE,
@@ -510,7 +536,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -538,7 +565,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
 
         CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE,
@@ -565,7 +593,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -593,7 +622,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
 
         CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE,
@@ -622,7 +652,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -651,7 +682,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
 
         CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE,
@@ -682,7 +714,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -692,7 +725,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -727,7 +761,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -737,7 +772,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -774,7 +810,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -783,7 +820,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -824,7 +862,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -833,7 +872,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -873,7 +913,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -882,7 +923,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -924,7 +966,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -933,7 +976,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -974,7 +1018,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -983,7 +1028,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -1032,7 +1078,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -1041,7 +1088,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -1081,7 +1129,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -1090,7 +1139,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -1129,7 +1179,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         ApplicationInfo associatedAppInfo = new ApplicationInfo();
         associatedAppInfo.packageName = ASSOCIATED_APP;
@@ -1138,7 +1189,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(ASSOCIATED_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(associatedAppInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -1174,7 +1226,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
 
         CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE,
@@ -1206,7 +1259,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
 
         CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE,
@@ -1235,7 +1289,8 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
         Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
                 .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
@@ -1267,12 +1322,75 @@ public class CarrierAppUtilsTest {
         Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
                 PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
                         | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
-                        | PackageManager.MATCH_SYSTEM_ONLY))
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER))
                 .thenReturn(appInfo);
 
         CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE,
                 null /* telephonyManager */, mContentResolver, USER_ID, CARRIER_APPS,
                 ASSOCIATED_APPS, mContext);
+
+        Mockito.verify(mPackageManager).setSystemAppState(CARRIER_APP,
+                PackageManager.SYSTEM_APP_STATE_HIDDEN_UNTIL_INSTALLED_HIDDEN);
+        Mockito.verify(mPackageManager, Mockito.never()).setSystemAppState(Mockito.anyString(),
+                Mockito.eq(PackageManager.SYSTEM_APP_STATE_INSTALLED));
+        Mockito.verify(mPackageManager, Mockito.never()).setSystemAppState(Mockito.anyString(),
+                Mockito.eq(PackageManager.SYSTEM_APP_STATE_UNINSTALLED));
+    }
+
+    /**
+     * Carrier app is uninstalled for the target user but is present as a system package (queried
+     * with MATCH_ANY_USER). When carrier privileges are present, it should be enabled and marked
+     * as SYSTEM_APP_STATE_INSTALLED.
+     */
+    @Test @SmallTest
+    public void testDisableCarrierAppsUntilPrivileged_HasPrivileges_UninstalledForUser()
+            throws Exception {
+        ApplicationInfo appInfo = new ApplicationInfo();
+        appInfo.packageName = CARRIER_APP;
+        appInfo.flags |= ApplicationInfo.FLAG_SYSTEM;
+        Mockito.when(mPackageManager.getApplicationEnabledSetting(CARRIER_APP))
+                .thenReturn(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT);
+        Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
+                PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+                        | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER)).thenReturn(appInfo);
+        Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
+                .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS);
+
+        CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE, mTelephonyManager,
+                mContentResolver, USER_ID, CARRIER_APPS, ASSOCIATED_APPS, mContext);
+
+        Mockito.verify(mPackageManager).setSystemAppState(CARRIER_APP,
+                PackageManager.SYSTEM_APP_STATE_INSTALLED);
+        Mockito.verify(mPackageManager, Mockito.never()).setSystemAppState(Mockito.anyString(),
+                Mockito.eq(PackageManager.SYSTEM_APP_STATE_UNINSTALLED));
+    }
+
+    /**
+     * Carrier app is uninstalled for the target user but is present as a system package (queried
+     * with MATCH_ANY_USER). When carrier privileges are NOT present, it should be marked
+     * as SYSTEM_APP_STATE_HIDDEN_UNTIL_INSTALLED_HIDDEN.
+     */
+    @Test @SmallTest
+    public void testDisableCarrierAppsUntilPrivileged_NoPrivileges_UninstalledForUser()
+            throws Exception {
+        ApplicationInfo appInfo = new ApplicationInfo();
+        appInfo.packageName = CARRIER_APP;
+        appInfo.flags |= ApplicationInfo.FLAG_SYSTEM;
+        Mockito.when(mPackageManager.getApplicationEnabledSetting(CARRIER_APP))
+                .thenReturn(PackageManager.COMPONENT_ENABLED_STATE_DEFAULT);
+        Mockito.when(mPackageManager.getApplicationInfo(CARRIER_APP,
+                PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
+                        | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
+                        | PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_ANY_USER)).thenReturn(appInfo);
+        Mockito.when(mTelephonyManager.checkCarrierPrivilegesForPackageAnyPhone(CARRIER_APP))
+                .thenReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS);
+
+        CarrierAppUtils.disableCarrierAppsUntilPrivileged(CALLING_PACKAGE, mTelephonyManager,
+                mContentResolver, USER_ID, CARRIER_APPS, ASSOCIATED_APPS, mContext);
 
         Mockito.verify(mPackageManager).setSystemAppState(CARRIER_APP,
                 PackageManager.SYSTEM_APP_STATE_HIDDEN_UNTIL_INSTALLED_HIDDEN);
