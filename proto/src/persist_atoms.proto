@@ -333,6 +333,7 @@ message VoiceCallSession {
     optional bool supports_business_call_composer = 42;
     optional int32 call_composer_status = 43;
     optional int32 precise_call_state_on_setup = 44;
+    optional int32 telecom_telemetry_id = 45;
 
     // Internal use only
     optional int64 setup_begin_millis = 10001;

@@ -17,6 +17,8 @@
 package com.android.internal.telephony;
 
 import static junit.framework.Assert.assertEquals;
+import static junit.framework.Assert.assertFalse;
+import static junit.framework.Assert.assertNotNull;
 import static junit.framework.Assert.assertTrue;
 
 import static org.mockito.Mockito.mock;
@@ -38,6 +40,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
@@ -113,5 +116,53 @@ public class RadioInterfaceCapabilityControllerTest extends TelephonyTest {
 
         // Test for the capabilities
         assertEquals(0, capabilities.getCapabilities().size());
+    }
+
+    @Test
+    public void testGetCapabilitiesAsync_beforeSetup() throws Exception {
+        final RadioInterfaceCapabilityController capabilities =
+                new RadioInterfaceCapabilityController(mMockRadioConfig, mMockCommandsInterface,
+                        mTestableLooper.getLooper());
+
+        CompletableFuture<Set<String>> future = capabilities.getCapabilitiesAsync();
+        assertNotNull(future);
+        assertFalse(future.isDone());
+
+        final Set<String> capabilitySet = new HashSet<>();
+        capabilitySet.add(TelephonyManager.CAPABILITY_PHYSICAL_CHANNEL_CONFIG_1_6_SUPPORTED);
+        registerForRadioAvailable();
+        getHalDeviceCapabilities(capabilitySet);
+
+        assertTrue(future.isDone());
+        assertEquals(capabilitySet, future.get());
+    }
+
+    @Test
+    public void testGetCapabilitiesAsync_afterSetup() throws Exception {
+        final RadioInterfaceCapabilityController capabilities =
+                new RadioInterfaceCapabilityController(mMockRadioConfig, mMockCommandsInterface,
+                        mTestableLooper.getLooper());
+
+        final Set<String> capabilitySet = new HashSet<>();
+        capabilitySet.add(TelephonyManager.CAPABILITY_PHYSICAL_CHANNEL_CONFIG_1_6_SUPPORTED);
+        registerForRadioAvailable();
+        getHalDeviceCapabilities(capabilitySet);
+
+        CompletableFuture<Set<String>> future = capabilities.getCapabilitiesAsync();
+        assertNotNull(future);
+        assertTrue(future.isDone());
+        assertEquals(capabilitySet, future.get());
+    }
+
+    @Test
+    public void testGetCapabilitiesAsync_noRadioHal() throws Exception {
+        final RadioInterfaceCapabilityController capabilities =
+                new RadioInterfaceCapabilityController(mMockRadioConfig, null,
+                        mTestableLooper.getLooper());
+
+        CompletableFuture<Set<String>> future = capabilities.getCapabilitiesAsync();
+        assertNotNull(future);
+        assertTrue(future.isDone());
+        assertEquals(0, future.get().size());
     }
 }

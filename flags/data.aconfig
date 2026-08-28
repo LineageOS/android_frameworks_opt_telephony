@@ -239,3 +239,14 @@ flag {
   }
 }
 
+# OWNER=nagendranb TARGET=27Q1
+flag {
+  name: "async_radio_interface_capabilities_query"
+  namespace: "telephony"
+  description: "Asynchronously query radio interface capabilities in NetworkTypeController to avoid boot initialization race conditions."
+  bug: "545448080"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
