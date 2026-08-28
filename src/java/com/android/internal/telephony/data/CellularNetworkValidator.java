@@ -30,9 +30,6 @@ import android.net.TelephonyNetworkSpecifier;
 import android.os.Handler;
 import android.os.PersistableBundle;
 import android.telephony.CarrierConfigManager;
-import android.telephony.CellIdentity;
-import android.telephony.CellIdentityLte;
-import android.telephony.CellInfo;
 import android.telephony.NetworkRegistrationInfo;
 import android.telephony.SubscriptionManager;
 import android.util.Log;
@@ -159,18 +156,11 @@ public class CellularNetworkValidator {
 
             NetworkRegistrationInfo regInfo = phone.getServiceState().getNetworkRegistrationInfo(
                     DOMAIN_PS, TRANSPORT_TYPE_WWAN);
-            if (regInfo == null || regInfo.getCellIdentity() == null) return null;
+            if (regInfo == null
+                    || regInfo.getCellIdentity() == null
+                    || regInfo.getCellIdentity().getGlobalCellId() == null) return null;
 
-            CellIdentity cellIdentity = regInfo.getCellIdentity();
-            // TODO: add support for other technologies.
-            if (cellIdentity.getType() != CellInfo.TYPE_LTE
-                    || cellIdentity.getMccString() == null || cellIdentity.getMncString() == null
-                    || ((CellIdentityLte) cellIdentity).getTac() == CellInfo.UNAVAILABLE) {
-                return null;
-            }
-
-            return cellIdentity.getMccString() + cellIdentity.getMncString() + "_"
-                    + ((CellIdentityLte) cellIdentity).getTac() + "_" + subId;
+            return regInfo.getCellIdentity().getGlobalCellId() + "_" + subId;
         }
 
         private long getValidationCacheTtl(int subId) {
