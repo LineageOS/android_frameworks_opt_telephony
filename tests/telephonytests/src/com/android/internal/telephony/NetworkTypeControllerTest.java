@@ -66,6 +66,7 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
@@ -303,6 +304,67 @@ public class NetworkTypeControllerTest extends TelephonyTest {
         mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
         processAllMessages();
         assertEquals("not_restricted_rrc_idle", getCurrentState().getName());
+    }
+
+    @Test
+    public void testTransitionToCurrentStateIdle_capabilityLoadedLater() throws Exception {
+        doReturn(true).when(mFeatureFlags).asyncRadioInterfaceCapabilitiesQuery();
+        CompletableFuture<Boolean> capabilityFuture = new CompletableFuture<>();
+        doReturn(capabilityFuture).when(mPhone).isRadioInterfaceCapabilitySupportedAsync(
+                TelephonyManager.CAPABILITY_PHYSICAL_CHANNEL_CONFIG_1_6_SUPPORTED);
+        mNetworkTypeController =
+                new NetworkTypeController(mPhone, mDisplayInfoController, mFeatureFlags);
+        processAllMessages();
+        assertEquals("DefaultState", getCurrentState().getName());
+
+        doReturn(NetworkRegistrationInfo.NR_STATE_NOT_RESTRICTED).when(mServiceState).getNrState();
+        mNetworkTypeController.sendMessage(4 /* EVENT_PHYSICAL_LINK_STATUS_CHANGED */,
+                DataCallResponse.LINK_STATUS_ACTIVE);
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+        assertEquals("not_restricted_rrc_con", getCurrentState().getName());
+
+        // Empty physical channel config arrives indicating RRC idle,
+        // but capability was false at init so it cannot switch to idle
+        setPhysicalLinkStatus(false);
+        mNetworkTypeController.sendMessage(11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null,
+                        mPhone.getServiceStateTracker().getPhysicalChannelConfigList(), null));
+        processAllMessages();
+        assertEquals("not_restricted_rrc_con", getCurrentState().getName());
+
+        // Capability now becomes available via future
+        capabilityFuture.complete(true);
+        processAllMessages();
+        assertEquals("not_restricted_rrc_idle", getCurrentState().getName());
+    }
+
+    @Test
+    public void testTransitionToCurrentStateIdle_capabilityLoadedLater_flagDisabled()
+            throws Exception {
+        doReturn(false).when(mFeatureFlags).asyncRadioInterfaceCapabilitiesQuery();
+        doReturn(false).when(mTelephonyManager).isRadioInterfaceCapabilitySupported(
+                TelephonyManager.CAPABILITY_PHYSICAL_CHANNEL_CONFIG_1_6_SUPPORTED);
+        mNetworkTypeController =
+                new NetworkTypeController(mPhone, mDisplayInfoController, mFeatureFlags);
+        processAllMessages();
+        assertEquals("DefaultState", getCurrentState().getName());
+
+        doReturn(NetworkRegistrationInfo.NR_STATE_NOT_RESTRICTED).when(mServiceState).getNrState();
+        mNetworkTypeController.sendMessage(4 /* EVENT_PHYSICAL_LINK_STATUS_CHANGED */,
+                DataCallResponse.LINK_STATUS_ACTIVE);
+        mNetworkTypeController.sendMessage(3 /* EVENT_SERVICE_STATE_CHANGED */);
+        processAllMessages();
+        assertEquals("not_restricted_rrc_con", getCurrentState().getName());
+
+        // Empty physical channel config arrives indicating RRC idle
+        setPhysicalLinkStatus(false);
+        mNetworkTypeController.sendMessage(11 /* EVENT_PHYSICAL_CHANNEL_CONFIGS_CHANGED */,
+                new AsyncResult(null,
+                        mPhone.getServiceStateTracker().getPhysicalChannelConfigList(), null));
+        processAllMessages();
+        // Remains in not_restricted_rrc_con because flag is disabled
+        assertEquals("not_restricted_rrc_con", getCurrentState().getName());
     }
 
     @Test

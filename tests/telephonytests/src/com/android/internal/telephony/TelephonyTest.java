@@ -158,6 +158,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -750,6 +751,11 @@ public abstract class TelephonyTest {
         lenient().doReturn(1).when(mPhone2).getPhoneId();
         lenient().doReturn(true).when(mPhone).hasCalling();
         lenient().doReturn(true).when(mPhone2).hasCalling();
+        lenient().doAnswer(invocation -> {
+            String capability = invocation.getArgument(0);
+            return CompletableFuture.completedFuture(
+                    mTelephonyManager.isRadioInterfaceCapabilitySupported(capability));
+        }).when(mPhone).isRadioInterfaceCapabilitySupportedAsync(anyString());
 
         //mUiccController
         lenient().doReturn(mUiccCardApplication3gpp).when(mUiccController).getUiccCardApplication(
