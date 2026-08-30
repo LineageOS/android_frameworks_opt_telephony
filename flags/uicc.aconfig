@@ -161,3 +161,14 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=arunvoddu TARGET=27Q1
+flag {
+    name: "clean_up_stk_setup_events"
+    namespace: "telephony"
+    description: "Clear setup event settings and listeners in StkAppService on card absent, ICC refresh, and SIM count reduction."
+    bug: "527466004"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
