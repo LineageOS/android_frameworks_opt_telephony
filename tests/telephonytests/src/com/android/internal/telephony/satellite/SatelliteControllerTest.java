@@ -146,7 +146,6 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.StatusBarManager;
 import android.app.usage.NetworkStatsManager;
-import android.bluetooth.BluetoothAdapter;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -154,12 +153,11 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.net.wifi.WifiManager;
-import android.nfc.NfcAdapter;
 import android.content.res.Resources;
 import android.hardware.devicestate.DeviceState;
 import android.location.LocationManager;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.AsyncResult;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -6800,8 +6798,11 @@ public class SatelliteControllerTest extends TelephonyTest {
         ArgumentCaptor<BroadcastReceiver> receiverCaptor =
                 ArgumentCaptor.forClass(BroadcastReceiver.class);
         try {
+            ArgumentCaptor<Integer> flagsCaptor =
+                    ArgumentCaptor.forClass(Integer.class);
             verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
-                    intentFilterCaptor.capture(), any(), any(), anyInt());
+                    intentFilterCaptor.capture(), any(), any(), flagsCaptor.capture());
+            assertEquals(Context.RECEIVER_EXPORTED, (int) flagsCaptor.getValue());
         } catch (Throwable t) {
             verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
                     intentFilterCaptor.capture());
