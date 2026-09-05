@@ -1413,8 +1413,10 @@ public class SatelliteController extends Handler {
                 plogd("initializeSatelliteModeRadios: unregisterReceiver, e=" + e);
             }
 
+            // Must be exported to receive ACTION_STATE_CHANGED from Bluetooth (BLUETOOTH_UID)
+            // and ACTION_ADAPTER_STATE_CHANGED from NFC (NFC_UID). Both are protected broadcasts.
             mContext.registerReceiver(mBTWifiNFCSateReceiver, radioStateIntentFilter, null,
-                    this, Context.RECEIVER_NOT_EXPORTED);
+                    this, Context.RECEIVER_EXPORTED);
 
             if (satelliteModeRadios.contains(Settings.Global.RADIO_UWB)) {
                 UwbManager uwbManager = mContext.getSystemService(UwbManager.class);
