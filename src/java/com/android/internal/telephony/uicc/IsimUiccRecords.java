@@ -40,6 +40,7 @@ import java.io.PrintWriter;
 import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * @hide
@@ -71,6 +72,10 @@ public class IsimUiccRecords extends IccRecords implements IsimRecords {
 
     @NonNull
     private final FeatureFlags mFeatureFlags;
+    // Indicates that an ISIM refresh (app reset/init or file update) has occurred,
+    // and com.android.intent.isim_refresh must be broadcast once all ISIM EF records
+    // are fully reloaded in onAllRecordsLoaded().
+    private final AtomicBoolean mIsimRefreshPending = new AtomicBoolean(false);
 
     private static final int TAG_ISIM_VALUE = 0x80;     // From 3GPP TS 31.103
 
@@ -107,6 +112,7 @@ public class IsimUiccRecords extends IccRecords implements IsimRecords {
     public void dispose() {
         log("Disposing " + this);
         resetRecords();
+        mIsimRefreshPending.set(false);
         super.dispose();
     }
 
@@ -124,7 +130,7 @@ public class IsimUiccRecords extends IccRecords implements IsimRecords {
         try {
             switch (msg.what) {
                 case EVENT_REFRESH:
-                    broadcastRefresh();
+                    // Defer broadcast until records are fully loaded in onAllRecordsLoaded().
                     super.handleMessage(msg);
                     break;
                 default:
@@ -378,13 +384,29 @@ public class IsimUiccRecords extends IccRecords implements IsimRecords {
 
     @Override
     protected void onAllRecordsLoaded() {
-       if (DBG) log("record load complete");
+        if (DBG) log("record load complete");
         mLoaded.set(true);
+        // Only broadcast refresh once records have finished loading, ensuring external listeners
+        // (such as the IMS stack) read valid, fully updated EF records (e.g. EF_IMPU, EF_IMPI).
+        if (mIsimRefreshPending.getAndSet(false)) {
+            broadcastRefresh();
+        }
         mRecordsLoadedRegistrants.notifyRegistrants(new AsyncResult(null, null, null));
     }
 
     @Override
     protected void handleFileUpdate(int efid) {
+        if (DBG) log(String.format("handleFileUpdate: efid=0x%04X", efid));
+        mLoaded.set(false);
+        // Mark refresh pending so broadcastRefresh() will be fired once the updated file is read.
+        mIsimRefreshPending.set(true);
+        if (!mRecordsRequested) {
+            // If a file update arrives before the initial full read (e.g. before onReady()),
+            // fetch all ISIM records so getRecordsLoaded() only triggers once all EFs are read.
+            if (DBG) log("handleFileUpdate: no prior full read, fetching all ISIM records");
+            fetchIsimRecords();
+            return;
+        }
         switch (efid) {
             case EF_IMPI:
                 mFh.loadEFTransparent(EF_IMPI, obtainMessage(
@@ -396,36 +418,61 @@ public class IsimUiccRecords extends IccRecords implements IsimRecords {
                 mFh.loadEFLinearFixedAll(EF_IMPU, obtainMessage(
                             IccRecords.EVENT_GET_ICC_RECORD_DONE, new EfIsimImpuLoaded()));
                 mRecordsToLoad++;
-            break;
+                break;
 
             case EF_DOMAIN:
                 mFh.loadEFTransparent(EF_DOMAIN, obtainMessage(
                             IccRecords.EVENT_GET_ICC_RECORD_DONE, new EfIsimDomainLoaded()));
                 mRecordsToLoad++;
-            break;
+                break;
 
             case EF_IST:
                 mFh.loadEFTransparent(EF_IST, obtainMessage(
                             IccRecords.EVENT_GET_ICC_RECORD_DONE, new EfIsimIstLoaded()));
                 mRecordsToLoad++;
-            break;
+                break;
 
             case EF_PCSCF:
                 mFh.loadEFLinearFixedAll(EF_PCSCF, obtainMessage(
                             IccRecords.EVENT_GET_ICC_RECORD_DONE, new EfIsimPcscfLoaded()));
                 mRecordsToLoad++;
+                break;
 
             default:
-                mLoaded.set(false);
                 fetchIsimRecords();
                 break;
         }
     }
 
+    /**
+     * Sets whether an ISIM refresh is pending so that the broadcast is sent upon records loaded.
+     */
+    public void setIsimRefreshPending(boolean pending) {
+        if (DBG) log("setIsimRefreshPending: " + pending);
+        mIsimRefreshPending.set(pending);
+    }
+
+    @VisibleForTesting
+    public boolean isIsimRefreshPending() {
+        return mIsimRefreshPending.get();
+    }
+
     private void broadcastRefresh() {
+        if (mParentApp == null) {
+            loge("broadcastRefresh: mParentApp is null, aborting refresh broadcast");
+            return;
+        }
+        int phoneId = mParentApp.getPhoneId();
+        if (phoneId < 0) {
+            loge("broadcastRefresh: invalid phoneId=" + phoneId
+                    + ", aborting refresh broadcast");
+            return;
+        }
         Intent intent = new Intent(INTENT_ISIM_REFRESH);
-        log("send ISim REFRESH: " + INTENT_ISIM_REFRESH);
-        SubscriptionManager.putPhoneIdAndSubIdExtra(intent, mParentApp.getPhoneId());
+        int subId = SubscriptionManager.getSubscriptionId(phoneId);
+        log("send ISim REFRESH: " + INTENT_ISIM_REFRESH
+                + " for phoneId=" + phoneId + ", subId=" + subId);
+        SubscriptionManager.putPhoneIdAndMaybeSubIdExtra(intent, phoneId, subId);
         mContext.sendBroadcastAsUser(intent, UserHandle.ALL);
     }
 
@@ -538,6 +585,7 @@ public class IsimUiccRecords extends IccRecords implements IsimRecords {
         pw.println(" extends:");
         super.dump(fd, pw, args);
         pw.println(" mIsimServiceTable=" + getIsimServiceTable());
+        pw.println(" mIsimRefreshPending=" + mIsimRefreshPending.get());
         if (DUMP_RECORDS) {
             pw.println(" mIsimImpi=" + mIsimImpi);
             pw.println(" mIsimDomain=" + mIsimDomain);

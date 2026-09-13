@@ -128,6 +128,13 @@ public class UiccProfile extends IccCard {
     private UiccCarrierPrivilegeRules mCarrierPrivilegeRules;
     private UiccCarrierPrivilegeRules mTestOverrideCarrierPrivilegeRules;
     private boolean mDisposed = false;
+    // Tracks the AID of the ISIM application currently undergoing an ISIM-only refresh
+    // across the UiccCardApplication disposal and recreation boundary, so that the new
+    // IsimUiccRecords can be flagged to broadcast com.android.intent.isim_refresh
+    // once its records finish reloading.
+    // All mutations happen while holding mLock; the field is volatile so that dump(), which
+    // runs on a binder thread, can observe it without blocking on mLock.
+    private volatile String mRefreshIsimAid = null;
 
 
     private final int mPhoneId;
@@ -361,6 +368,7 @@ public class UiccProfile extends IccCard {
         }
         CatService catServiceToDispose = null;
         synchronized (mLock) {
+            mRefreshIsimAid = null;
             unregisterAllAppEvents();
             unregisterCurrAppEvents();
 
@@ -1145,6 +1153,13 @@ public class UiccProfile extends IccCard {
     public void update(Context c, CommandsInterface ci, IccCardStatus ics) {
         CatService catServiceToDispose = null;
         synchronized (mLock) {
+            if (ics.mCardState != CardState.CARDSTATE_PRESENT) {
+                if (mRefreshIsimAid != null) {
+                    log("update: card state is " + ics.mCardState + ", dropping pending ISIM"
+                            + " refresh for aid=" + mRefreshIsimAid);
+                }
+                mRefreshIsimAid = null;
+            }
             mUniversalPinState = ics.mUniversalPinState;
             mGsmUmtsSubscriptionAppIndex = ics.mGsmUmtsSubscriptionAppIndex;
             mCdmaSubscriptionAppIndex = ics.mCdmaSubscriptionAppIndex;
@@ -1172,6 +1187,21 @@ public class UiccProfile extends IccCard {
                 } else {
                     //Update the rest
                     mUiccApplications[i].update(ics.mApplications[i], mContext, mCi);
+                }
+
+                // If an ISIM refresh was in progress when the application was reset,
+                // propagate the refresh pending state to the newly instantiated IsimUiccRecords
+                // matching the refreshed AID, so it broadcasts com.android.intent.isim_refresh
+                // once all records are loaded.
+                if (mRefreshIsimAid != null && mUiccApplications[i] != null
+                        && mRefreshIsimAid.equals(mUiccApplications[i].getAid())) {
+                    IccRecords ir = mUiccApplications[i].getIccRecords();
+                    if (ir instanceof IsimUiccRecords) {
+                        log("update: Propagating pending ISIM refresh to new IsimUiccRecords"
+                                + " for aid=" + mRefreshIsimAid);
+                        ((IsimUiccRecords) ir).setIsimRefreshPending(true);
+                        mRefreshIsimAid = null;
+                    }
                 }
             }
 
@@ -1579,6 +1609,9 @@ public class UiccProfile extends IccCard {
         CatService catServiceToDispose = null;
         boolean result = false;
         synchronized (mLock) {
+            if (TextUtils.isEmpty(aid)) {
+                mRefreshIsimAid = null;
+            }
             boolean changed = false;
             boolean isIsimRefresh = false;
             for (int i = 0; i < mUiccApplications.length; i++) {
@@ -1590,6 +1623,12 @@ public class UiccProfile extends IccCard {
                     if (!TextUtils.isEmpty(aid)
                             && app.getType() == AppType.APPTYPE_ISIM) {
                         isIsimRefresh = true;
+                        // Mark the AID of the ISIM refresh in progress so the pending broadcast
+                        // is preserved across the app dispose and recreation cycle. Store the
+                        // card status form of the AID (equal to 'aid' by the check above) so
+                        // update() compares it against a value from the same source.
+                        mRefreshIsimAid = app.getAid();
+                        log("resetAppWithAid: ISIM refresh in progress, aid=" + mRefreshIsimAid);
                     }
 
                     if (mFlags.fixInconsistentRefreshState()) {
@@ -1905,6 +1944,7 @@ public class UiccProfile extends IccCard {
         pw.println("mGsmUmtsSubscriptionAppIndex=" + mGsmUmtsSubscriptionAppIndex);
         pw.println("mCdmaSubscriptionAppIndex=" + mCdmaSubscriptionAppIndex);
         pw.println("mImsSubscriptionAppIndex=" + mImsSubscriptionAppIndex);
+        pw.println("mRefreshIsimAid=" + mRefreshIsimAid);
         pw.println("mUiccApplications: length=" + mUiccApplications.length);
         pw.increaseIndent();
         for (int i = 0; i < mUiccApplications.length; i++) {
@@ -1962,5 +2002,21 @@ public class UiccProfile extends IccCard {
         pw.println("mExternalState=" + mExternalState);
         pw.decreaseIndent();
         pw.flush();
+    }
+
+    /**
+     * Returns whether an ISIM refresh is in progress.
+     */
+    @VisibleForTesting
+    public boolean isIsimRefreshInProgress() {
+        return mRefreshIsimAid != null;
+    }
+
+    /**
+     * Returns the AID of the ISIM application undergoing refresh, or null if none.
+     */
+    @VisibleForTesting
+    public String getRefreshIsimAid() {
+        return mRefreshIsimAid;
     }
 }

@@ -21,7 +21,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -57,6 +59,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.util.Map;
 
 @RunWith(AndroidTestingRunner.class)
@@ -814,5 +818,259 @@ public class UiccProfileTest extends TelephonyTest {
         // Test null records behavior
         replaceInstance(UiccProfile.class, "mIccRecords", mUiccProfile, null);
         assertFalse(mUiccProfile.getIccRecordsLoaded());
+    }
+
+    @Test
+    public void testIsimRefreshLifecycleCoordination() {
+        // Setup card with USIM and ISIM apps
+        IccCardApplicationStatus umtsApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_USIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA2");
+        IccCardApplicationStatus isimApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_ISIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA1");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{umtsApp, isimApp};
+        mIccCardStatus.mGsmUmtsSubscriptionAppIndex = 0;
+        mIccCardStatus.mImsSubscriptionAppIndex = 1;
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        assertFalse(mUiccProfile.isIsimRefreshInProgress());
+        UiccCardApplication isimApplication =
+                mUiccProfile.getApplication(UiccController.APP_FAM_IMS);
+        assertNotNull(isimApplication);
+        IsimUiccRecords initialRecords = (IsimUiccRecords) isimApplication.getIccRecords();
+        assertNotNull(initialRecords);
+        assertFalse(initialRecords.isIsimRefreshPending());
+
+        // 1. Simulate ISIM refresh via resetAppWithAid with ISIM AID
+        mUiccProfile.resetAppWithAid("0xA1", true);
+        assertTrue(mUiccProfile.isIsimRefreshInProgress());
+        assertEquals("0xA1", mUiccProfile.getRefreshIsimAid());
+
+        // 2. Next update() re-creates the ISIM application and hands the pending refresh to the
+        // new IsimUiccRecords. The flag must be observed before the looper is drained: the
+        // recreated app is READY, so draining lets the records finish loading and
+        // onAllRecordsLoaded() consumes the flag and fires the broadcast.
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+
+        assertFalse(mUiccProfile.isIsimRefreshInProgress());
+        assertNull(mUiccProfile.getRefreshIsimAid());
+        UiccCardApplication refreshedIsimApp =
+                mUiccProfile.getApplication(UiccController.APP_FAM_IMS);
+        assertNotNull(refreshedIsimApp);
+        IsimUiccRecords refreshedRecords = (IsimUiccRecords) refreshedIsimApp.getIccRecords();
+        assertNotNull(refreshedRecords);
+        assertNotSame("A new IsimUiccRecords instance is expected after the refresh",
+                initialRecords, refreshedRecords);
+        assertTrue(refreshedRecords.isIsimRefreshPending());
+
+        // 3. Drain the looper so the recreated records finish their reload and the test does not
+        // leak pending messages into the next one.
+        processAllMessages();
+    }
+
+    @Test
+    public void testCardAbsentDuringIsimRefresh_clearsRefreshInProgress() {
+        IccCardApplicationStatus isimApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_ISIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA1");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{isimApp};
+        mIccCardStatus.mImsSubscriptionAppIndex = 0;
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        // Trigger ISIM refresh
+        mUiccProfile.resetAppWithAid("0xA1", true);
+        assertTrue(mUiccProfile.isIsimRefreshInProgress());
+
+        // Card is removed / absent before update finishes
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_ABSENT;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        assertFalse(mUiccProfile.isIsimRefreshInProgress());
+    }
+
+    @Test
+    public void testCardLevelResetDuringIsimRefresh_clearsRefreshInProgress() {
+        IccCardApplicationStatus isimApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_ISIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA1");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{isimApp};
+        mIccCardStatus.mImsSubscriptionAppIndex = 0;
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        // Trigger ISIM refresh
+        mUiccProfile.resetAppWithAid("0xA1", true);
+        assertTrue(mUiccProfile.isIsimRefreshInProgress());
+
+        // Full card-level reset occurs (aid == null)
+        mUiccProfile.resetAppWithAid(null, true);
+        assertFalse(mUiccProfile.isIsimRefreshInProgress());
+    }
+
+    @Test
+    public void testNonIsimRefresh_doesNotSetIsimRefreshInProgress() {
+        IccCardApplicationStatus umtsApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_USIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA2");
+        IccCardApplicationStatus isimApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_ISIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA1");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{umtsApp, isimApp};
+        mIccCardStatus.mGsmUmtsSubscriptionAppIndex = 0;
+        mIccCardStatus.mImsSubscriptionAppIndex = 1;
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        // USIM reset should not set mIsimRefreshInProgress
+        mUiccProfile.resetAppWithAid("0xA2", true);
+        assertFalse(mUiccProfile.isIsimRefreshInProgress());
+    }
+
+    @Test
+    public void testDispose_clearsIsimRefreshInProgress() {
+        IccCardApplicationStatus isimApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_ISIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA1");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{isimApp};
+        mIccCardStatus.mImsSubscriptionAppIndex = 0;
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        mUiccProfile.resetAppWithAid("0xA1", true);
+        assertTrue(mUiccProfile.isIsimRefreshInProgress());
+
+        mUiccProfile.dispose();
+        assertFalse(mUiccProfile.isIsimRefreshInProgress());
+    }
+
+    @Test
+    public void testDump_includesRefreshIsimAid() {
+        StringWriter sw = new StringWriter();
+        PrintWriter pw = new PrintWriter(sw);
+        mUiccProfile.dump(null, pw, null);
+        pw.flush();
+        assertTrue(sw.toString().contains("mRefreshIsimAid="));
+    }
+
+    @Test
+    public void testMultiIsimRefresh_propagatesOnlyToTargetAid() {
+        // Setup card with USIM (0xA2), ISIM1 (0xA1), and ISIM2 (0xA3)
+        IccCardApplicationStatus umtsApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_USIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA2");
+        IccCardApplicationStatus isimApp1 = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_ISIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA1");
+        IccCardApplicationStatus isimApp2 = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_ISIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA3");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{umtsApp, isimApp1, isimApp2};
+        mIccCardStatus.mGsmUmtsSubscriptionAppIndex = 0;
+        mIccCardStatus.mImsSubscriptionAppIndex = 1;
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        // Capture the records objects before the refresh so we can prove the reset was surgical.
+        IsimUiccRecords isim1RecordsBefore = null;
+        IsimUiccRecords isim2RecordsBefore = null;
+        for (int i = 0; i < mUiccProfile.getNumApplications(); i++) {
+            UiccCardApplication app = mUiccProfile.getApplicationIndex(i);
+            if (app != null && app.getType() == IccCardApplicationStatus.AppType.APPTYPE_ISIM) {
+                if ("0xA1".equals(app.getAid())) {
+                    isim1RecordsBefore = (IsimUiccRecords) app.getIccRecords();
+                } else if ("0xA3".equals(app.getAid())) {
+                    isim2RecordsBefore = (IsimUiccRecords) app.getIccRecords();
+                }
+            }
+        }
+        assertNotNull(isim1RecordsBefore);
+        assertNotNull(isim2RecordsBefore);
+
+        // Simulate refresh targeted only at ISIM2 ("0xA3")
+        mUiccProfile.resetAppWithAid("0xA3", true);
+        assertTrue(mUiccProfile.isIsimRefreshInProgress());
+        assertEquals("0xA3", mUiccProfile.getRefreshIsimAid());
+
+        // On the next update the applications are re-created. Inspect the propagation before
+        // draining the looper, since onAllRecordsLoaded() consumes the pending flag.
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+
+        assertFalse(mUiccProfile.isIsimRefreshInProgress());
+        assertNull(mUiccProfile.getRefreshIsimAid());
+
+        // Find both applications and verify only ISIM2 has refresh pending
+        int isimAppsChecked = 0;
+        for (int i = 0; i < mUiccProfile.getNumApplications(); i++) {
+            UiccCardApplication app = mUiccProfile.getApplicationIndex(i);
+            if (app != null && app.getType() == IccCardApplicationStatus.AppType.APPTYPE_ISIM) {
+                IsimUiccRecords records = (IsimUiccRecords) app.getIccRecords();
+                if ("0xA3".equals(app.getAid())) {
+                    isimAppsChecked++;
+                    assertNotSame("Targeted ISIM app should have been re-created",
+                            isim2RecordsBefore, records);
+                    assertTrue("Targeted ISIM app should have refresh pending",
+                            records.isIsimRefreshPending());
+                } else if ("0xA1".equals(app.getAid())) {
+                    isimAppsChecked++;
+                    assertSame("Non-targeted ISIM app should not have been re-created"
+                                    + " (UiccCardApplication.update() only replaces IccRecords"
+                                    + " on an app_type change)",
+                            isim1RecordsBefore, records);
+                    assertFalse("Non-targeted ISIM app should NOT have refresh pending",
+                            records.isIsimRefreshPending());
+                }
+            }
+        }
+        assertEquals("Both ISIM applications should have been inspected", 2, isimAppsChecked);
+
+        processAllMessages();
+    }
+
+    @Test
+    public void testRefreshedIsimMissingFromCardStatus_retainsRefreshAid() {
+        IccCardApplicationStatus isimApp = composeUiccApplicationStatus(
+                IccCardApplicationStatus.AppType.APPTYPE_ISIM,
+                IccCardApplicationStatus.AppState.APPSTATE_READY, "0xA1");
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{isimApp};
+        mIccCardStatus.mImsSubscriptionAppIndex = 0;
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        mUiccProfile.resetAppWithAid("0xA1", true);
+        assertTrue(mUiccProfile.isIsimRefreshInProgress());
+        assertEquals("0xA1", mUiccProfile.getRefreshIsimAid());
+
+        // Modems commonly report an intermediate card status in which the refreshed ISIM
+        // application has not been enumerated yet. The pending AID must survive it, otherwise
+        // the broadcast is silently dropped.
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{};
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+        processAllMessages();
+
+        assertTrue(mUiccProfile.isIsimRefreshInProgress());
+        assertEquals("0xA1", mUiccProfile.getRefreshIsimAid());
+
+        // Once the ISIM application reappears the pending refresh is handed over and cleared.
+        mIccCardStatus.mApplications = new IccCardApplicationStatus[]{isimApp};
+        mUiccProfile.update(mContext, mSimulatedCommands, mIccCardStatus);
+
+        assertFalse(mUiccProfile.isIsimRefreshInProgress());
+        assertNull(mUiccProfile.getRefreshIsimAid());
+        UiccCardApplication reloadedApp = mUiccProfile.getApplicationIndex(0);
+        assertNotNull(reloadedApp);
+        assertTrue(((IsimUiccRecords) reloadedApp.getIccRecords()).isIsimRefreshPending());
+
+        processAllMessages();
     }
 }
