@@ -31,13 +31,19 @@ package com.android.internal.telephony.uicc;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import android.content.Context;
@@ -46,16 +52,19 @@ import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Message;
 import android.os.test.TestLooper;
+import android.telephony.SubscriptionManager;
 
 import com.android.internal.telephony.CommandException;
 import com.android.internal.telephony.CommandsInterface;
 import com.android.internal.telephony.GsmAlphabet;
+import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.TelephonyTest;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatcher;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -77,6 +86,39 @@ public class IsimUiccRecordsTest extends TelephonyTest {
                 CommandsInterface ci, IccFileHandler mFhMock) {
             super(app, c, ci, mFeatureFlags);
             mFh = mFhMock;
+        }
+
+        // FrameworksTelephonyTests links telephony-common dynamically (Android.bp "libs"), so
+        // IsimUiccRecords is loaded by a different class loader than this test. Protected access
+        // is scoped to the runtime package (class loader + package name), which means the test
+        // class cannot touch IccRecords' protected members directly without hitting
+        // IllegalAccessError. Widen them to public on this subclass instead, which is legal
+        // because the subclass itself is a member of the inheritance hierarchy.
+
+        @Override
+        public void onAllRecordsLoaded() {
+            super.onAllRecordsLoaded();
+        }
+
+        @Override
+        public void handleFileUpdate(int efid) {
+            super.handleFileUpdate(efid);
+        }
+
+        public boolean isRecordsRequestedForTest() {
+            return mRecordsRequested;
+        }
+
+        public void setRecordsRequestedForTest(boolean recordsRequested) {
+            mRecordsRequested = recordsRequested;
+        }
+
+        /**
+         * Simulates the parent application having been torn down. Note that dispose() must not
+         * be called afterwards: IccRecords.dispose() dereferences mParentApp.
+         */
+        public void clearParentAppForTest() {
+            mParentApp = null;
         }
     }
 
@@ -110,17 +152,169 @@ public class IsimUiccRecordsTest extends TelephonyTest {
         super.tearDown();
     }
 
+    /** Matches only the ISIM refresh broadcast, so unrelated broadcasts cannot skew counts. */
+    private static ArgumentMatcher<Intent> isimRefreshIntent() {
+        return intent -> intent != null
+                && IsimUiccRecords.INTENT_ISIM_REFRESH.equals(intent.getAction());
+    }
+
     @Test
-    public void testBroadcastRefresh() {
-        Message msg = new Message();
-        msg.what = IccRecords.EVENT_REFRESH;
-        msg.obj = new AsyncResult(null, null, null);
-        mIsimUiccRecordsUT.handleMessage(msg);
+    public void testBroadcastRefresh_deferredUntilAllRecordsLoaded() {
+        mIsimUiccRecordsUT.setIsimRefreshPending(true);
+        assertTrue(mIsimUiccRecordsUT.isIsimRefreshPending());
+
+        // Verify no broadcast before records are loaded
+        verify(mContext, never()).sendBroadcast(any(Intent.class));
+
+        // Trigger all records loaded
+        mIsimUiccRecordsUT.onAllRecordsLoaded();
+
         ArgumentCaptor<Intent> intentCapture = ArgumentCaptor.forClass(Intent.class);
         verify(mContext).sendBroadcast(intentCapture.capture());
         assertEquals(
-                ((Intent) intentCapture.getValue()).getAction(),
-                IsimUiccRecords.INTENT_ISIM_REFRESH);
+                IsimUiccRecords.INTENT_ISIM_REFRESH,
+                intentCapture.getValue().getAction());
+        assertFalse(mIsimUiccRecordsUT.isIsimRefreshPending());
+
+        // Subsequent record load without refresh should not broadcast again
+        mIsimUiccRecordsUT.onAllRecordsLoaded();
+        verify(mContext, times(1)).sendBroadcast(argThat(isimRefreshIntent()));
+    }
+
+    @Test
+    public void testEventRefresh_doesNotBroadcastSynchronously() {
+        Message msg = new Message();
+        msg.what = IccRecords.EVENT_REFRESH;
+        IccRefreshResponse response = new IccRefreshResponse();
+        response.refreshResult = IccRefreshResponse.REFRESH_RESULT_INIT;
+        msg.obj = new AsyncResult(null, response, null);
+        mIsimUiccRecordsUT.handleMessage(msg);
+
+        // Broadcast must NOT be sent synchronously upon EVENT_REFRESH
+        verify(mContext, never()).sendBroadcast(any(Intent.class));
+    }
+
+    @Test
+    public void testEventRefresh_fileUpdate_marksRefreshPendingWithoutBroadcasting() {
+        Message msg = new Message();
+        msg.what = IccRecords.EVENT_REFRESH;
+        IccRefreshResponse response = new IccRefreshResponse();
+        response.refreshResult = IccRefreshResponse.REFRESH_RESULT_FILE_UPDATE;
+        response.efId = IsimUiccRecords.EF_IMPU;
+        msg.obj = new AsyncResult(null, response, null);
+        mIsimUiccRecordsUT.handleMessage(msg);
+
+        // The refresh is only latched here; the broadcast waits for the reload to complete.
+        assertTrue(mIsimUiccRecordsUT.isIsimRefreshPending());
+        verify(mContext, never()).sendBroadcast(any(Intent.class));
+
+        mIsimUiccRecordsUT.onAllRecordsLoaded();
+        verify(mContext, times(1)).sendBroadcast(argThat(isimRefreshIntent()));
+        assertFalse(mIsimUiccRecordsUT.isIsimRefreshPending());
+    }
+
+    @Test
+    public void testHandleFileUpdate_afterFullRead_readsOnlyUpdatedEf() {
+        mIsimUiccRecordsUT.setRecordsRequestedForTest(true);
+
+        mIsimUiccRecordsUT.handleFileUpdate(IsimUiccRecords.EF_IMPU);
+
+        verify(mFhMock).loadEFLinearFixedAll(eq(IsimUiccRecords.EF_IMPU), any(Message.class));
+        // EF_IMPI is only read by fetchIsimRecords(), so its absence proves the targeted path.
+        verify(mFhMock, never()).loadEFTransparent(eq(IsimUiccRecords.EF_IMPI),
+                any(Message.class));
+        assertTrue(mIsimUiccRecordsUT.isIsimRefreshPending());
+        assertTrue(mIsimUiccRecordsUT.isRecordsRequestedForTest());
+    }
+
+    @Test
+    public void testHandleFileUpdate_beforeFirstFullRead_readsAllIsimRecords() {
+        // mRecordsRequested is false on freshly created records and is also cleared by
+        // onDetected() / onLocked(), so a refresh can legitimately arrive in this state.
+        mIsimUiccRecordsUT.setRecordsRequestedForTest(false);
+
+        mIsimUiccRecordsUT.handleFileUpdate(IsimUiccRecords.EF_IMPU);
+
+        // Reloading only EF_IMPU would return mRecordsToLoad to zero with mRecordsRequested
+        // set, so getRecordsLoaded() would report true and onAllRecordsLoaded() would broadcast
+        // with EF_IMPI/EF_DOMAIN/EF_IST/EF_PCSCF still null. The whole ISIM must be re-read.
+        verify(mFhMock).loadEFTransparent(eq(IsimUiccRecords.EF_IMPI), any(Message.class));
+        verify(mFhMock).loadEFTransparent(eq(IsimUiccRecords.EF_DOMAIN), any(Message.class));
+        verify(mFhMock).loadEFTransparent(eq(IsimUiccRecords.EF_IST), any(Message.class));
+        assertTrue(mIsimUiccRecordsUT.isIsimRefreshPending());
+        assertTrue(mIsimUiccRecordsUT.isRecordsRequestedForTest());
+    }
+
+    @Test
+    public void testAllRecordsLoaded_withoutRefreshPending_doesNotBroadcast() {
+        mIsimUiccRecordsUT.setIsimRefreshPending(false);
+        mIsimUiccRecordsUT.onAllRecordsLoaded();
+        verify(mContext, never()).sendBroadcast(any(Intent.class));
+    }
+
+    @Test
+    public void testBroadcastRefresh_includesPhoneIdExtras() {
+        doReturn(0).when(mUiccCardApplication3gpp).getPhoneId();
+        mIsimUiccRecordsUT.setIsimRefreshPending(true);
+        mIsimUiccRecordsUT.onAllRecordsLoaded();
+
+        ArgumentCaptor<Intent> intentCapture = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).sendBroadcast(intentCapture.capture());
+        Intent capturedIntent = intentCapture.getValue();
+        assertEquals(IsimUiccRecords.INTENT_ISIM_REFRESH, capturedIntent.getAction());
+        // Only the phone id extras are asserted: putPhoneIdAndMaybeSubIdExtra() writes
+        // EXTRA_SLOT_INDEX and PHONE_KEY on both branches, whereas EXTRA_SUBSCRIPTION_INDEX
+        // depends on whether the slot resolves to a valid subscription, which this test
+        // does not control.
+        assertEquals(0, capturedIntent.getIntExtra(SubscriptionManager.EXTRA_SLOT_INDEX, -1));
+        assertEquals(0, capturedIntent.getIntExtra(PhoneConstants.PHONE_KEY, -1));
+    }
+
+    @Test
+    public void testBroadcastRefresh_nullParentApp_abortsGracefully() {
+        mIsimUiccRecordsUT.clearParentAppForTest();
+        mIsimUiccRecordsUT.setIsimRefreshPending(true);
+        mIsimUiccRecordsUT.onAllRecordsLoaded();
+        verify(mContext, never()).sendBroadcast(any(Intent.class));
+    }
+
+    @Test
+    public void testBroadcastRefresh_invalidPhoneId_abortsGracefully() {
+        doReturn(-1).when(mUiccCardApplication3gpp).getPhoneId();
+        mIsimUiccRecordsUT.setIsimRefreshPending(true);
+        mIsimUiccRecordsUT.onAllRecordsLoaded();
+        verify(mContext, never()).sendBroadcast(any(Intent.class));
+    }
+
+    @Test
+    public void testDispose_clearsRefreshPending() {
+        mIsimUiccRecordsUT.setIsimRefreshPending(true);
+        assertTrue(mIsimUiccRecordsUT.isIsimRefreshPending());
+        mIsimUiccRecordsUT.dispose();
+        assertFalse(mIsimUiccRecordsUT.isIsimRefreshPending());
+    }
+
+    @Test
+    public void testHandleFileUpdate_supportedEfs_setRefreshPendingAndRecordsRequested() {
+        int[] efs = {
+            IsimUiccRecords.EF_IMPI,
+            IsimUiccRecords.EF_IMPU,
+            IsimUiccRecords.EF_DOMAIN,
+            IsimUiccRecords.EF_IST,
+            IsimUiccRecords.EF_PCSCF,
+            0xFFFF // unknown EF falls into default branch
+        };
+        for (int ef : efs) {
+            mIsimUiccRecordsUT.setIsimRefreshPending(false);
+            // A prior full read is required to reach the per-EF branches; with
+            // mRecordsRequested false, handleFileUpdate() deliberately re-reads everything.
+            mIsimUiccRecordsUT.setRecordsRequestedForTest(true);
+            mIsimUiccRecordsUT.handleFileUpdate(ef);
+            assertTrue("Expected refresh pending for EF 0x" + Integer.toHexString(ef),
+                    mIsimUiccRecordsUT.isIsimRefreshPending());
+            assertTrue("Expected records requested for EF 0x" + Integer.toHexString(ef),
+                    mIsimUiccRecordsUT.isRecordsRequestedForTest());
+        }
     }
 
     @Test
