@@ -2286,25 +2286,6 @@ public class ServiceStateTrackerTest extends TelephonyTest {
 
     }
 
-    @Test
-    public void testPhysicalChannelConfigMidPoll_doesNotNotifyServiceState() {
-        // Run any pending mock initialization messages that might interfere
-        processAllMessages();
-
-        // Clear any previous mock invocations to ensure a clean slate
-        clearInvocations(mPhone);
-
-        // 1. Simulate an active poll cycle where mPollingContext isn't null and > 0
-        sst.mPollingContext = new int[1];
-        sst.mPollingContext[0] = 1;
-
-        // 2. Trigger an unsolicited physical channel config update
-        sendPhyChanConfigChange(new int[]{20000}, TelephonyManager.NETWORK_TYPE_NR, 123);
-
-        // 3. Verify that notifyServiceStateChanged was NOT called mid-poll.
-        verify(mPhone, never()).notifyServiceStateChanged(any());
-    }
-
     private void sendPhyChanConfigChange(int[] bandwidths, int networkType, int pci,
             int[][] contextIDs) {
         ArrayList<PhysicalChannelConfig> pc = new ArrayList<>();

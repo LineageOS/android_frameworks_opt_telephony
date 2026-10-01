@@ -1512,7 +1512,7 @@ public class ServiceStateTracker extends Handler {
 
                     mPhone.notifyPhysicalChannelConfig(list);
                     // Notify NR frequency, NR connection status or bandwidths changed.
-                    if (hasChanged && (mPollingContext == null || mPollingContext[0] == 0)) {
+                    if (hasChanged) {
                         mPhone.notifyServiceStateChanged(mPhone.getServiceState());
                         mServiceStateChangedRegistrants.notifyRegistrants();
                         mPhone.getVoiceCallSessionStats().onServiceStateChanged(mSS);
