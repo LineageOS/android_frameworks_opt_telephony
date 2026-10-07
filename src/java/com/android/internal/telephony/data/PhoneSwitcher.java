@@ -275,6 +275,9 @@ public class PhoneSwitcher extends Handler {
     protected WatchedInt mPreferredDataSubId = new WatchedInt(
             SubscriptionManager.INVALID_SUBSCRIPTION_ID);
 
+    // Recorded before a switch is performed to be able to provide to ADSC.
+    protected int mPreferredDataSubIdBeforeSwitch = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+
     // If non-null, An emergency call is about to be started, is ongoing, or has just ended and we
     // are overriding the DDS.
     // Internal state, should ONLY be accessed/modified inside of the handler.
@@ -1170,6 +1173,7 @@ public class PhoneSwitcher extends Handler {
         if (oldPreferredDataPhoneId != mPreferredDataPhoneId) {
             sb.append(" preferred data phoneId ").append(oldPreferredDataPhoneId)
                     .append("->").append(mPreferredDataPhoneId);
+            mPreferredDataSubIdBeforeSwitch = oldPreferredDataSubId;
             diffDetected = true;
         } else if (oldPreferredDataSubId != mPreferredDataSubId.get()) {
             logl("SIM refresh, notify dds change");
@@ -1953,7 +1957,9 @@ public class PhoneSwitcher extends Handler {
         }
         if (commandSuccess) {
             logl("onDdsSwitchResponse: DDS switch success on phoneId = " + phoneId);
-            mAutoDataSwitchController.displayAutoDataSwitchNotification(phoneId,
+            mAutoDataSwitchController.displayAutoDataSwitchNotification(
+                    mPreferredDataSubId.get(),
+                    mPreferredDataSubIdBeforeSwitch,
                     mLastSwitchPreferredDataReason == DataSwitch.Reason.DATA_SWITCH_REASON_AUTO);
         }
         mCurrentDdsSwitchFailure.get(phoneId).clear();
