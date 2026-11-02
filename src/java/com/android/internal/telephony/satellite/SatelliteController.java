@@ -7414,12 +7414,19 @@ public class SatelliteController extends Handler {
         boolean isSatelliteRestrictedForCarrier = isSatelliteRestrictedForCarrier(subId);
         plogd("getAllowedCarrierPlmnListForModem: subId=" + subId
                 + ", isSatelliteRestrictedForCarrier=" + isSatelliteRestrictedForCarrier);
-        if (isOnlyEmergencyServiceSupported(subId)) {
-            plmnList.addAll(getEmergencyPlmnList(subId));
-            plmnList.addAll(getDisasterPlmnList(subId));
-        } else if (!isSatelliteRestrictedForCarrier) {
+        if (!isSatelliteRestrictedForCarrier) {
             plmnList.addAll(getCarrierPlmnList(subId));
-            plmnList.removeAll(getEmergencyPlmnList(subId));
+            if (!getConfigForSubId(subId).getBoolean(KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL,
+                    false)) {
+                plmnList.removeAll(getEmergencyPlmnList(subId));
+            }
+        } else {
+            if (isOnlyEmergencyServiceSupported(subId)) {
+                plmnList.addAll(getEmergencyPlmnList(subId));
+            }
+            if (isDisasterServiceSupported(subId)) {
+                plmnList.addAll(getDisasterPlmnList(subId));
+            }
         }
 
         plogd("getAllowedCarrierPlmnListForModem: plmnList=" + String.join(",", plmnList));
