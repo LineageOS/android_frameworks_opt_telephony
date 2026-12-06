@@ -47,6 +47,7 @@ import android.telephony.ims.ImsCallSession;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.MediaQualityStatus;
 import android.telephony.satellite.NtnSignalStrength;
+import android.telephony.satellite.SatelliteEntitlementStatus;
 
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.telephony.Rlog;
@@ -363,6 +364,13 @@ public class DefaultPhoneNotifier implements PhoneNotifier {
     }
 
     @Override
+    public void notifySatelliteEntitlementStatusUpdated(Phone sender,
+            SatelliteEntitlementStatus status) {
+        mTelephonyRegistryMgr.notifySatelliteEntitlementStatusUpdated(
+                sender.getSubId(), status);
+    }
+
+    @Override
     public void notifySecurityAlgorithmsChanged(Phone sender, SecurityAlgorithmUpdate update) {
         mTelephonyRegistryMgr.notifySecurityAlgorithmsChanged(sender.getPhoneId(),
                 sender.getSubId(), update);
@@ -378,8 +386,6 @@ public class DefaultPhoneNotifier implements PhoneNotifier {
     @Override
     public void notifyDomainSelectionEmergencyModeEntered(Phone sender,
             @DomainSelectionEmergencyType int type) {
-        if (!mFeatureFlags.domainSelectionEmergencyModeNotification()) return;
-
         mTelephonyRegistryMgr.notifyDomainSelectionEmergencyModeEntered(
                 sender.getPhoneId(), sender.getSubId(), type);
     }
@@ -387,8 +393,6 @@ public class DefaultPhoneNotifier implements PhoneNotifier {
     @Override
     public void notifyDomainSelectionEmergencyModeExited(Phone sender,
             @DomainSelectionEmergencyType int type) {
-        if (!mFeatureFlags.domainSelectionEmergencyModeNotification()) return;
-
         mTelephonyRegistryMgr.notifyDomainSelectionEmergencyModeExited(
                 sender.getPhoneId(), sender.getSubId(), type);
     }

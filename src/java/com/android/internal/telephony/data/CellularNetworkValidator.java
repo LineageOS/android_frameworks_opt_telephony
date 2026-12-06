@@ -30,9 +30,6 @@ import android.net.TelephonyNetworkSpecifier;
 import android.os.Handler;
 import android.os.PersistableBundle;
 import android.telephony.CarrierConfigManager;
-import android.telephony.CellIdentity;
-import android.telephony.CellIdentityLte;
-import android.telephony.CellInfo;
 import android.telephony.NetworkRegistrationInfo;
 import android.telephony.SubscriptionManager;
 import android.util.Log;
@@ -159,18 +156,11 @@ public class CellularNetworkValidator {
 
             NetworkRegistrationInfo regInfo = phone.getServiceState().getNetworkRegistrationInfo(
                     DOMAIN_PS, TRANSPORT_TYPE_WWAN);
-            if (regInfo == null || regInfo.getCellIdentity() == null) return null;
+            if (regInfo == null
+                    || regInfo.getCellIdentity() == null
+                    || regInfo.getCellIdentity().getGlobalCellId() == null) return null;
 
-            CellIdentity cellIdentity = regInfo.getCellIdentity();
-            // TODO: add support for other technologies.
-            if (cellIdentity.getType() != CellInfo.TYPE_LTE
-                    || cellIdentity.getMccString() == null || cellIdentity.getMncString() == null
-                    || ((CellIdentityLte) cellIdentity).getTac() == CellInfo.UNAVAILABLE) {
-                return null;
-            }
-
-            return cellIdentity.getMccString() + cellIdentity.getMncString() + "_"
-                    + ((CellIdentityLte) cellIdentity).getTac() + "_" + subId;
+            return regInfo.getCellIdentity().getGlobalCellId() + "_" + subId;
         }
 
         private long getValidationCacheTtl(int subId) {
@@ -245,7 +235,10 @@ public class CellularNetworkValidator {
     public synchronized void validate(int subId, long timeoutInMs,
             boolean requireTestPass, ValidationCallback callback) {
         // If it's already validating the same subscription, do nothing.
-        if (subId == mSubId) return;
+        if (subId == mSubId) {
+            logd("Received duplicate validation request for subId " + mSubId);
+            return;
+        }
 
         SubscriptionInfoInternal subInfo = SubscriptionManagerService.getInstance()
                 .getSubscriptionInfoInternal(subId);
@@ -292,6 +285,7 @@ public class CellularNetworkValidator {
         if (mNetworkCallback != null) {
             mConnectivityManager.unregisterNetworkCallback(mNetworkCallback);
         }
+        logd("Stopping validation on subId " + mSubId);
         mState = STATE_IDLE;
         mHandler.removeCallbacksAndMessages(null);
         mSubId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
@@ -331,13 +325,23 @@ public class CellularNetworkValidator {
 
     private synchronized void reportValidationResult(boolean passed, int subId) {
         // If the validation result is not for current subId, do nothing.
-        if (mSubId != subId) return;
+        if (mSubId != subId) {
+            logd(
+                    "reportValidationResult for subId that is not currently being validated: "
+                            + subId);
+            return;
+        }
 
         mHandler.removeCallbacksAndMessages(null);
 
         // Deal with the result only when state is still VALIDATING. This is to avoid
         // receiving multiple callbacks in queue.
         if (mState == STATE_VALIDATING) {
+            logd(
+                    "reportValidationResult: "
+                            + (passed ? "passed" : "failed")
+                            + " on subId "
+                            + subId);
             mValidationCallback.onValidationDone(passed, mSubId);
             mState = STATE_VALIDATED;
             boolean keepRequest = passed || !mRequireTestPass;
@@ -352,7 +356,12 @@ public class CellularNetworkValidator {
 
     private synchronized void reportNetworkAvailable(Network network, int subId) {
         // If the validation result is not for current subId, do nothing.
-        if (mSubId != subId) return;
+        if (mSubId != subId) {
+            logd(
+                    "reportNetworkAvailable for subId that is not currently being validated: "
+                            + subId);
+            return;
+        }
         mValidationCallback.onNetworkAvailable(network, subId);
     }
 

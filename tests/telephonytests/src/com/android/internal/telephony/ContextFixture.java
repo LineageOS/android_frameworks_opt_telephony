@@ -327,6 +327,7 @@ public class ContextFixture implements TestFixture<Context> {
                 case Context.POWER_SERVICE:
                 case Context.PERMISSION_SERVICE:
                 case Context.LEGACY_PERMISSION_SERVICE:
+                case Context.DEVICE_STATE_SERVICE:
                     // These are final classes so cannot be mocked,
                     // return real services.
                     return TestApplication.getAppContext().getSystemService(name);
@@ -399,6 +400,14 @@ public class ContextFixture implements TestFixture<Context> {
                 return Context.BATTERY_SERVICE;
             } else if (serviceClass == DisplayManager.class) {
                 return Context.DISPLAY_SERVICE;
+            } else if (serviceClass == DownloadManager.class) {
+                return Context.DOWNLOAD_SERVICE;
+            } else if (serviceClass == android.telephony.satellite.SatelliteManager.class) {
+                return Context.SATELLITE_SERVICE;
+            } else if (serviceClass == android.hardware.devicestate.DeviceStateManager.class) {
+                return Context.DEVICE_STATE_SERVICE;
+            } else if (serviceClass == WifiManager.class) {
+                return Context.WIFI_SERVICE;
             }
             return super.getSystemServiceName(serviceClass);
         }
@@ -698,6 +707,11 @@ public class ContextFixture implements TestFixture<Context> {
         }
 
         @Override
+        public int checkCallingPermission(String permission) {
+            return checkCallingOrSelfPermission(permission);
+        }
+
+        @Override
         public int checkPermission(String permission, int pid, int uid) {
             return checkCallingOrSelfPermission(permission);
         }
@@ -847,6 +861,7 @@ public class ContextFixture implements TestFixture<Context> {
 
         mDisplayMetrics.density = 2.25f;
         lenient().doReturn(mDisplayMetrics).when(mResources).getDisplayMetrics();
+        mApplicationInfo.packageName = "com.android.internal.telephony";
         mPermissionTable.add(PERMISSION_ENABLE_ALL);
     }
 

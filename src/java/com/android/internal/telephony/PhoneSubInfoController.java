@@ -66,7 +66,6 @@ import java.util.stream.Collectors;
 
 public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
     private static final String TAG = "PhoneSubInfoController";
-    private static final boolean DBG = true;
     private static final boolean VDBG = false; // STOPSHIP if true
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
@@ -747,10 +746,7 @@ public class PhoneSubInfoController extends IPhoneSubInfo.Stub {
      */
     public void getUiccIari(int subId, int appType, String callingPackage,
             ResultReceiver callback) {
-        if (!mFeatureFlags.supportImsRegistrationEventDownload()) {
-            callbackUiccIari(callback, new ArrayList<>(), null);
-            return;
-        }
+
         if (!SubscriptionManager.isValidSubscriptionId(subId)) {
             callbackUiccIari(callback, null,
                     new IllegalArgumentException("Invalid subscription: " + subId));

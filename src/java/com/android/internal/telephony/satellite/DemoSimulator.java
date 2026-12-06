@@ -102,6 +102,9 @@ public class DemoSimulator extends StateMachine {
         @Override
         public void enter() {
             logd("Entering PowerOffState");
+            mIsAligned.set(false);
+            removeMessages(EVENT_DEVICE_ALIGNED);
+            removeMessages(EVENT_DEVICE_NOT_ALIGNED);
         }
 
         @Override

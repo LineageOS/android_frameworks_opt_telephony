@@ -104,6 +104,18 @@ message CarrierSupportedSatelliteServicesProto {
   // The URL of the entitlement server.
   // Mapped from: KEY_ENTITLEMENT_SERVER_URL_STRING
   optional string entitlement_server_url = 8;
+
+  // period in seconds to maintain satellite mode after losing connection.
+  // Mapped from: KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT
+  optional int32 connection_hysteresis_sec = 9;
+
+  // Whether FPLMN fallback is enabled for satellite.
+  // Mapped from: KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL
+  optional bool satellite_network_attach_controlled_with_fplmn = 10;
+
+  // Whether carrier allows users to purchase satellite plan
+  // Mapped from: KEY_CARRIER_ROAMING_SATELLITE_UPSELL_SUPPORTED_BOOL
+  optional bool upsell_supported = 11;
 }
 
 // Detailed satellite settings per PLMN.
@@ -117,6 +129,11 @@ message SatelliteProviderCapabilityProto{
   // 0: Automatic, 1: Manual, 2: Hybrid.
   // Mapped from: KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT
   optional int32 ntn_connect_type = 3;
+
+  // Satellite connection method.
+  // 0: Unknown, 1: Sos, 2: T911.
+  // Mapped from: KEY_CARRIER_ROAMING_NTN_EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_INT
+  optional int32 ntn_emergency_call_to_satellite_handover = 4;
 }
 
 message SatelliteRegionProto {

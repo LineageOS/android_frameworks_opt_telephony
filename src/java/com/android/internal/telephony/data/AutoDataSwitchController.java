@@ -16,7 +16,6 @@
 
 package com.android.internal.telephony.data;
 
-import static android.net.NetworkCapabilities.TRANSPORT_CELLULAR;
 import static android.telephony.CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_AVAILABILITY_STABILITY_MILLIS_LONG;
 import static android.telephony.CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_AVAILABILITY_SWITCHBACK_MILLIS_LONG;
 import static android.telephony.CarrierConfigManager.KEY_OPP_AUTO_DATA_SWITCH_PERFORMANCE_STABILITY_MILLIS_LONG;
@@ -31,6 +30,7 @@ import static android.telephony.CarrierConfigManager.OpportunisticNetworkSwitchP
 import static android.telephony.SubscriptionManager.DEFAULT_PHONE_INDEX;
 import static android.telephony.SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
 import static android.telephony.SubscriptionManager.INVALID_PHONE_INDEX;
+import static android.telephony.SubscriptionManager.INVALID_SUBSCRIPTION_ID;
 
 import android.annotation.IntDef;
 import android.annotation.NonNull;
@@ -74,6 +74,7 @@ import com.android.internal.telephony.flags.FeatureFlagsImpl;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 import com.android.internal.telephony.subscription.SubscriptionManagerService;
 import com.android.internal.telephony.util.NotificationChannelController;
+import com.android.internal.util.ArrayUtils;
 import com.android.telephony.Rlog;
 
 import java.io.FileDescriptor;
@@ -121,6 +122,28 @@ public class AutoDataSwitchController extends Handler {
                     EVALUATION_REASON_VOICE_CALL_END,
                     EVALUATION_REASON_CARRIER_CONFIG_CHANGED})
     public @interface AutoDataSwitchEvaluationReason {}
+
+    /**
+     * For comparePhones, how the candidate compared to the baseline.
+     *
+     * While discouraged, for convenience, it is valid to do some comparison operations:
+     * - score < 0 => candidate is worse
+     * - score == 0 => candidate and baseline are equal (prefer == CANDIDATE_BASELINE_EQUAL)
+     * - score > 0 => candidate is better
+     * Other than this, no ordering is guaranteed.
+     */
+    private static final int CANDIDATE_WORSE_SIGNAL_SCORE = -2;
+    private static final int CANDIDATE_WORSE_SERVICE_STATE = -1;
+    private static final int CANDIDATE_BASELINE_EQUAL = 0;
+    private static final int CANDIDATE_BETTER_SERVICE_STATE = 1;
+    private static final int CANDIDATE_BETTER_SIGNAL_SCORE = 2;
+    @IntDef(value = {CANDIDATE_WORSE_SIGNAL_SCORE,
+                     CANDIDATE_WORSE_SERVICE_STATE,
+                     CANDIDATE_BASELINE_EQUAL,
+                     CANDIDATE_BETTER_SERVICE_STATE,
+                     CANDIDATE_BETTER_SIGNAL_SCORE,
+            })
+    private @interface ComparePhonesResult {}
 
     /**
      * Defines the switch type for considering a subscription as out of service before switching
@@ -207,6 +230,15 @@ public class AutoDataSwitchController extends Handler {
             KEY_OPP_AUTO_DATA_SWITCH_VALIDATION_MAX_RETRIES_INT
     };
 
+    /**
+     * Defines the priority of transports for auto data switch evaluation.
+     * A higher priority transport (like Wi-Fi) will suspend cellular
+     * auto switch evaluations.
+     */
+    private static final int TRANSPORT_PRIORITY_SATELLITE = 0;
+    private static final int TRANSPORT_PRIORITY_CELLULAR = 1;
+    private static final int TRANSPORT_PRIORITY_NON_CELLULAR = 2; // Wi-Fi, etc.
+
     @NonNull
     private final LocalLog mLocalLog = new LocalLog(128);
     @NonNull
@@ -276,6 +308,7 @@ public class AutoDataSwitchController extends Handler {
      */
     private int mAutoDataSwitchValidationMaxRetry;
 
+    // TODO(b/538150961): Prevent unchecked access to mPhonesSignalStatus.
     /** The signal status of phones, where index corresponds to phone Id. */
     @NonNull
     private PhoneSignalStatus[] mPhonesSignalStatus;
@@ -326,14 +359,16 @@ public class AutoDataSwitchController extends Handler {
             this.mSignalStrength = phone.getSignalStrength();
         }
 
-        /**
-         * @return the current score of this phone. 0 indicates out of service and it will never be
-         * selected as the secondary data candidate.
-         */
-        private int getRatSignalScore() {
-            return isInService(mDataRegState)
-                    ? mPhone.getDataNetworkController().getDataConfigManager()
-                    .getAutoDataSwitchScore(mDisplayInfo, mSignalStrength) : 0;
+        private int getDataRegState() {
+            return mDataRegState;
+        }
+
+        private TelephonyDisplayInfo getDisplayInfo() {
+            return mDisplayInfo;
+        }
+
+        private SignalStrength getSignalStrength() {
+            return mSignalStrength;
         }
 
         /**
@@ -368,7 +403,7 @@ public class AutoDataSwitchController extends Handler {
         @Override
         public String toString() {
             return "{phone " + mPhone.getPhoneId()
-                    + " score=" + getRatSignalScore() + " dataRegState="
+                    + " dataRegState="
                     + NetworkRegistrationInfo.registrationStateToString(mDataRegState)
                     + " " + getUsableState() + " " + mDisplayInfo
                     + " signalStrength=" + mSignalStrength.getLevel()
@@ -830,8 +865,11 @@ public class AutoDataSwitchController extends Handler {
             return INVALID_PHONE_INDEX;
         }
 
-        int defaultScore = mPhonesSignalStatus[ddsPhoneId].getRatSignalScore();
-        int preferredScore = mPhonesSignalStatus[preferredPhoneId].getRatSignalScore();
+        DataConfigManager ddsDataConfigManager = getDdsDataConfigManager();
+        if (ddsDataConfigManager == null) return INVALID_PHONE_INDEX;
+        int defaultScore = calculateRatSignalScoreForPhone(ddsDataConfigManager, ddsPhoneId);
+        int preferredScore =
+                calculateRatSignalScoreForPhone(ddsDataConfigManager, preferredPhoneId);
 
         // Currently on default data subscription
         if (ddsPhoneId == preferredPhoneId) {
@@ -843,7 +881,8 @@ public class AutoDataSwitchController extends Handler {
                     continue;
                 }
 
-                int candidateScore = mPhonesSignalStatus[backupId].getRatSignalScore();
+                int candidateScore =
+                        calculateRatSignalScoreForPhone(ddsDataConfigManager, backupId);
                 if (candidateScore - defaultScore > mScoreTolerance) {
                     return backupId;
                 }
@@ -1022,9 +1061,11 @@ public class AutoDataSwitchController extends Handler {
                 .append(" : ").append(targetUsableState)
                 .append(" , current phone: ").append(currentUsableState);
 
+        @ComparePhonesResult
         int comparison = comparePhones(currentPhoneId, targetPhoneId, debugMessage);
 
-        if (comparison > 0) {
+        if (comparison == CANDIDATE_BETTER_SERVICE_STATE
+                || comparison == CANDIDATE_BETTER_SIGNAL_SCORE) {
             // Current is better (meaning Candidate/Current > Target)
             return null;
         }
@@ -1032,14 +1073,16 @@ public class AutoDataSwitchController extends Handler {
         boolean isCurrentUsable = currentUsableState.mScore
                 > PhoneSignalStatus.UsableState.NOT_USABLE.mScore;
 
-        if (comparison < 0) {
+        if (comparison == CANDIDATE_WORSE_SERVICE_STATE
+                || comparison == CANDIDATE_WORSE_SIGNAL_SCORE) {
             // Target is strictly better (Target > Current)
             // Require validation if the current preferred phone is usable.
             return new StabilityEventExtra(targetPhoneId, STABILITY_CHECK_AVAILABILITY_SWITCH,
                     isCurrentUsable && mRequirePingTestBeforeSwitch);
         }
 
-        // Comparison == 0. Both phones are in the same usable state and within score tolerance.
+        // Comparison == CANDIDATE_BASELINE_EQUAL. Both phones are in the same usable state and
+        // within score tolerance.
         if (!isCurrentUsable) {
             debugMessage.append(", back to target as both phones are unusable.");
             return new StabilityEventExtra(targetPhoneId,
@@ -1105,10 +1148,32 @@ public class AutoDataSwitchController extends Handler {
         // Standalone opportunistic phone is more sticky, i.e. excluding from signal based switch.
         // Because as long as it is set as preferred data by the system, we should keep using it
         // even though the signal is significantly worse.
-        if ((!isRatSignalStrengthBasedSwitchEnabled()
-                || isPreferredStandaloneOpportunistic(stickyTargetPhoneId))
-                && isHomeService(mPhonesSignalStatus[stickyTargetPhoneId].mDataRegState)) {
-            debugMessage.append(", no candidate as target phone is in HOME service");
+        boolean isSticky = false;
+        if (sFeatureFlags.keepPreferredOpportunisticSubStickyWhenRoaming()) {
+            PhoneSignalStatus.UsableState targetState =
+                    mPhonesSignalStatus[stickyTargetPhoneId].getUsableState();
+            if (isPreferredStandaloneOpportunistic(stickyTargetPhoneId)) {
+                // Preferred standalone: stick to it if it is usable (HOME or ROAMING_ENABLED)
+                isSticky = targetState == PhoneSignalStatus.UsableState.HOME
+                        || targetState == PhoneSignalStatus.UsableState.ROAMING_ENABLED;
+            } else {
+                // Not preferred standalone (includes grouped, and automatic):
+                // stick to it only if in availability mode AND it is HOME
+                isSticky = !isRatSignalStrengthBasedSwitchEnabled()
+                        && targetState == PhoneSignalStatus.UsableState.HOME;
+            }
+        } else {
+            isSticky = (!isRatSignalStrengthBasedSwitchEnabled()
+                    || isPreferredStandaloneOpportunistic(stickyTargetPhoneId))
+                    && isHomeService(mPhonesSignalStatus[stickyTargetPhoneId].mDataRegState);
+        }
+
+        if (isSticky) {
+            if (sFeatureFlags.keepPreferredOpportunisticSubStickyWhenRoaming()) {
+                debugMessage.append(", no candidate as target phone is sticky and usable");
+            } else {
+                debugMessage.append(", no candidate as target phone is in HOME service");
+            }
             return invalidResult;
         }
 
@@ -1118,9 +1183,11 @@ public class AutoDataSwitchController extends Handler {
             Phone secondaryDataPhone = null;
             debugMessage.append(", found phone ").append(phoneId);
 
+            @ComparePhonesResult
             int comparison = comparePhones(phoneId, stickyTargetPhoneId, debugMessage);
 
-            if (comparison > 0) {
+            if (comparison == CANDIDATE_BETTER_SERVICE_STATE
+                    || comparison == CANDIDATE_BETTER_SIGNAL_SCORE) {
                 // Candidate is better
                 secondaryDataPhone = PhoneFactory.getPhone(phoneId);
                 // Determine switch type based on usability or performance
@@ -1175,45 +1242,80 @@ public class AutoDataSwitchController extends Handler {
      * @param candidateId The phone ID of the candidate.
      * @param baselineId The phone ID of the baseline (e.g. current default or preferred).
      * @param debugMessage StringBuilder for debug logs.
-     * @return 1 if candidate is better, -1 if baseline is better, 0 if equal (within tolerance).
+     * @return a @ComparePhonesResult indicating how the candidate compared to the baseline.
      */
-    private int comparePhones(int candidateId, int baselineId, StringBuilder debugMessage) {
+    private @ComparePhonesResult int comparePhones(
+            int candidateId, int baselineId, StringBuilder debugMessage) {
         PhoneSignalStatus.UsableState candidateState =
                 mPhonesSignalStatus[candidateId].getUsableState();
         PhoneSignalStatus.UsableState baselineState =
                 mPhonesSignalStatus[baselineId].getUsableState();
 
         if (candidateState.mScore > baselineState.mScore) {
-            return 1;
+            return CANDIDATE_BETTER_SERVICE_STATE;
         } else if (candidateState.mScore < baselineState.mScore) {
-            return -1;
+            return CANDIDATE_WORSE_SERVICE_STATE;
         }
 
         // Usable states are equal.
         if (isRatSignalStrengthBaseSwitchQualified(baselineState, candidateState)) {
-            int baselineScore = mPhonesSignalStatus[baselineId].getRatSignalScore();
-            int candidateScore = mPhonesSignalStatus[candidateId].getRatSignalScore();
+            DataConfigManager ddsDataConfigManager = getDdsDataConfigManager();
+            // TODO(b/552528726): Handle this case in a different way to avoid conflict with
+            // CANDIDATE_BASELINE_EQUAL.
+            if (ddsDataConfigManager == null) return 0;
+            int baselineScore =
+                    calculateRatSignalScoreForPhone(ddsDataConfigManager, baselineId);
+            int candidateScore =
+                    calculateRatSignalScoreForPhone(ddsDataConfigManager, candidateId);
             int diff = candidateScore - baselineScore;
 
             if (diff > mScoreTolerance) {
                 debugMessage.append(" candidate score ").append(candidateScore)
                         .append(" > baseline ").append(baselineScore);
-                return 1;
+                return CANDIDATE_BETTER_SIGNAL_SCORE;
             } else if (diff < -mScoreTolerance) {
                 // If candidate is significantly worse (baseline significantly better)
                 debugMessage.append(" candidate score ").append(candidateScore)
                         .append(" < baseline ").append(baselineScore);
-                return -1;
+                return CANDIDATE_WORSE_SIGNAL_SCORE;
             } else {
                 debugMessage.append(" candidate score ").append(candidateScore)
                         .append(" within tolerance of baseline ").append(baselineScore);
-                return 0;
+                return CANDIDATE_BASELINE_EQUAL;
             }
         }
 
-        return 0;
+        return CANDIDATE_BASELINE_EQUAL;
     }
 
+    // Returns the DDS's DataConfigManager, or null if unable to retrieve the DDS Phone. This is
+    // highly unlikely to occur on any device that ADSC is enabled on.
+    private @Nullable DataConfigManager getDdsDataConfigManager() {
+        int ddsSubId = mSubscriptionManagerService.getDefaultDataSubId();
+        if (ddsSubId == INVALID_SUBSCRIPTION_ID) {
+            loge("DDS has not been set");
+            return null;
+        }
+        Phone ddsPhone =
+                PhoneFactory.getPhone(
+                        mSubscriptionManagerService.getPhoneId(ddsSubId));
+        if (ddsPhone == null) {
+            loge("DDS is set but Phone cannot be retrieved");
+            return null;
+        }
+        // All following methods are guaranteed non-null.
+        return ddsPhone.getDataNetworkController().getDataConfigManager();
+    }
+
+    // Returns the signal score for phoneId based on the scoring table provided by
+    // ddsDataConfigManager, or 0 if OOS.
+    private int calculateRatSignalScoreForPhone(
+            @NonNull DataConfigManager ddsDataConfigManager, int phoneId) {
+        PhoneSignalStatus status = mPhonesSignalStatus[phoneId];
+        return isInService(status.getDataRegState())
+            ? ddsDataConfigManager
+            .getAutoDataSwitchScore(status.getDisplayInfo(), status.getSignalStrength()) : 0;
+    }
     /**
      * Get internet evaluation base on phone's satellite/terrestrial env.
      * @param phone the target phone
@@ -1381,6 +1483,21 @@ public class AutoDataSwitchController extends Handler {
     }
 
     /**
+     * Determines the priority of the transport for auto data switch evaluation.
+     */
+    private int getTransportPriority(@NonNull NetworkCapabilities nc) {
+        if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+            return TRANSPORT_PRIORITY_CELLULAR;
+        }
+        if (nc.hasTransport(NetworkCapabilities.TRANSPORT_SATELLITE)) {
+            return TRANSPORT_PRIORITY_SATELLITE;
+        }
+        // Treat all other non-cellular transports as high priority
+        // to save power and avoid unnecessary cellular evaluations.
+        return TRANSPORT_PRIORITY_NON_CELLULAR;
+    }
+
+    /**
      * Called when default network capabilities changed. If default network is active on
      * non-cellular, switch back to the default data phone. If default network is lost, try to find
      * another sub to switch to.
@@ -1390,7 +1507,11 @@ public class AutoDataSwitchController extends Handler {
             @Nullable NetworkCapabilities networkCapabilities) {
         if (networkCapabilities != null) {
             // Exists default network
-            mDefaultNetworkIsOnNonCellular = !networkCapabilities.hasTransport(TRANSPORT_CELLULAR);
+            // A network is "preferred non-cellular" if its transport priority is higher
+            // than cellular.
+            mDefaultNetworkIsOnNonCellular =
+                    getTransportPriority(networkCapabilities) > TRANSPORT_PRIORITY_CELLULAR;
+
             if (mDefaultNetworkIsOnNonCellular
                     && isActiveSubId(mPhoneSwitcher.getAutoSelectedDataSubId())) {
                 logl("default network is active on non cellular, switch back to default");
@@ -1423,10 +1544,14 @@ public class AutoDataSwitchController extends Handler {
 
     /**
      * Display a notification the first time auto data switch occurs.
-     * @param phoneId The phone Id of the current preferred phone.
+     *
+     * @param subId The subscription ID of the current (switched-to) preferred subscription.
+     * @param previousSubId The subscription ID of the previous (switched-from) preferred
+     *     subscription.
      * @param isDueToAutoSwitch {@code true} if the switch was due to auto data switch feature.
      */
-    public void displayAutoDataSwitchNotification(int phoneId, boolean isDueToAutoSwitch) {
+    public void displayAutoDataSwitchNotification(
+            int subId, int previousSubId, boolean isDueToAutoSwitch) {
         // Don't display notification when networks switched between primary and opportunistic
         if (!shouldExcludeOpportunisticForSwitch()) return;
 
@@ -1443,14 +1568,26 @@ public class AutoDataSwitchController extends Handler {
         if (!isDueToAutoSwitch) {
             return;
         }
-        SubscriptionInfo subInfo = mSubscriptionManagerService
-                .getSubscriptionInfo(mSubscriptionManagerService.getSubId(phoneId));
-        if (subInfo == null || subInfo.isOpportunistic()) {
-            logle("displayAutoDataSwitchNotification: phoneId="
-                    + phoneId + " unexpected subInfo " + subInfo);
+        SubscriptionInfo subInfo = mSubscriptionManagerService.getSubscriptionInfo(subId);
+        SubscriptionInfo previousSubInfo =
+                mSubscriptionManagerService.getSubscriptionInfo(previousSubId);
+        if (subInfo == null || previousSubInfo == null) {
+            logle(
+                    "displayAutoDataSwitchNotification: unexpected null sub info: ["
+                            + subInfo
+                            + ", "
+                            + previousSubInfo
+                            + "]");
             return;
         }
-        int subId = subInfo.getSubscriptionId();
+        if (subInfo.getGroupUuid() != null
+                && subInfo.getGroupUuid().equals(previousSubInfo.getGroupUuid())) {
+            logl(
+                    "displayAutoDataSwitchNotification: skipping notification due to same-group"
+                        + " switch");
+            return;
+        }
+
         logl("displayAutoDataSwitchNotification: display for subId=" + subId);
         // "Mobile network settings" screen / dialog
         Intent intent = new Intent(Settings.ACTION_MANAGE_ALL_SIM_PROFILES_SETTINGS);
@@ -1528,11 +1665,6 @@ public class AutoDataSwitchController extends Handler {
      * - Primary profile doesn't override carrier config to enable the feature
      */
     private boolean shouldExcludeOpportunisticForSwitch() {
-        if (!sFeatureFlags.macroBasedOpportunisticNetworks()) {
-            log("OPPT switch excluded: feature flag is disabled!");
-            return true;
-        }
-
         if (getOpptSwitchPolicyForPrimaryPhone() == OPP_AUTO_DATA_SWITCH_POLICY_DISABLED) {
             log("OPPT switch excluded: primary phone doesn't enable the feature!");
             return true;
@@ -1560,13 +1692,34 @@ public class AutoDataSwitchController extends Handler {
      * Get carrier config bundle for the primary phone.
      */
     private PersistableBundle getCarrierConfigForPrimaryPhone() {
-        int[] activeSubs = mSubscriptionManagerService.getActiveSubIdList(true /*visibleOnly*/);
-        // TODO(b/453655423): improve logic when managing CC for primary network switch
-        if (mCarrierConfigManager == null || activeSubs.length != 1) {
+        if (mCarrierConfigManager == null) {
             return new PersistableBundle();
         }
+
+        int ddsSubId = SubscriptionManager.getDefaultDataSubscriptionId();
+        // If there is no valid Default Data Subscription (DDS), auto data switching is impossible.
+        if (!SubscriptionManager.isValidSubscriptionId(ddsSubId)) {
+            return new PersistableBundle();
+        }
+
+        int[] activeSubs = mSubscriptionManagerService.getActiveSubIdList(true /*visibleOnly*/);
+        // Auto data switching is impossible if the default subscription is not active.
+        if (!ArrayUtils.contains(activeSubs, ddsSubId)) {
+            return new PersistableBundle();
+        }
+
+        // Guaranteed to be non-null since the subscription is active.
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerService
+                .getSubscriptionInfoInternal(ddsSubId);
+        // A default data subscription cannot be opportunistic.
+        if (subInfo.isOpportunistic()) {
+            logle("getCarrierConfigForPrimaryPhone: DDS subId " + ddsSubId
+                    + " is opportunistic (unexpected)");
+            return new PersistableBundle();
+        }
+
         return CarrierConfigManager.getCarrierConfigSubset(
-                mContext, activeSubs[0], OPP_AUTO_DATA_SWITCH_CARRIER_CONFIG_KEYS);
+                mContext, ddsSubId, OPP_AUTO_DATA_SWITCH_CARRIER_CONFIG_KEYS);
     }
 
     /**

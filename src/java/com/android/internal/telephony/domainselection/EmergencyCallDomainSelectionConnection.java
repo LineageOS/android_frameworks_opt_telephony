@@ -215,7 +215,7 @@ public class EmergencyCallDomainSelectionConnection extends DomainSelectionConne
                     attr.isExitedFromAirplaneMode(), attr.getCallId(),
                     (attr.getAddress() != null)
                     ? attr.getAddress().getSchemeSpecificPart() : "",
-                    attr.isTestEmergencyNumber(), preciseDisconnectCause,
+                    attr.isTestEmergencyNumber(), attr.isRttCall(), preciseDisconnectCause,
                     attr.getPsDisconnectCause(),
                     attr.getEmergencyRegistrationResult());
         }
@@ -231,6 +231,7 @@ public class EmergencyCallDomainSelectionConnection extends DomainSelectionConne
      * @param callId The call identifier.
      * @param number The dialed number.
      * @param isTest Indicates it's a test emergency number.
+     * @param isRttCall Indicates it's a RTT call.
      * @param callFailCause The reason why the last CS attempt failed.
      * @param imsReasonInfo The reason why the last PS attempt failed.
      * @param emergencyRegResult The current registration result for emergency services.
@@ -239,6 +240,7 @@ public class EmergencyCallDomainSelectionConnection extends DomainSelectionConne
     public static @NonNull DomainSelectionService.SelectionAttributes getSelectionAttributes(
             int slotId, int subId, boolean exited,
             @NonNull String callId, @NonNull String number, boolean isTest,
+            boolean isRttCall,
             int callFailCause, @Nullable ImsReasonInfo imsReasonInfo,
             @Nullable EmergencyRegistrationResult emergencyRegResult) {
 
@@ -262,7 +264,8 @@ public class EmergencyCallDomainSelectionConnection extends DomainSelectionConne
                 .setExitedFromAirplaneMode(exited)
                 .setCallId(callId)
                 .setAddress(Uri.fromParts(PhoneAccount.SCHEME_TEL, number, null))
-                .setCsDisconnectCause(preciseDisconnectCause);
+                .setCsDisconnectCause(preciseDisconnectCause)
+                .setRttCall(isRttCall);
 
         if (imsReasonInfo != null) builder.setPsDisconnectCause(imsReasonInfo);
         if (emergencyRegResult != null) builder.setEmergencyRegistrationResult(emergencyRegResult);

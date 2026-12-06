@@ -88,6 +88,9 @@ public class TelephonyNetworkProviderTest extends TelephonyTest {
      * @param phoneId The phone id
      */
     private void setPreferredDataPhone(int phoneId) {
+        final int phone1Id = mPhone.getPhoneId();
+        final int phone2Id = mPhone2.getPhoneId();
+
         doAnswer(invocation -> {
             TelephonyNetworkRequest request = (TelephonyNetworkRequest)
                     invocation.getArguments()[0];
@@ -101,11 +104,11 @@ public class TelephonyNetworkProviderTest extends TelephonyTest {
             if (specifier != null) {
                 int subId = specifier.getSubscriptionId();
                 logd("shouldApplyNetworkRequest: requested on sub " + subId);
-                if (subId == 1 && mPhone.getPhoneId() == id) {
+                if (subId == 1 && phone1Id == id) {
                     logd("shouldApplyNetworkRequest: matched phone 0");
                     return true;
                 }
-                if (subId == 2 && mPhone2.getPhoneId() == id) {
+                if (subId == 2 && phone2Id == id) {
                     logd("shouldApplyNetworkRequest: matched phone 1");
                     return true;
                 }
@@ -291,7 +294,6 @@ public class TelephonyNetworkProviderTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testDynamicDataConfigUpdate() throws Exception {
         // Verify that the provider registered a callback during initialization in setUp()
         ArgumentCaptor<ConfigProviderAdaptor.Callback> callbackCaptor =

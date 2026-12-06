@@ -43,6 +43,8 @@ import android.content.pm.PackageManager.NameNotFoundException;
 import android.content.pm.ResolveInfo;
 import android.content.pm.Signature;
 import android.content.pm.UserInfo;
+import android.database.ContentObserver;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -56,17 +58,21 @@ import android.os.UserManager;
 import android.service.carrier.CarrierService;
 import android.telephony.Annotation.CarrierPrivilegeStatus;
 import android.telephony.CarrierConfigManager;
+import android.telephony.CarrierPrivilegeAccessRule;
 import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.TelephonyRegistryManager;
 import android.telephony.UiccAccessRule;
+import android.provider.Telephony;
 import android.text.TextUtils;
 import android.util.ArrayMap;
 import android.util.ArraySet;
 import android.util.LocalLog;
 import android.util.Pair;
+import android.util.SparseArray;
 
 import com.android.internal.annotations.GuardedBy;
+import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.uicc.UiccPort;
 import com.android.internal.telephony.uicc.UiccProfile;
@@ -84,10 +90,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.StringJoiner;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * CarrierPrivilegesTracker will track the Carrier Privileges for a specific {@link Phone}.
@@ -95,7 +103,7 @@ import java.util.function.Function;
  * change.
  */
 @SuppressLint("MissingPermission")
-public class CarrierPrivilegesTracker extends Handler {
+public class CarrierPrivilegesTracker {
     private static final String TAG = CarrierPrivilegesTracker.class.getSimpleName();
 
     private static final boolean VDBG = false;
@@ -117,6 +125,8 @@ public class CarrierPrivilegesTracker extends Handler {
      */
     private static final long CLEAR_UICC_RULES_DELAY_MILLIS = TimeUnit.SECONDS.toMillis(0);
 
+    private static final Uri CARRIER_PRIVILEGES_URI = Telephony.CarrierPrivileges.CONTENT_URI;
+
     /**
      * PackageManager flags used to query installed packages.
      * Include DISABLED_UNTIL_USED components. This facilitates cases where a carrier app
@@ -126,7 +136,8 @@ public class CarrierPrivilegesTracker extends Handler {
     private static final int INSTALLED_PACKAGES_QUERY_FLAGS =
             PackageManager.GET_SIGNING_CERTIFICATES
                     | PackageManager.MATCH_DISABLED_UNTIL_USED_COMPONENTS
-                    | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS;
+                    | PackageManager.MATCH_HIDDEN_UNTIL_INSTALLED_COMPONENTS
+                    | PackageManager.MATCH_ANY_USER;
 
     /**
      * Action for tracking when the Phone's SIM state changes.
@@ -182,9 +193,35 @@ public class CarrierPrivilegesTracker extends Handler {
      */
     private static final int ACTION_INITIALIZE_TRACKER_DONE = 12;
 
+    /**
+     * Action to handle carrier config change.
+     *
+     * <p>arg1: subId
+     * <p>arg2: slotIndex
+     */
+    private static final int ACTION_CARRIER_CONFIG_CHANGE = 13;
+
+    /**
+     * Action to execute dump() on the handler thread.
+     * <p>obj: DumpArgs containing {FileDescriptor, PrintWriter, String[], CountDownLatch}
+     */
+    private static final int ACTION_DUMP = 14;
+
+    /**
+     * Action to handle carrier privilege segments update.
+     */
+    private static final int ACTION_CARRIER_PRIVILEGE_SEGMENTS_UPDATED = 15;
+
+    /**
+     * Action to set test override segmented rules.
+     */
+    private static final int ACTION_SET_TEST_OVERRIDE_SEGMENTED_RULES = 16;
+
     @NonNull private final Phone mPhone;
     @NonNull private final Context mContext;
     @NonNull private final FeatureFlags mFeatureFlags;
+
+    @NonNull private final Handler mMainThreadHandler;
 
     private final PackageManager mPackageManager;
     private final UserManager mUserManager;
@@ -195,6 +232,10 @@ public class CarrierPrivilegesTracker extends Handler {
     @NonNull private final LocalLog mLocalLog = new LocalLog(64);
     // Stores rules for Carrier Config-loaded rules
     @NonNull private final List<UiccAccessRule> mCarrierConfigRules = new ArrayList<>();
+    // Stores segmented carrier privilege rules from the provider.
+    @NonNull
+    private final List<CarrierPrivilegeAccessRule> mSegmentedCarrierConfigRules =
+            new ArrayList<>();
     // Stores rules for SIM-loaded rules.
     @NonNull private final List<UiccAccessRule> mUiccRules = new ArrayList<>();
     // Stores rule from test override (through TelephonyManager#setCarrierTestOverride).
@@ -203,6 +244,7 @@ public class CarrierPrivilegesTracker extends Handler {
     // - Non-empty list indicates test override with specific rules (CC and UICC rules are ignored)
     @Nullable private List<UiccAccessRule> mTestOverrideRules = null;
     @Nullable private String mTestOverrideCarrierServicePackage = null;
+    @Nullable private List<CarrierPrivilegeAccessRule> mTestOverrideSegmentedRules = null;
     // Map of PackageName -> Certificate hashes for that Package
     @NonNull private final Map<String, Set<Integer>> mInstalledPackageCertHashes = new ArrayMap<>();
     // Map of PackageName -> UIDs for that Package
@@ -216,6 +258,8 @@ public class CarrierPrivilegesTracker extends Handler {
     @GuardedBy(anyOf = {"mPrivilegedPackageInfoLock.readLock()",
             "mPrivilegedPackageInfoLock.writeLock()"})
     @NonNull private PrivilegedPackageInfo mPrivilegedPackageInfo = new PrivilegedPackageInfo();
+
+    @Nullable private final ContentObserver mProviderObserver;
 
     // Uptime in millis on when the NEXT clear-up of UiccRules are scheduled
     @ElapsedRealtimeLong
@@ -234,24 +278,114 @@ public class CarrierPrivilegesTracker extends Handler {
 
     private volatile Handler mCurrentHandler;
 
+    /** Defines the carrier privileges for a single UID. */
+    private static final class PrivilegedUidInfo {
+        final int mUid;
+        // Packages that have been fully granted privileges.
+        // Note: This field tracks legacy carrier privileges when carrier privilege segmentation is
+        // disabled.
+        @NonNull final Set<String> mPackageNames;
+        // Packages that have been granted segmented privileges, mapped to their segments.
+        @NonNull final Map<String, Set<Integer>> mPackageNamesToSegments;
+
+        PrivilegedUidInfo(
+                int uid,
+                @NonNull Set<String> packageNames,
+                @NonNull Map<String, Set<Integer>> packageNamesToSegments) {
+            mUid = uid;
+            mPackageNames = packageNames;
+            mPackageNamesToSegments = packageNamesToSegments;
+        }
+
+        @Override
+        public String toString() {
+            return "{uid="
+                    + mUid
+                    + ", packageNames="
+                    + getObfuscatedPackages(mPackageNames, pkg -> Rlog.pii(TAG, pkg))
+                    + ", packageNamesToSegments="
+                    + getObfuscatedPackages(mPackageNamesToSegments)
+                    + "}";
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof PrivilegedUidInfo)) return false;
+            PrivilegedUidInfo other = (PrivilegedUidInfo) o;
+            return mUid == other.mUid
+                    && mPackageNames.equals(other.mPackageNames)
+                    && mPackageNamesToSegments.equals(other.mPackageNamesToSegments);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(mUid, mPackageNames, mPackageNamesToSegments);
+        }
+
+        boolean hasSegment(int segment) {
+            for (Set<Integer> segments : mPackageNamesToSegments.values()) {
+                if (segments.contains(segment)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     /** Small snapshot to hold package names and UIDs of privileged packages. */
     private static final class PrivilegedPackageInfo {
+        // Populated only when mFeatureFlags.carrierPrivilegeSegmentation() is false.
+        // Note: Deprecate after carrier privilege segmentation is launched.
         @NonNull final Set<String> mPackageNames;
         @NonNull final Set<Integer> mUids;
+
+        // Populated only when mFeatureFlags.carrierPrivilegeSegmentation() is true.
+        @NonNull final SparseArray<PrivilegedUidInfo> mPrivilegedUids;
+
         // The carrier service (packageName, UID) pair
         @NonNull final Pair<String, Integer> mCarrierService;
 
         PrivilegedPackageInfo() {
             mPackageNames = Collections.emptySet();
             mUids = Collections.emptySet();
+            mPrivilegedUids = new SparseArray<>();
             mCarrierService = new Pair<>(null, Process.INVALID_UID);
         }
 
         PrivilegedPackageInfo(@NonNull Set<String> packageNames, @NonNull Set<Integer> uids,
                 @NonNull Pair<String, Integer> carrierService) {
-            mPackageNames = packageNames;
-            mUids = uids;
+            mPackageNames = Collections.unmodifiableSet(packageNames);
+            mUids = Collections.unmodifiableSet(uids);
+            mPrivilegedUids = new SparseArray<>();
             mCarrierService = carrierService;
+        }
+
+        PrivilegedPackageInfo(@NonNull SparseArray<PrivilegedUidInfo> privilegedUids,
+                @NonNull Pair<String, Integer> carrierService) {
+            Set<String> packageNames = new ArraySet<>();
+            Set<Integer> uids = new ArraySet<>();
+            for (int i = 0; i < privilegedUids.size(); i++) {
+                PrivilegedUidInfo uidInfo = privilegedUids.valueAt(i);
+                if (!uidInfo.mPackageNames.isEmpty()) {
+                    packageNames.addAll(uidInfo.mPackageNames);
+                    uids.add(privilegedUids.keyAt(i));
+                }
+            }
+            mPackageNames = Collections.unmodifiableSet(packageNames);
+            mUids = Collections.unmodifiableSet(uids);
+            mPrivilegedUids = privilegedUids;
+            mCarrierService = carrierService;
+        }
+
+        @NonNull
+        Set<String> getPackageNames() {
+            return mPackageNames;
+        }
+
+        @NonNull
+        Set<Integer> getUids() {
+            return mUids;
         }
 
         @Override
@@ -260,6 +394,8 @@ public class CarrierPrivilegesTracker extends Handler {
                     + getObfuscatedPackages(mPackageNames, pkg -> Rlog.pii(TAG, pkg))
                     + ", uids="
                     + mUids
+                    + ", privilegedUids="
+                    + mPrivilegedUids
                     + ", carrierServicePackageName="
                     + Rlog.pii(TAG, mCarrierService.first)
                     + ", carrierServiceUid="
@@ -277,12 +413,35 @@ public class CarrierPrivilegesTracker extends Handler {
             }
             PrivilegedPackageInfo other = (PrivilegedPackageInfo) o;
             return mPackageNames.equals(other.mPackageNames) && mUids.equals(other.mUids)
+                    && areSparseArraysEqual(mPrivilegedUids, other.mPrivilegedUids)
                     && mCarrierService.equals(other.mCarrierService);
+        }
+
+        private static <T> boolean areSparseArraysEqual(
+                @NonNull SparseArray<T> a, @NonNull SparseArray<T> b) {
+            if (a == b) return true;
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); i++) {
+                if (a.keyAt(i) != b.keyAt(i) || !Objects.equals(a.valueAt(i), b.valueAt(i))) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static <T> int hashSparseArray(@NonNull SparseArray<T> sa) {
+            int result = 1;
+            for (int i = 0; i < sa.size(); i++) {
+                result = 31 * result + sa.keyAt(i);
+                result = 31 * result + Objects.hashCode(sa.valueAt(i));
+            }
+            return result;
         }
 
         @Override
         public int hashCode() {
-            return Objects.hash(mPackageNames, mUids, mCarrierService);
+            return Objects.hash(
+                    mPackageNames, mUids, hashSparseArray(mPrivilegedUids), mCarrierService);
         }
     }
 
@@ -309,7 +468,7 @@ public class CarrierPrivilegesTracker extends Handler {
                             }
 
                             mCurrentHandler.sendMessage(
-                                    mCurrentHandler.obtainMessage(
+                                    obtainMessage(
                                             ACTION_SIM_STATE_UPDATED, slotId, simState));
                             break;
                         }
@@ -342,8 +501,7 @@ public class CarrierPrivilegesTracker extends Handler {
                                     ? ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER
                                     : ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED;
 
-                            mCurrentHandler.sendMessage(
-                                    mCurrentHandler.obtainMessage(what, pkgName));
+                            mCurrentHandler.sendMessage(obtainMessage(what, pkgName));
                             break;
                         }
                     }
@@ -353,7 +511,6 @@ public class CarrierPrivilegesTracker extends Handler {
     public CarrierPrivilegesTracker(
             @NonNull Looper looper, @NonNull Phone phone,
             @NonNull Context context, @NonNull FeatureFlags featureFlags) {
-        super(looper);
         mPhone = phone;
         mContext = context;
         mFeatureFlags = featureFlags;
@@ -366,39 +523,56 @@ public class CarrierPrivilegesTracker extends Handler {
                 (TelephonyRegistryManager)
                         mContext.getSystemService(Context.TELEPHONY_REGISTRY_SERVICE);
 
+        mMainThreadHandler = new MainThreadHandler(looper);
+
         mCurrentHandler = new Handler(WorkerThread.get().getLooper()) {
             @Override
             public void handleMessage(Message msg) {
                 switch(msg.what) {
                     case ACTION_INITIALIZE_TRACKER:
                         handleInitializeTracker();
-                        CarrierPrivilegesTracker.this
-                                .sendEmptyMessage(ACTION_INITIALIZE_TRACKER_DONE);
+                        mMainThreadHandler.sendEmptyMessage(ACTION_INITIALIZE_TRACKER_DONE);
                         if (!hasMessagesOrCallbacks()) {
-                            mCurrentHandler = CarrierPrivilegesTracker.this;
+                            mCurrentHandler = mMainThreadHandler;
                         }
                         break;
                     default:
-                        Message m = CarrierPrivilegesTracker.this.obtainMessage();
+                        // Explicitly post to the main thread handler
+                        Message m = mMainThreadHandler.obtainMessage();
                         m.copyFrom(msg);
                         m.sendToTarget();
                         if (!hasMessagesOrCallbacks()) {
-                            mCurrentHandler = CarrierPrivilegesTracker.this;
+                            mCurrentHandler = mMainThreadHandler;
                         }
                         break;
                 }
             }
         };
 
-        mCurrentHandler.sendMessage(obtainMessage(ACTION_INITIALIZE_TRACKER));
+        mCurrentHandler.sendEmptyMessage(ACTION_INITIALIZE_TRACKER);
 
         // Callback is executed in handler thread and directly handles carrier config update
         if (mCarrierConfigManager != null) {
             mCarrierConfigManager.registerCarrierConfigChangeListener(
                     Runnable::run,
                     (slotIndex, subId, carrierId, specificCarrierId) -> {
-                        mCurrentHandler.post(() -> handleCarrierConfigUpdated(subId, slotIndex));
+                        mCurrentHandler.sendMessage(
+                                mCurrentHandler.obtainMessage(
+                                        ACTION_CARRIER_CONFIG_CHANGE, subId, slotIndex));
                     });
+        }
+
+        if (mFeatureFlags.carrierPrivilegeSegmentation()) {
+            mProviderObserver = new ContentObserver(mMainThreadHandler) {
+                @Override
+                public void onChange(boolean selfChange, Uri uri) {
+                    mCurrentHandler.sendEmptyMessage(ACTION_CARRIER_PRIVILEGE_SEGMENTS_UPDATED);
+                }
+            };
+            mContext.getContentResolver().registerContentObserver(
+                    CARRIER_PRIVILEGES_URI, true, mProviderObserver);
+        } else {
+            mProviderObserver = null;
         }
 
         IntentFilter certFilter = new IntentFilter();
@@ -422,51 +596,77 @@ public class CarrierPrivilegesTracker extends Handler {
                 /* broadcastPermission= */ null, /* scheduler= */ null);
     }
 
-    @Override
-    public void handleMessage(Message msg) {
-        switch (msg.what) {
-            case ACTION_SIM_STATE_UPDATED: {
-                handleSimStateChanged(msg.arg1, msg.arg2);
-            }
-            break;
-            case ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED: {
-                String pkgName = (String) msg.obj;
-                handlePackageAddedReplacedOrChanged(pkgName);
-            }
-            break;
-            case ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER: {
-                String pkgName = (String) msg.obj;
-                handlePackageRemovedOrDisabledByUser(pkgName);
-            }
-            break;
-            case ACTION_SET_TEST_OVERRIDE_RULE: {
-                String carrierPrivilegeRules = (String) msg.obj;
-                handleSetTestOverrideRules(carrierPrivilegeRules);
-            }
-            break;
-            case ACTION_CLEAR_UICC_RULES: {
-                handleClearUiccRules();
-            }
-            break;
-            case ACTION_UICC_ACCESS_RULES_LOADED: {
-                handleUiccAccessRulesLoaded();
-            }
-            break;
-            case ACTION_SET_TEST_OVERRIDE_CARRIER_SERVICE_PACKAGE: {
-                String carrierServicePackage = (String) msg.obj;
-                handleSetTestOverrideCarrierServicePackage(carrierServicePackage);
-            }
-            break;
-            case ACTION_INITIALIZE_TRACKER_DONE: {
-                synchronized (CarrierPrivilegesTracker.this) {
-                    // now we are guaranteed that updated values are visible in this thread
+    private class MainThreadHandler extends Handler {
+        MainThreadHandler(@NonNull Looper looper) {
+            super(looper);
+        }
+
+        @Override
+        public void handleMessage(Message msg) {
+            switch (msg.what) {
+                case ACTION_SIM_STATE_UPDATED: {
+                    handleSimStateChanged(msg.arg1, msg.arg2);
                 }
+                break;
+                case ACTION_PACKAGE_ADDED_REPLACED_OR_CHANGED: {
+                    String pkgName = (String) msg.obj;
+                    handlePackageAddedReplacedOrChanged(pkgName);
+                }
+                break;
+                case ACTION_PACKAGE_REMOVED_OR_DISABLED_BY_USER: {
+                    String pkgName = (String) msg.obj;
+                    handlePackageRemovedOrDisabledByUser(pkgName);
+                }
+                break;
+                case ACTION_SET_TEST_OVERRIDE_RULE: {
+                    String carrierPrivilegeRules = (String) msg.obj;
+                    handleSetTestOverrideRules(carrierPrivilegeRules);
+                }
+                break;
+                case ACTION_CLEAR_UICC_RULES: {
+                    handleClearUiccRules();
+                }
+                break;
+                case ACTION_UICC_ACCESS_RULES_LOADED: {
+                    handleUiccAccessRulesLoaded();
+                }
+                break;
+                case ACTION_SET_TEST_OVERRIDE_CARRIER_SERVICE_PACKAGE: {
+                    String carrierServicePackage = (String) msg.obj;
+                    handleSetTestOverrideCarrierServicePackage(carrierServicePackage);
+                }
+                break;
+                case ACTION_INITIALIZE_TRACKER_DONE: {
+                    synchronized (CarrierPrivilegesTracker.this) {
+                        // now we are guaranteed that updated values are visible in this thread
+                    }
+                }
+                break;
+                case ACTION_CARRIER_CONFIG_CHANGE: {
+                    handleCarrierConfigUpdated(msg.arg1, msg.arg2);
+                }
+                break;
+                case ACTION_CARRIER_PRIVILEGE_SEGMENTS_UPDATED: {
+                    handleCarrierSegmentsUpdated();
+                }
+                break;
+                case ACTION_SET_TEST_OVERRIDE_SEGMENTED_RULES: {
+                    List<CarrierPrivilegeAccessRule> rules =
+                            (List<CarrierPrivilegeAccessRule>) msg.obj;
+                    handleSetTestOverrideSegmentedRules(rules);
+                }
+                break;
+                case ACTION_DUMP: {
+                    DumpArgs dumpArgs = (DumpArgs) msg.obj;
+                    dumpInternal(dumpArgs.fd(), dumpArgs.pw(), dumpArgs.args());
+                    dumpArgs.latch().countDown();
+                }
+                break;
+                default: {
+                    Rlog.e(TAG, "Received unknown msg type: " + msg.what);
+                }
+                break;
             }
-            break;
-            default: {
-                Rlog.e(TAG, "Received unknown msg type: " + msg.what);
-            }
-            break;
         }
     }
 
@@ -474,19 +674,113 @@ public class CarrierPrivilegesTracker extends Handler {
         if (slotIndex != mPhone.getPhoneId()) return;
 
         List<UiccAccessRule> updatedCarrierConfigRules = Collections.EMPTY_LIST;
+        List<CarrierPrivilegeAccessRule> updatedSegmentedRules = Collections.EMPTY_LIST;
 
         // Carrier Config broadcasts with INVALID_SUBSCRIPTION_ID when the SIM is removed. This is
         // an expected event. When this happens, clear the certificates from the previous configs.
         // The rules will be cleared in maybeUpdateRulesAndNotifyRegistrants() below.
         if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
             updatedCarrierConfigRules = getCarrierConfigRules(subId);
+            if (mFeatureFlags.carrierPrivilegeSegmentation()) {
+                updatedSegmentedRules = getCarrierPrivilegesSubset();
+            }
         }
 
         mLocalLog.log("CarrierConfigUpdated:"
                 + " subId=" + subId
                 + " slotIndex=" + slotIndex
-                + " updated CarrierConfig rules=" + updatedCarrierConfigRules);
-        maybeUpdateRulesAndNotifyRegistrants(mCarrierConfigRules, updatedCarrierConfigRules);
+                + " updated CarrierConfig rules=" + updatedCarrierConfigRules
+                + " updated segmented rules=" + updatedSegmentedRules);
+
+        boolean rulesChanged = maybeUpdateRules(mCarrierConfigRules, updatedCarrierConfigRules);
+        if (mFeatureFlags.carrierPrivilegeSegmentation()) {
+            rulesChanged |= maybeUpdateRules(mSegmentedCarrierConfigRules, updatedSegmentedRules);
+        }
+
+        if (rulesChanged) {
+            maybeUpdatePrivilegedPackagesAndNotifyRegistrants();
+        }
+    }
+    private static final Pattern STRIP_BRACKETS = Pattern.compile("[\\[\\]]");
+
+    private void handleCarrierSegmentsUpdated() {
+        List<CarrierPrivilegeAccessRule> updatedSegmentedRules = getCarrierPrivilegesSubset();
+
+        mLocalLog.log("CarrierSegmentsUpdated:"
+                + " carrierId=" + mPhone.getCarrierId()
+                + " updated segmented rules=" + updatedSegmentedRules);
+        maybeUpdateRulesAndNotifyRegistrants(mSegmentedCarrierConfigRules, updatedSegmentedRules);
+    }
+
+    @NonNull
+    private List<CarrierPrivilegeAccessRule> getCarrierPrivilegesSubset() {
+        List<CarrierPrivilegeAccessRule> rules = new ArrayList<>();
+        String selection = Telephony.CarrierPrivileges.COLUMN_CARRIER_ID + " = ?";
+        String[] selectionArgs = new String[] {String.valueOf(mPhone.getCarrierId())};
+        String[] projection =
+                new String[] {
+                    Telephony.CarrierPrivileges.COLUMN_PACKAGE_NAME,
+                    Telephony.CarrierPrivileges.COLUMN_CERTIFICATE_HASH,
+                    Telephony.CarrierPrivileges.COLUMN_ALLOWED_SEGMENTS
+                };
+        try (Cursor cursor =
+                mContext.getContentResolver().query(
+                        CARRIER_PRIVILEGES_URI, projection, selection, selectionArgs, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                int pkgIndex = cursor.getColumnIndexOrThrow(
+                        Telephony.CarrierPrivileges.COLUMN_PACKAGE_NAME);
+                int certIndex = cursor.getColumnIndexOrThrow(
+                        Telephony.CarrierPrivileges.COLUMN_CERTIFICATE_HASH);
+                int segmentsIndex = cursor.getColumnIndexOrThrow(
+                        Telephony.CarrierPrivileges.COLUMN_ALLOWED_SEGMENTS);
+                do {
+                    try {
+                        String packageName = cursor.getString(pkgIndex);
+                        byte[] certHash = cursor.getBlob(certIndex);
+                        String segmentsStr = cursor.getString(segmentsIndex);
+                        if (!TextUtils.isEmpty(packageName)
+                                && certHash != null
+                                && segmentsStr != null) {
+                            Set<Integer> allowedSegments =
+                                    parseCarrierPrivilegeSegments(segmentsStr);
+                            int[] segmentsArray = allowedSegments.stream()
+                                    .mapToInt(Integer::intValue).toArray();
+                            UiccAccessRule baseRule = new UiccAccessRule(
+                                    certHash, packageName, 0);
+                            rules.add(new CarrierPrivilegeAccessRule(baseRule, segmentsArray));
+                        }
+                    } catch (Exception e) {
+                        Rlog.e(TAG, "Error reading carrier privilege rule row for carrierId: "
+                                + mPhone.getCarrierId(), e);
+                    }
+                } while (cursor.moveToNext());
+            }
+        } catch (Exception e) {
+            Rlog.e(TAG, "Error querying carrier privileges for carrierId: "
+                    + mPhone.getCarrierId(), e);
+        }
+        return rules;
+    }
+
+    private static Set<Integer> parseCarrierPrivilegeSegments(String segmentsStr) {
+        Set<Integer> segments = new ArraySet<>();
+        if (TextUtils.isEmpty(segmentsStr)) {
+            return segments;
+        }
+        // Expected format from CarrierPrivilegesProvider: "[1,2,3]"
+        String cleaned = STRIP_BRACKETS.matcher(segmentsStr).replaceAll("").trim();
+        if (TextUtils.isEmpty(cleaned)) {
+            return segments;
+        }
+        String[] parts = cleaned.split(",");
+        for (String part : parts) {
+            try {
+                segments.add(Integer.parseInt(part.trim()));
+            } catch (NumberFormatException e) {
+                Rlog.e(TAG, "Failed to parse segment integer from: " + part, e);
+            }
+        }
+        return segments;
     }
 
     @NonNull
@@ -558,6 +852,12 @@ public class CarrierPrivilegesTracker extends Handler {
     /** Called when UiccAccessRules has been loaded */
     public void onUiccAccessRulesLoaded() {
         mCurrentHandler.sendEmptyMessage(ACTION_UICC_ACCESS_RULES_LOADED);
+    }
+
+    @VisibleForTesting
+    @Nullable
+    public ContentObserver getContentObserver() {
+        return mProviderObserver;
     }
 
     private void handleClearUiccRules() {
@@ -672,6 +972,10 @@ public class CarrierPrivilegesTracker extends Handler {
         // Cache CarrierConfig rules
         mCarrierConfigRules.addAll(getCarrierConfigRules(mPhone.getSubId()));
 
+        if (mFeatureFlags.carrierPrivilegeSegmentation()) {
+            mSegmentedCarrierConfigRules.addAll(getCarrierPrivilegesSubset());
+        }
+
         // Cache SIM rules
         mUiccRules.addAll(getSimRules());
 
@@ -683,6 +987,7 @@ public class CarrierPrivilegesTracker extends Handler {
 
         String msg = "Initializing state:"
                 + " CarrierConfig rules=" + mCarrierConfigRules
+                + " Segmented rules=" + mSegmentedCarrierConfigRules
                 + " SIM-loaded rules=" + mUiccRules;
         if (VDBG) {
             msg +=
@@ -717,14 +1022,27 @@ public class CarrierPrivilegesTracker extends Handler {
         return obfuscated.toString();
     }
 
-    private void maybeUpdateRulesAndNotifyRegistrants(@NonNull List<UiccAccessRule> currentRules,
-            @NonNull List<UiccAccessRule> updatedRules) {
-        if (currentRules.equals(updatedRules)) return;
+    @NonNull
+    private static <T> String getObfuscatedPackages(
+            @NonNull Map<String, T> packageNamesMap) {
+        return getObfuscatedPackages(packageNamesMap.entrySet(),
+                e -> Rlog.pii(TAG, e.getKey()) + "=" + e.getValue());
+    }
+
+    private <T> boolean maybeUpdateRules(@NonNull List<T> currentRules,
+            @NonNull List<T> updatedRules) {
+        if (currentRules.equals(updatedRules)) return false;
 
         currentRules.clear();
         currentRules.addAll(updatedRules);
+        return true;
+    }
 
-        maybeUpdatePrivilegedPackagesAndNotifyRegistrants();
+    private <T> void maybeUpdateRulesAndNotifyRegistrants(@NonNull List<T> currentRules,
+            @NonNull List<T> updatedRules) {
+        if (maybeUpdateRules(currentRules, updatedRules)) {
+            maybeUpdatePrivilegedPackagesAndNotifyRegistrants();
+        }
     }
 
     private void maybeUpdatePrivilegedPackagesAndNotifyRegistrants() {
@@ -743,10 +1061,11 @@ public class CarrierPrivilegesTracker extends Handler {
                     + currentPrivilegedPackageInfo);
 
             carrierPrivilegesPackageNamesChanged =
-                    !currentPrivilegedPackageInfo.mPackageNames.equals(
-                            mPrivilegedPackageInfo.mPackageNames);
+                    !currentPrivilegedPackageInfo.getPackageNames().equals(
+                            mPrivilegedPackageInfo.getPackageNames());
             carrierPrivilegesUidsChanged =
-                    !currentPrivilegedPackageInfo.mUids.equals(mPrivilegedPackageInfo.mUids);
+                    !currentPrivilegedPackageInfo.getUids().equals(
+                            mPrivilegedPackageInfo.getUids());
             carrierServiceChanged = !currentPrivilegedPackageInfo.mCarrierService.equals(
                     mPrivilegedPackageInfo.mCarrierService);
         } finally {
@@ -760,22 +1079,17 @@ public class CarrierPrivilegesTracker extends Handler {
             mPrivilegedPackageInfoLock.writeLock().unlock();
         }
 
-        mPrivilegedPackageInfoLock.readLock().lock();
-        try {
-            if (carrierPrivilegesPackageNamesChanged || carrierPrivilegesUidsChanged) {
-                mTelephonyRegistryManager.notifyCarrierPrivilegesChanged(
-                        mPhone.getPhoneId(),
-                        Collections.unmodifiableSet(mPrivilegedPackageInfo.mPackageNames),
-                        Collections.unmodifiableSet(mPrivilegedPackageInfo.mUids));
-            }
+        if (carrierPrivilegesPackageNamesChanged || carrierPrivilegesUidsChanged) {
+            mTelephonyRegistryManager.notifyCarrierPrivilegesChanged(
+                    mPhone.getPhoneId(),
+                    currentPrivilegedPackageInfo.getPackageNames(),
+                    currentPrivilegedPackageInfo.getUids());
+        }
 
-            if (carrierServiceChanged) {
-                mTelephonyRegistryManager.notifyCarrierServiceChanged(mPhone.getPhoneId(),
-                        mPrivilegedPackageInfo.mCarrierService.first,
-                        mPrivilegedPackageInfo.mCarrierService.second);
-            }
-        } finally {
-            mPrivilegedPackageInfoLock.readLock().unlock();
+        if (carrierServiceChanged) {
+            mTelephonyRegistryManager.notifyCarrierServiceChanged(mPhone.getPhoneId(),
+                    currentPrivilegedPackageInfo.mCarrierService.first,
+                    currentPrivilegedPackageInfo.mCarrierService.second);
         }
 
         // Update set of enabled carrier apps now that the privilege rules may have changed.
@@ -789,6 +1103,7 @@ public class CarrierPrivilegesTracker extends Handler {
         Set<String> carrierServiceEligiblePackages = new ArraySet<>();
         Set<String> privilegedPackageNames = new ArraySet<>();
         Set<Integer> privilegedUids = new ArraySet<>();
+        SparseArray<PrivilegedUidInfo> privilegedUidsMap = new SparseArray<>();
         int simPrivilegedPackageCount = 0;
         int configPrivilegedPackageCount = 0;
 
@@ -798,22 +1113,44 @@ public class CarrierPrivilegesTracker extends Handler {
             Set<byte[]> fullCerts = getCertsForPackage(e.getKey());
 
             final int priv = getPackagePrivilegedStatus(e.getKey(), fullCerts);
-            switch (priv) {
-                case PACKAGE_PRIVILEGED_FROM_SIM: // fallthrough
-                case PACKAGE_PRIVILEGED_FROM_CARRIER_SERVICE_TEST_OVERRIDE:
-                    carrierServiceEligiblePackages.add(e.getKey());
-                    simPrivilegedPackageCount++;
-                    break;
-                case PACKAGE_PRIVILEGED_FROM_CARRIER_CONFIG:
-                    configPrivilegedPackageCount++;
-                    break;
-                default:
-                    continue;
+            if (priv != PACKAGE_NOT_PRIVILEGED) {
+                if (!mFeatureFlags.carrierPrivilegeSegmentation()) {
+                    privilegedPackageNames.add(e.getKey());
+                    Set<Integer> uids = getUidsForPackage(e.getKey(), /* invalidateCache= */ false);
+                    privilegedUids.addAll(uids);
+                }
+
+                switch (priv) {
+                    case PACKAGE_PRIVILEGED_FROM_SIM,
+                            PACKAGE_PRIVILEGED_FROM_CARRIER_SERVICE_TEST_OVERRIDE -> {
+                        carrierServiceEligiblePackages.add(e.getKey());
+                        simPrivilegedPackageCount++;
+                    }
+                    case PACKAGE_PRIVILEGED_FROM_CARRIER_CONFIG ->
+                        configPrivilegedPackageCount++;
+                }
             }
 
-            privilegedPackageNames.add(e.getKey());
-            privilegedUids.addAll(
-                    getUidsForPackage(e.getKey(), /* invalidateCache= */ false));
+            Set<Integer> allowedSegments = getPackagePrivilegedSegments(e.getKey(), fullCerts);
+            if (mFeatureFlags.carrierPrivilegeSegmentation()) {
+                Set<Integer> uids = getUidsForPackage(e.getKey(), /* invalidateCache= */ false);
+                if (priv != PACKAGE_NOT_PRIVILEGED || !allowedSegments.isEmpty()) {
+                    for (int uid : uids) {
+                        PrivilegedUidInfo uidInfo = privilegedUidsMap.get(uid);
+                        if (uidInfo == null) {
+                            uidInfo = new PrivilegedUidInfo(uid, new ArraySet<>(),
+                                    new ArrayMap<>());
+                            privilegedUidsMap.put(uid, uidInfo);
+                        }
+                        if (priv != PACKAGE_NOT_PRIVILEGED) {
+                            uidInfo.mPackageNames.add(e.getKey());
+                        }
+                        if (!allowedSegments.isEmpty()) {
+                            uidInfo.mPackageNamesToSegments.put(e.getKey(), allowedSegments);
+                        }
+                    }
+                }
+            }
         }
 
         TelephonyStatsLog.write(TelephonyStatsLog.CARRIER_PRIVILEGES_REPORTED,
@@ -821,10 +1158,16 @@ public class CarrierPrivilegesTracker extends Handler {
                 simPrivilegedPackageCount,
                 configPrivilegedPackageCount);
 
-        return new PrivilegedPackageInfo(
-                privilegedPackageNames,
-                privilegedUids,
-                getCarrierService(carrierServiceEligiblePackages));
+        if (mFeatureFlags.carrierPrivilegeSegmentation()) {
+            return new PrivilegedPackageInfo(
+                    privilegedUidsMap,
+                    getCarrierService(carrierServiceEligiblePackages));
+        } else {
+            return new PrivilegedPackageInfo(
+                    privilegedPackageNames,
+                    privilegedUids,
+                    getCarrierService(carrierServiceEligiblePackages));
+        }
     }
 
     private boolean isPackageMaybePrivileged(
@@ -845,6 +1188,22 @@ public class CarrierPrivilegesTracker extends Handler {
                 }
                 for (UiccAccessRule rule : mCarrierConfigRules) {
                     if (rule.hasMatchingCertificateHashHashAndPackageName(hashHash, pkgName)) {
+                        return true;
+                    }
+                }
+            }
+
+            if (mTestOverrideSegmentedRules != null) {
+                for (CarrierPrivilegeAccessRule rule : mTestOverrideSegmentedRules) {
+                    if (rule.getUiccAccessRule().hasMatchingCertificateHashHashAndPackageName(
+                            hashHash, pkgName)) {
+                        return true;
+                    }
+                }
+            } else {
+                for (CarrierPrivilegeAccessRule rule : mSegmentedCarrierConfigRules) {
+                    if (rule.getUiccAccessRule().hasMatchingCertificateHashHashAndPackageName(
+                            hashHash, pkgName)) {
                         return true;
                     }
                 }
@@ -889,6 +1248,24 @@ public class CarrierPrivilegesTracker extends Handler {
         return PACKAGE_NOT_PRIVILEGED;
     }
 
+    private Set<Integer> getPackagePrivilegedSegments(@NonNull String pkgName,
+            @NonNull Set<byte[]> certs) {
+        Set<Integer> allowedSegments = new ArraySet<>();
+        List<CarrierPrivilegeAccessRule> rules = mTestOverrideSegmentedRules != null
+                ? mTestOverrideSegmentedRules : mSegmentedCarrierConfigRules;
+        for (byte[] cert : certs) {
+            for (CarrierPrivilegeAccessRule rule : rules) {
+                if (rule.getUiccAccessRule().hasMatchingCertificateHashAndPackageName(
+                        cert, pkgName)) {
+                    for (int segment : rule.getSegments()) {
+                        allowedSegments.add(segment);
+                    }
+                }
+            }
+        }
+        return allowedSegments;
+    }
+
     @NonNull
     private Set<Integer> getUidsForPackage(@NonNull String pkgName, boolean invalidateCache) {
         if (invalidateCache) {
@@ -924,9 +1301,67 @@ public class CarrierPrivilegesTracker extends Handler {
     }
 
     /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what) {
+        return Message.obtain(null, what);
+    }
+
+    /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what, @Nullable Object obj) {
+        return Message.obtain(null, what, obj);
+    }
+
+    /**
+     * Prevent callers from accidentally calling obtainMessage()#send()
+     */
+    @NonNull
+    private Message obtainMessage(int what, int arg1, int arg2) {
+        return Message.obtain(null, what, arg1, arg2);
+    }
+
+    /**
+     * Ensure that all messages are always removed.
+     */
+    private void removeMessages(int what) {
+        mCurrentHandler.removeMessages(what);
+        if (mCurrentHandler != mMainThreadHandler) {
+            mMainThreadHandler.removeMessages(what);
+        }
+    }
+
+    private record DumpArgs(
+            @NonNull FileDescriptor fd,
+            @NonNull PrintWriter pw,
+            @NonNull String[] args,
+            @NonNull CountDownLatch latch) {}
+
+    /**
      * Dump the local log buffer and other internal state of CarrierPrivilegesTracker.
      */
     public void dump(@NonNull FileDescriptor fd, @NonNull PrintWriter pw, @NonNull String[] args) {
+        if (mMainThreadHandler.getLooper().isCurrentThread()) {
+            dumpInternal(fd, pw, args);
+            return;
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        mMainThreadHandler.sendMessage(
+                obtainMessage(ACTION_DUMP, new DumpArgs(fd, pw, args, latch)));
+        try {
+            if (!latch.await(10, TimeUnit.SECONDS)) {
+                pw.println("CarrierPrivilegesTracker - dump timed out");
+            }
+        } catch (InterruptedException e) {
+            pw.println("CarrierPrivilegesTracker - dump interrupted");
+        }
+    }
+
+    private void dumpInternal(@NonNull FileDescriptor fd, @NonNull PrintWriter pw,
+            @NonNull String[] args) {
         pw.println("CarrierPrivilegesTracker - phoneId: " + mPhone.getPhoneId());
         pw.println("CarrierPrivilegesTracker - Log Begin ----");
         mLocalLog.dump(fd, pw, args);
@@ -943,6 +1378,9 @@ public class CarrierPrivilegesTracker extends Handler {
         pw.println("CarrierPrivilegesTracker - Test-override rules: " + mTestOverrideRules);
         pw.println("CarrierPrivilegesTracker - SIM-loaded rules: " + mUiccRules);
         pw.println("CarrierPrivilegesTracker - Carrier config rules: " + mCarrierConfigRules);
+        pw.println(
+                "CarrierPrivilegesTracker - Segmented carrier config rules: "
+                        + mSegmentedCarrierConfigRules);
         if (VDBG) {
             pw.println(
                     "CarrierPrivilegesTracker - Obfuscated Pkgs + Certs: "
@@ -1008,9 +1446,69 @@ public class CarrierPrivilegesTracker extends Handler {
         maybeUpdatePrivilegedPackagesAndNotifyRegistrants();
     }
 
+    /**
+     * Set test segmented carrier privilege rules which will override the segmented rules from
+     * carrier privilege provider.
+     *
+     * @param rules the list of CarrierPrivilegeAccessRule, or null to clear override.
+     */
+    public void setTestOverrideSegmentedCarrierPrivilegeRules(
+            @Nullable List<CarrierPrivilegeAccessRule> rules) {
+        mCurrentHandler.sendMessage(
+                obtainMessage(ACTION_SET_TEST_OVERRIDE_SEGMENTED_RULES, rules));
+    }
+
+    /**
+     * Set test override carrier privilege segments for a package.
+     */
+    public void setTestOverrideCarrierPrivilegeSegments(
+            @NonNull String packageName, @NonNull int[] segments) {
+        Set<byte[]> certs = getCertsForPackage(packageName);
+        List<CarrierPrivilegeAccessRule> rules = new ArrayList<>();
+        for (byte[] cert : certs) {
+            rules.add(new CarrierPrivilegeAccessRule(
+                    new UiccAccessRule(cert, packageName, 0), segments));
+        }
+        setTestOverrideSegmentedCarrierPrivilegeRules(rules);
+    }
+
+    /**
+     * Clear test override carrier privilege segments.
+     */
+    public void clearTestOverrideCarrierPrivilegeSegments() {
+        setTestOverrideSegmentedCarrierPrivilegeRules(null);
+    }
+
+    private void handleSetTestOverrideSegmentedRules(
+            @Nullable List<CarrierPrivilegeAccessRule> rules) {
+        mTestOverrideSegmentedRules = rules;
+        refreshInstalledPackageCache();
+        maybeUpdatePrivilegedPackagesAndNotifyRegistrants();
+    }
+
     /** Backing of {@link TelephonyManager#checkCarrierPrivilegesForPackage}. */
     public @CarrierPrivilegeStatus int getCarrierPrivilegeStatusForPackage(
             @Nullable String packageName) {
+        return getCarrierPrivilegeStatusForPackageInternal(packageName, false, 0);
+    }
+
+    /**
+     * Backing of {@link TelephonyManager#checkCarrierPrivilegesForPackage} with segment.
+     *
+     * @throws UnsupportedOperationException if carrier privilege segmentation is disabled.
+     */
+    public @CarrierPrivilegeStatus int getCarrierPrivilegeStatusForPackage(
+            @Nullable String packageName,
+            @CarrierPrivilegeAccessRule.Segment int segment) {
+        return getCarrierPrivilegeStatusForPackageInternal(packageName, true, segment);
+    }
+
+    private @CarrierPrivilegeStatus int getCarrierPrivilegeStatusForPackageInternal(
+            @Nullable String packageName, boolean checkSegment, int segment) {
+        if (checkSegment && !mFeatureFlags.carrierPrivilegeSegmentation()) {
+            throw new UnsupportedOperationException(
+                    "getCarrierPrivilegeStatusForPackage with segment is not supported");
+        }
         if (packageName == null) return TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS;
 
         // TODO(b/205736323) consider if/how we want to account for the RULES_NOT_LOADED and
@@ -1021,11 +1519,20 @@ public class CarrierPrivilegesTracker extends Handler {
         try {
             if (mSimIsReadyButNotLoaded) {
                 return CARRIER_PRIVILEGE_STATUS_RULES_NOT_LOADED;
-            } else if (mPrivilegedPackageInfo.mPackageNames.contains(packageName)) {
-                return CARRIER_PRIVILEGE_STATUS_HAS_ACCESS;
-            } else {
-                return CARRIER_PRIVILEGE_STATUS_NO_ACCESS;
             }
+            if (mPrivilegedPackageInfo.mPackageNames.contains(packageName)) {
+                return CARRIER_PRIVILEGE_STATUS_HAS_ACCESS;
+            }
+            if (checkSegment) {
+                for (int i = 0; i < mPrivilegedPackageInfo.mPrivilegedUids.size(); i++) {
+                    PrivilegedUidInfo uidInfo = mPrivilegedPackageInfo.mPrivilegedUids.valueAt(i);
+                    Set<Integer> segments = uidInfo.mPackageNamesToSegments.get(packageName);
+                    if (segments != null && segments.contains(segment)) {
+                        return CARRIER_PRIVILEGE_STATUS_HAS_ACCESS;
+                    }
+                }
+            }
+            return CARRIER_PRIVILEGE_STATUS_NO_ACCESS;
         } finally {
             mPrivilegedPackageInfoLock.readLock().unlock();
         }
@@ -1037,7 +1544,7 @@ public class CarrierPrivilegesTracker extends Handler {
         mPrivilegedPackageInfoLock.readLock().lock();
         try {
             return mSimIsReadyButNotLoaded ? Collections.emptySet() :
-                    Collections.unmodifiableSet(mPrivilegedPackageInfo.mPackageNames);
+                    Collections.unmodifiableSet(mPrivilegedPackageInfo.getPackageNames());
         } finally {
             mPrivilegedPackageInfoLock.readLock().unlock();
         }
@@ -1048,6 +1555,27 @@ public class CarrierPrivilegesTracker extends Handler {
      * TelephonyManager#getCarrierPrivilegeStatus(int)}.
      */
     public @CarrierPrivilegeStatus int getCarrierPrivilegeStatusForUid(int uid) {
+        return getCarrierPrivilegeStatusForUidInternal(uid, false, 0);
+    }
+
+    /**
+     * Backing of {@link TelephonyManager#hasCarrierPrivileges} and {@link
+     * TelephonyManager#getCarrierPrivilegeStatus(int)} with segment.
+     *
+     * @throws UnsupportedOperationException if carrier privilege segmentation is disabled.
+     */
+    public @CarrierPrivilegeStatus int getCarrierPrivilegeStatusForUid(int uid,
+            @CarrierPrivilegeAccessRule.Segment int segment) {
+        return getCarrierPrivilegeStatusForUidInternal(uid, true, segment);
+    }
+
+    private @CarrierPrivilegeStatus int getCarrierPrivilegeStatusForUidInternal(
+            int uid, boolean checkSegment, int segment) {
+        if (checkSegment && !mFeatureFlags.carrierPrivilegeSegmentation()) {
+            throw new UnsupportedOperationException(
+                    "getCarrierPrivilegeStatusForUid with segment is not supported");
+        }
+
         // TODO(b/205736323) consider if/how we want to account for the RULES_NOT_LOADED and
         // ERROR_LOADING_RULES constants. Technically those will never be returned today since those
         // results are only from the SIM rules, but the CC rules' result (which never has these
@@ -1056,11 +1584,19 @@ public class CarrierPrivilegesTracker extends Handler {
         try {
             if (mSimIsReadyButNotLoaded) {
                 return CARRIER_PRIVILEGE_STATUS_RULES_NOT_LOADED;
-            } else if (mPrivilegedPackageInfo.mUids.contains(uid)) {
-                return CARRIER_PRIVILEGE_STATUS_HAS_ACCESS;
-            } else {
-                return CARRIER_PRIVILEGE_STATUS_NO_ACCESS;
             }
+            if (!mFeatureFlags.carrierPrivilegeSegmentation()) {
+                if (mPrivilegedPackageInfo.mUids.contains(uid)) {
+                    return CARRIER_PRIVILEGE_STATUS_HAS_ACCESS;
+                }
+            } else {
+                PrivilegedUidInfo uidInfo = mPrivilegedPackageInfo.mPrivilegedUids.get(uid);
+                if (uidInfo != null && (!uidInfo.mPackageNames.isEmpty()
+                        || (checkSegment && uidInfo.hasSegment(segment)))) {
+                    return CARRIER_PRIVILEGE_STATUS_HAS_ACCESS;
+                }
+            }
+            return CARRIER_PRIVILEGE_STATUS_NO_ACCESS;
         } finally {
             mPrivilegedPackageInfoLock.readLock().unlock();
         }

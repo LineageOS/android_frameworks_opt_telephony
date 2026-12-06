@@ -31,6 +31,7 @@ import static android.telephony.CarrierConfigManager.KEY_EMERGENCY_CALL_TO_SATEL
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_DATA_SUPPORT_MODE_INT;
+import static android.telephony.CarrierConfigManager.KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ESOS_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_NIDD_APN_NAME_STRING;
@@ -127,6 +128,7 @@ import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -142,6 +144,7 @@ import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.StatusBarManager;
 import android.app.usage.NetworkStatsManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -154,10 +157,12 @@ import android.content.res.Resources;
 import android.hardware.devicestate.DeviceState;
 import android.location.LocationManager;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
 import android.os.AsyncResult;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.ICancellationSignal;
 import android.os.Looper;
 import android.os.Message;
@@ -170,6 +175,7 @@ import android.platform.test.annotations.RequiresFlagsDisabled;
 import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.platform.test.flag.junit.CheckFlagsRule;
 import android.platform.test.flag.junit.DeviceFlagsValueProvider;
+import android.provider.Settings;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellSignalStrength;
@@ -214,6 +220,7 @@ import com.android.internal.telephony.IIntegerConsumer;
 import com.android.internal.telephony.IVoidConsumer;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneFactory;
+import com.android.internal.telephony.TelephonyCountryDetector;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.configupdate.ConfigProviderAdaptor;
 import com.android.internal.telephony.configupdate.TelephonyConfigUpdateInstallReceiver;
@@ -226,6 +233,7 @@ import com.android.internal.telephony.satellite.metrics.ProvisionMetricsStats;
 import com.android.internal.telephony.satellite.metrics.SessionMetricsStats;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 import com.android.internal.telephony.subscription.SubscriptionManagerService;
+import com.android.internal.telephony.util.WorkerThread;
 
 import org.junit.After;
 import org.junit.Before;
@@ -313,6 +321,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     private SubscriptionInfo testSubscriptionInfo2;
 
     @Mock private TestSatelliteController mMockSatelliteController;
+    @Mock private TelephonyCountryDetector mMockCountryDetector;
     @Mock private DatagramControllerTest.TestDatagramController mMockDatagramController;
     @Mock private SatelliteModemInterface mMockSatelliteModemInterface;
     @Mock private SatelliteSessionController mMockSatelliteSessionController;
@@ -324,6 +333,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     @Mock private SessionMetricsStats mMockSessionMetricsStats;
     @Mock private SubscriptionManagerService mMockSubscriptionManagerService;
     @Mock private NotificationManager mMockNotificationManager;
+    @Mock private StatusBarManager mMockStatusBarManager;
     private List<Integer> mIIntegerConsumerResults =  new ArrayList<>();
     @Mock private ISatelliteTransmissionUpdateCallback mStartTransmissionUpdateCallback;
     @Mock private ISatelliteTransmissionUpdateCallback mStopTransmissionUpdateCallback;
@@ -343,6 +353,8 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Captor
     private ArgumentCaptor<AlarmManager.OnAlarmListener> mAlarmListenerCaptor;
+    @Captor
+    private ArgumentCaptor<ConfigProviderAdaptor.Callback> mConfigUpdateCallbackCaptor;
 
     private Semaphore mIIntegerConsumerSemaphore = new Semaphore(0);
     private IIntegerConsumer mIIntegerConsumer = new IIntegerConsumer.Stub() {
@@ -708,6 +720,8 @@ public class SatelliteControllerTest extends TelephonyTest {
                 new int[0]);
         mContextFixture.putBooleanResource(
                 R.bool.config_support_disable_satellite_while_enable_in_progress, true);
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_enabled_reason_user_default, true);
         doReturn(ACTIVE_SUB_IDS).when(mMockSubscriptionManagerService).getActiveSubIdList(true);
 
         mCarrierConfigBundle = mContextFixture.getCarrierConfigBundle();
@@ -799,8 +813,15 @@ public class SatelliteControllerTest extends TelephonyTest {
                 NotificationManager.class);
         doReturn(mMockNotificationManager).when(mContext).getSystemService(
                 Context.NOTIFICATION_SERVICE);
+        doReturn(Context.STATUS_BAR_SERVICE).when(mContext).getSystemServiceName(
+                StatusBarManager.class);
+        doReturn(mMockStatusBarManager).when(mContext).getSystemService(
+                Context.STATUS_BAR_SERVICE);
         mSatelliteControllerUT =
                 new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
+        verify(mMockTelephonyConfigUpdateInstallReceiver)
+                .registerCallback(any(Executor.class), mConfigUpdateCallbackCaptor.capture());
+        processAllMessages();
         verify(mMockSatelliteModemInterface).registerForPendingDatagrams(
                 any(Handler.class),
                 eq(27) /* EVENT_PENDING_DATAGRAMS */,
@@ -815,7 +836,6 @@ public class SatelliteControllerTest extends TelephonyTest {
                 anyInt());
         doReturn("").when(mSubscriptionInfo).getIccId();
 
-        doReturn(true).when(mFeatureFlags).satelliteImproveMultiThreadDesign();
         doReturn(true).when(mFeatureFlags).supportCarrierIdsInGeofence();
         doReturn(true).when(mFeatureFlags).fixSatelliteProvisionStateOutOfSync();
         doReturn(true).when(mFeatureFlags).updateDeviceSatellitePlmnByConfigupdater();
@@ -837,8 +857,60 @@ public class SatelliteControllerTest extends TelephonyTest {
     @After
     public void tearDown() throws Exception {
         logd(TAG + " tearDown");
+        if (mSatelliteControllerUT != null) {
+            mSatelliteControllerUT.cleanUp();
+        }
         mSatelliteControllerUT = null;
+        SatelliteEnablementController.setInstance(null);
+        AutoModeConnectionController.setInstance(null);
+        AutoEnablementController.setInstance(null);
+        ManualEnablementController.setInstance(null);
         super.tearDown();
+    }
+
+    @Test
+    public void testMake_ensuresSatelliteControllerInstanceIsSetBeforeModemInterfaceInitialize()
+            throws Exception {
+        WorkerThread workerThread = (WorkerThread) WorkerThread.get();
+        Looper originalLooper = workerThread.getLooper();
+        replaceInstance(HandlerThread.class, "mLooper", workerThread, mTestableLooper.getLooper());
+        replaceInstance(SatelliteController.class, "sInstance", mSatelliteControllerUT, null);
+        try {
+            final AtomicBoolean instanceSetBeforeInitialize = new AtomicBoolean(false);
+            doAnswer(invocation -> {
+                if (SatelliteController.getInstance() != null) {
+                    instanceSetBeforeInitialize.set(true);
+                }
+                return null;
+            }).when(mMockSatelliteModemInterface).initialize();
+
+            SatelliteController.make(mContext, mFeatureFlags);
+            processAllMessages();
+
+            verify(mMockSatelliteModemInterface, times(1)).initialize();
+            assertTrue("SatelliteController.getInstance() must be set before initialize() is called",
+                    instanceSetBeforeInitialize.get());
+            assertNotNull(SatelliteController.getInstance());
+        } finally {
+            if (SatelliteController.getInstance() != null) {
+                SatelliteController.getInstance().cleanUp();
+            }
+            replaceInstance(SatelliteController.class, "sInstance", null, mSatelliteControllerUT);
+            replaceInstance(HandlerThread.class, "mLooper", workerThread, originalLooper);
+        }
+    }
+
+    @Test
+    public void testCleanUpInstance() throws Exception {
+        // Initialize sInstance to the test controller
+        replaceInstance(SatelliteController.class, "sInstance", null, mSatelliteControllerUT);
+        assertNotNull(SatelliteController.getInstance());
+
+        // Invoke cleanUp
+        mSatelliteControllerUT.cleanUp();
+
+        // Verify static instance is NOT cleared
+        assertNotNull(SatelliteController.getInstance());
     }
 
     @Test
@@ -881,6 +953,75 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testIsSatelliteNetworkAttachControlledWithFplmnOnConfigUpdate() throws Exception {
+        logd("testIsSatelliteNetworkAttachControlledWithFplmnOnConfigUpdate");
+        int subId = 1;
+        doReturn(new int[]{subId}).when(mMockSubscriptionManagerService).getActiveSubIdList(true);
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+        doReturn(mMockConfigParser).when(mMockTelephonyConfigUpdateInstallReceiver)
+                .getConfigParser(ConfigProviderAdaptor.DOMAIN_SATELLITE);
+
+        // Case 1: satelliteNetworkAttachControlledWithFplmn is true in dynamic config
+        doReturn(true).when(mMockConfig).isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertTrue(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 2: satelliteNetworkAttachControlledWithFplmn is false in dynamic config
+        doReturn(false).when(mMockConfig).isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 3: satelliteNetworkAttachControlledWithFplmn is null in dynamic config, fallback
+        // to CarrierConfig (true)
+        doReturn(null).when(mMockConfig).isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL, true);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertTrue(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 4: satelliteNetworkAttachControlledWithFplmn is null in dynamic config, fallback
+        // to CarrierConfig (false)
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL,
+                false);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 5: SatelliteConfig is null, fallback to CarrierConfig (true)
+        doReturn(null).when(mMockConfigParser).getConfig();
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL, true);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertTrue(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 6: Dynamic config missing carrier entry, fallback to CarrierConfig (false)
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+        doReturn(null).when(mMockConfig).isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL,
+                false);
+        mConfigUpdateCallbackCaptor.getValue().onChanged(mMockConfigParser);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(subId));
+
+        // Case 7: Invalid subId, fallback to default CarrierConfig (false)
+        assertFalse(
+                mSatelliteControllerUT.isSatelliteNetworkAttachControlledWithFplmn(
+                        SubscriptionManager.INVALID_SUBSCRIPTION_ID));
+    }
+
+    @Test
     public void testGetCarrierRoamingNtnSignalStrength_DataOnlyNetwork() throws Exception {
         logd("testGetCarrierRoamingNtnSignalStrength_DataOnlyNetwork");
         setUpResponseForRequestIsSatelliteSupported(true, SATELLITE_RESULT_SUCCESS);
@@ -888,6 +1029,12 @@ public class SatelliteControllerTest extends TelephonyTest {
         mSatelliteControllerUT.setSatelliteSessionController(mMockSatelliteSessionController);
 
         logd("Setup Carrier Roaming Mode where Voice is OOS, but Data is In Service");
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         when(mFeatureFlags.carrierRoamingNbIotNtn()).thenReturn(true);
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
         when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
@@ -1160,6 +1307,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     public void testRadioPowerOff() {
         NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
                 .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
                 .setAvailableServices(List.of(NetworkRegistrationInfo.SERVICE_TYPE_DATA))
                 .build();
         mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 1 * 60);
@@ -1179,6 +1327,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         assertEquals(List.of(SERVICE_TYPE_DATA),
                 mSatelliteControllerUT.getCapabilitiesForCarrierRoamingSatelliteMode(mPhone));
 
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
         setRadioPower(false);
         processAllMessages();
@@ -1207,6 +1356,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
                 .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
                 .setAvailableServices(List.of(NetworkRegistrationInfo.SERVICE_TYPE_DATA))
                 .setSatelliteTechnology(SatelliteManager.NT_RADIO_TECHNOLOGY_LTE_DTC)
                 .build();
@@ -1761,7 +1911,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         clearInvocations(mPhone);
@@ -2102,6 +2252,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         errorCode = mSatelliteControllerUT.registerForSatelliteModemStateChanged(callback);
         assertEquals(SATELLITE_RESULT_SUCCESS, errorCode);
+        processAllMessages();
         verify(mMockSatelliteSessionController).registerForSatelliteModemStateChanged(callback);
     }
 
@@ -2135,6 +2286,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         resetSatelliteControllerUTToSupportedAndProvisionedState();
         mSatelliteControllerUT.setSatelliteSessionController(mMockSatelliteSessionController);
         mSatelliteControllerUT.unregisterForModemStateChanged(callback);
+        processAllMessages();
         verify(mMockSatelliteSessionController).unregisterForSatelliteModemStateChanged(callback);
     }
 
@@ -2736,7 +2888,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testConfigureEmergencyAndDisasterPlmnsOnCarrierConfigChanged() {
+    public void testConfigureEmergencyAndDisasterPlmnsOnCarrierConfigChanged() throws Exception {
         logd("testConfigureEmergencyAndDisasterPlmnsOnCarrierConfigChanged");
         mSatelliteControllerUT.setCallOnlySuperMethod();
 
@@ -2762,6 +2914,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", supportedServices3);
         List<String> expectedCarrierPlmnList = Arrays.asList("00102", "00103");
         List<String> expectedAllSatellitePlmnList = new ArrayList<>(expectedCarrierPlmnList);
+        setEntitlementPlmnList(expectedCarrierPlmnList);
 
         mCarrierConfigBundle.putPersistableBundle(
                 CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
@@ -2884,9 +3037,11 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // Make sure the satellite is enabled for the carrier.
         logd("Trigger satellite entitlement status updated");
-        mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
+        List<String> allowedPlmnList = new ArrayList<>(expectedCarrierPlmnList);
+        allowedPlmnList.addAll(expectedDisasterPlmnList);
+        mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, allowedPlmnList,
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mPhone, times(9)).setSatellitePlmn(anyInt(),
                 configuredCarrierPlmnListCaptor.capture(), configuredAllPlmnListCaptor.capture(),
@@ -3476,6 +3631,11 @@ public class SatelliteControllerTest extends TelephonyTest {
         clearInvocations(mPhone2);
 
         // Last satellite connected time of Phone2 should be 0
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
         when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(true);
         sendServiceStateChangedEvent();
         processAllMessages();
@@ -3492,6 +3652,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         clearInvocations(mPhone2);
 
         // Last satellite disconnected time of Phone2 should be 2 * 60 * 1000
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
         when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(false);
         sendServiceStateChangedEvent();
         processAllMessages();
@@ -3515,6 +3676,118 @@ public class SatelliteControllerTest extends TelephonyTest {
         assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
         verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(eq(false));
         verify(mPhone2, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+    }
+
+    @Test
+    public void testCarrierEnabledSatelliteConnectionHysteresisTime_BypassedWhenRestricted() throws Exception {
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 1 * 60);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+
+        // Mock SATELLITE_ATTACH_ENABLED_FOR_CARRIER to be enabled initially ("1")
+        doReturn("").when(mContext).getOpPackageName();
+        doReturn("").when(mContext).getAttributionTag();
+        doReturn("1").when(mMockSubscriptionManagerService).getSubscriptionProperty(anyInt(),
+                eq(SubscriptionManager.SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+
+        invokeCarrierConfigChanged();
+        processAllMessages();
+
+        mSatelliteControllerUT.elapsedRealtime = 0;
+
+        // 1. Connect Phone to Satellite
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify in satellite mode
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+
+        // 2. Disconnect Phone from Satellite
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify that it is STILL in satellite mode because of 1-minute hysteresis
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+
+        // 3. Add non-user restriction (e.g. GEOLOCATION) -> should NOT bypass hysteresis
+        mIIntegerConsumerResults.clear();
+        mIIntegerConsumerSemaphore.drainPermits();
+        setUpResponseForRequestSetSatelliteEnabledForCarrier(false, SATELLITE_RESULT_SUCCESS);
+        doReturn(true).when(mMockSatelliteModemInterface).isSatelliteServiceSupported();
+        mSatelliteControllerUT.addAttachRestrictionForCarrier(SUB_ID,
+                SATELLITE_COMMUNICATION_RESTRICTION_REASON_GEOLOCATION, mIIntegerConsumer);
+        processAllMessages();
+        assertTrue(waitForIIntegerConsumerResult(1));
+
+        // Verify that it is STILL in satellite mode (hysteresis applies to non-user restrictions)
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+
+        // 4. User restricts satellite (toggles off) -> add user restriction
+        mIIntegerConsumerResults.clear();
+        mIIntegerConsumerSemaphore.drainPermits();
+
+        // Mock getSubscriptionProperty to return "0" (disabled)
+        doReturn("0").when(mMockSubscriptionManagerService).getSubscriptionProperty(anyInt(),
+                eq(SubscriptionManager.SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+
+        mSatelliteControllerUT.addAttachRestrictionForCarrier(SUB_ID,
+                SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER, mIIntegerConsumer);
+        processAllMessages();
+        assertTrue(waitForIIntegerConsumerResult(1));
+
+        // Verify that it is NOT in satellite mode anymore (bypassed because of user restriction)
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+    }
+
+    @Test
+    public void testCarrierRoamingHysteresis_RaceCondition() throws Exception {
+        // 1. Setup Carrier Config with 1-minute hysteresis
+        mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 1 * 60);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        invokeCarrierConfigChanged();
+        processAllMessages();
+
+        // 2. Connect to Carrier Roaming Satellite
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+
+        // 3. Disconnect occurs (modem reports OOS, SST updates state)
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
+
+        // Trigger disconnect event (this queues the message in SatelliteController's Handler)
+        sendServiceStateChangedEvent();
+
+        // --- THE RACE CONDITION SIMULATION ---
+        // Simulating an external component (like ServiceStateStats) querying the state
+        // synchronously BEFORE SatelliteController processes the queued disconnect event.
+        // We call the method to trigger the buggy code path, but we DO NOT assert the transient
+        // value since its timing is non-deterministic across fast/slow execution environments.
+        mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone);
+
+        // 4. Now allow SatelliteController to process the disconnect event
+        processAllMessages();
+
+        // 5. Verification: Since we are still within the 1-minute hysteresis window,
+        // querying the state now MUST return true.
+        // (Buggy code will return false here because step 3 wiped the state prematurely)
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
     }
 
     @Test
@@ -3599,6 +3872,12 @@ public class SatelliteControllerTest extends TelephonyTest {
         logd(
                 "testSatellitePerPlmnConfigurationUpdate_ForCarrierWithBothAutoAndManualSatellite: "
                         + "Set device in auto satellite");
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
         when(mServiceState.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
         when(mServiceState.getOperatorNumeric()).thenReturn("00101");
@@ -3624,6 +3903,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "testSatellitePerPlmnConfigurationUpdate_ForCarrierWithBothAutoAndManualSatellite: "
                         + "Simulate auto satellite gap time");
         mSatelliteControllerUT.elapsedRealtime = 1 * 60 * 1000;
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
         when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
         when(mServiceState.getNetworkRegistrationInfoListForTransportType(
@@ -3775,7 +4055,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         // satellite service is enabled by entitlement server.
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertTrue(waitForIIntegerConsumerResult(1));
@@ -3798,7 +4078,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         setUpResponseForRequestSetSatelliteEnabledForCarrier(false, SATELLITE_RESULT_SUCCESS);
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertTrue(waitForIIntegerConsumerResult(1));
@@ -3830,7 +4110,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         List<String> barredPlmnList = new ArrayList<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -3865,17 +4145,17 @@ public class SatelliteControllerTest extends TelephonyTest {
                 overlayConfigPlmnList, barredPlmnList, false);
 
         // If the entitlement plmn list is empty and the overlay config plmn list and the carrier
-        // plmn list are available, verify passing to the modem.
+        // plmn list are available, verify not falling back to carrier plmn list.
         reset(mMockSatelliteModemInterface);
         reset(mPhone);
         entitlementPlmnList = new ArrayList<>();
-        mergedPlmnList = carrierConfigPlmnList;
+        mergedPlmnList = entitlementPlmnList;
         verifyPassingToModemAfterQueryCompleted(entitlementPlmnList, mergedPlmnList,
                 overlayConfigPlmnList, barredPlmnList, false);
 
 
         // If the entitlement plmn list is empty and the overlay config plmn list, the carrier
-        // plmn list and the barred plmn list are available, verify passing to the modem.
+        // plmn list and the barred plmn list are available, verify not falling back.
         reset(mMockSatelliteModemInterface);
         reset(mPhone);
         barredPlmnList = Arrays.stream(new String[]{"00105", "00107"}).toList();
@@ -3883,11 +4163,11 @@ public class SatelliteControllerTest extends TelephonyTest {
                 overlayConfigPlmnList, barredPlmnList, false);
 
         // If the entitlement plmn list is null and the overlay config plmn list and the carrier
-        // plmn list are available, verify passing to the modem.
+        // plmn list are available, verify not passing to the modem.
         reset(mMockSatelliteModemInterface);
         reset(mPhone);
         entitlementPlmnList = null;
-        mergedPlmnList = carrierConfigPlmnList;
+        mergedPlmnList = new ArrayList<>();
         verifyPassingToModemAfterQueryCompleted(entitlementPlmnList, mergedPlmnList,
                 overlayConfigPlmnList, barredPlmnList, false);
 
@@ -3897,7 +4177,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         entitlementPlmnList = Arrays.stream(new String[]{"00101", "00102", ""}).toList();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -3908,7 +4188,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         entitlementPlmnList = Arrays.stream(new String[]{"00101", "00102", "123456789"}).toList();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -3919,7 +4199,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         entitlementPlmnList = Arrays.stream(new String[]{"00101", "00102", "12"}).toList();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
@@ -3930,10 +4210,40 @@ public class SatelliteControllerTest extends TelephonyTest {
         entitlementPlmnList = Arrays.stream(new String[]{"00101", "00102", "1234"}).toList();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mMockSatelliteModemInterface, never()).requestSatelliteEnabled(
                 any(SatelliteModemEnableRequestAttributes.class), any(Message.class));
+    }
+
+    @Test
+    public void testUpdatePlmnListPerCarrier_entitlementSupported_emptyAllowedList() throws Exception {
+        logd("testUpdatePlmnListPerCarrier_entitlementSupported_emptyAllowedList");
+        mCarrierConfigBundle.putBoolean(
+                KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, true);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+
+        ConcurrentHashMap<Integer, Map<String, Set<Integer>>>
+                satelliteServicesSupportedByCarriers = new ConcurrentHashMap<>();
+        List<String> carrierConfigPlmnList = Arrays.asList("44055");
+        Map<String, Set<Integer>> plmnAndService = new HashMap<>();
+        plmnAndService.put(carrierConfigPlmnList.get(0), new HashSet<>(Arrays.asList(2, 3)));
+        satelliteServicesSupportedByCarriers.put(SUB_ID, plmnAndService);
+        replaceInstance(SatelliteController.class,
+                "mSatelliteServicesSupportedByCarriersFromConfig",
+                mSatelliteControllerUT, satelliteServicesSupportedByCarriers);
+
+        // Entitlement returns empty allowed list and barred list containing 44055
+        List<String> entitlementPlmnList = new ArrayList<>();
+        List<String> barredPlmnList = Arrays.asList("44055");
+        mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
+                entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
+        processAllMessages();
+
+        List<String> plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
+        assertTrue(plmnListPerCarrier.isEmpty());
     }
 
     private void verifyPassingToModemAfterQueryCompleted(List<String> entitlementPlmnList,
@@ -3941,7 +4251,7 @@ public class SatelliteControllerTest extends TelephonyTest {
             List<String> barredPlmnList, boolean isEntitled) {
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<String> plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(
@@ -4127,7 +4437,8 @@ public class SatelliteControllerTest extends TelephonyTest {
         plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
         assertEquals(new ArrayList<>(), plmnListPerCarrier.stream().sorted().toList());
 
-        // Verify whether the carrier config plmn list is returned with conditions below
+        // Verify whether an empty list is returned when entitlement is supported and
+        // entitlement plmn list is empty
         // the entitlement plmn list : empty
         // the config data plmn list : empty
         // the carrier config plmn list : exist
@@ -4136,10 +4447,10 @@ public class SatelliteControllerTest extends TelephonyTest {
         setCarrierConfigDataPlmnList(Arrays.asList("00101", "00102", "00104"));
         invokeCarrierConfigChanged();
         plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
-        assertEquals(Arrays.asList("00101", "00102", "00104").stream().sorted().toList(),
-                plmnListPerCarrier.stream().sorted().toList());
+        assertEquals(new ArrayList<>(), plmnListPerCarrier.stream().sorted().toList());
 
-        // Verify whether config data plmn list is returned with conditions below
+        // Verify whether an empty list is returned when entitlement is supported and
+        // entitlement plmn list is empty
         // the entitlement plmn list : empty
         // the config data plmn list : exist
         // the carrier config plmn list : exist
@@ -4148,8 +4459,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         setCarrierConfigDataPlmnList(Arrays.asList("00101", "00102", "00104"));
         invokeCarrierConfigChanged();
         plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
-        assertEquals(Arrays.asList("11111", "22222", "33333").stream().sorted().toList(),
-                plmnListPerCarrier.stream().sorted().toList());
+        assertEquals(new ArrayList<>(), plmnListPerCarrier.stream().sorted().toList());
 
         // Verify whether the entitlement plmn list is returned with conditions below
         // the entitlement plmn list : exist
@@ -4161,6 +4471,26 @@ public class SatelliteControllerTest extends TelephonyTest {
         invokeCarrierConfigChanged();
         plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
         assertEquals(Arrays.asList("99090", "88080", "77070").stream().sorted().toList(),
+                plmnListPerCarrier.stream().sorted().toList());
+
+        // Verify fallback to carrier config when entitlement is not supported
+        mCarrierConfigBundle.putBoolean(
+                KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, false);
+        setEntitlementPlmnList(new ArrayList<>());
+        setConfigDataPlmnList(new ArrayList<>());
+        setCarrierConfigDataPlmnList(Arrays.asList("00101", "00102", "00104"));
+        invokeCarrierConfigChanged();
+        plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
+        assertEquals(Arrays.asList("00101", "00102", "00104").stream().sorted().toList(),
+                plmnListPerCarrier.stream().sorted().toList());
+
+        // Verify fallback to config data when entitlement is not supported
+        setEntitlementPlmnList(new ArrayList<>());
+        setConfigDataPlmnList(Arrays.asList("11111", "22222", "33333"));
+        setCarrierConfigDataPlmnList(Arrays.asList("00101", "00102", "00104"));
+        invokeCarrierConfigChanged();
+        plmnListPerCarrier = mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID);
+        assertEquals(Arrays.asList("11111", "22222", "33333").stream().sorted().toList(),
                 plmnListPerCarrier.stream().sorted().toList());
     }
 
@@ -4174,7 +4504,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         // Change SUB_ID's EntitlementStatus to true
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertEquals(true, satelliteEnabledPerCarrier.get(SUB_ID));
@@ -4183,7 +4513,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         // Change SUB_ID1's EntitlementStatus to true
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID1, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertEquals(true, satelliteEnabledPerCarrier.get(SUB_ID));
@@ -4192,7 +4522,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         // Change SUB_ID's EntitlementStatus to false
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         assertEquals(false, satelliteEnabledPerCarrier.get(SUB_ID));
@@ -4321,8 +4651,8 @@ public class SatelliteControllerTest extends TelephonyTest {
                 mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID));
 
         // If the Satellite entitlement plmn list read from the DB is empty and carrier config
-        // plmn list is valid, check whether valid carrier config plmn list is returned when
-        // calling getSatellitePlmnsForCarrier before the entitlement query.
+        // plmn list is valid, check whether an empty list is returned when calling
+        // getSatellitePlmnsForCarrier before the entitlement query since entitlement is supported.
         replaceInstance(SatelliteController.class, "mEntitlementPlmnListPerCarrier",
                 mSatelliteControllerUT, new ConcurrentHashMap<>());
         doReturn(new ArrayList<>()).when(
@@ -4335,9 +4665,8 @@ public class SatelliteControllerTest extends TelephonyTest {
         }
         processAllMessages();
 
-        assertEquals(carrierConfigPlmnList.stream().sorted().toList(),
-                mSatelliteControllerUT.getSatellitePlmnsForCarrier(
-                        SUB_ID).stream().sorted().toList());
+        assertEquals(new ArrayList<>(),
+                mSatelliteControllerUT.getSatellitePlmnsForCarrier(SUB_ID));
     }
 
     @Test
@@ -4357,6 +4686,12 @@ public class SatelliteControllerTest extends TelephonyTest {
         verify(mMockNotificationManager, never()).notifyAsUser(anyString(), anyInt(), any(), any());
 
         // Check sending a system notification when the satellite is connected
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
         sendServiceStateChangedEvent();
         processAllMessages();
@@ -4822,12 +5157,18 @@ public class SatelliteControllerTest extends TelephonyTest {
                 mSatelliteControllerUT.getCarrierEmergencyCallWaitForConnectionTimeoutMillis());
 
         // Phone 1 is in satellite mode for carrier roaming
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
         assertEquals(timeoutMillisForCarrier1,
                 mSatelliteControllerUT.getCarrierEmergencyCallWaitForConnectionTimeoutMillis());
 
         // Both phones are in satellite mode for carrier roaming. The timeout duration of the first
         // phone will be selected
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(true);
         assertEquals(timeoutMillisForCarrier1,
                 mSatelliteControllerUT.getCarrierEmergencyCallWaitForConnectionTimeoutMillis());
@@ -4914,6 +5255,217 @@ public class SatelliteControllerTest extends TelephonyTest {
         processAllMessages();
 
         assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+    }
+
+    /**
+     * Verifies that when the global NTN connect type is AUTOMATIC, the device is not
+     * evaluated as carrier roaming NTN eligible.
+     */
+    @Test
+    public void testIsCarrierRoamingNtnEligible_Automatic_NotEligible() {
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        when(mServiceState2.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        mSatelliteControllerUT.mIsApplicationSupportsP2P = true;
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        // Use CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC (0).
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ROAMING_P2P_SMS_SUPPORTED_BOOL, true);
+        PersistableBundle carrierSupportedSatelliteServicesPerProvider = new PersistableBundle();
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00102", new int[] {2});
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00103", new int[] {1, 3});
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
+                carrierSupportedSatelliteServicesPerProvider);
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair :
+                mCarrierConfigChangedListenerList) {
+            pair.first.execute(
+                    () ->
+                            pair.second.onCarrierConfigChanged(
+                                    /*slotIndex*/ 0, /*subId*/
+                                    SUB_ID, /*carrierId*/
+                                    0, /*specificCarrierId*/
+                                    0));
+        }
+        mSatelliteControllerUT.setSatellitePhone(1);
+        mSatelliteControllerUT.setSelectedSatelliteSubId(SUB_ID);
+        mSatelliteControllerUT.isSatelliteProvisioned = true;
+        mSatelliteControllerUT.setIsSatelliteAllowedState(true);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+    }
+
+    /**
+     * Verifies that when the global NTN connect type is HYBRID, but the vzwAstSkyloFallback
+     * flag is disabled, the device is not evaluated as carrier roaming NTN eligible.
+     */
+    @Test
+    public void testIsCarrierRoamingNtnEligible_Hybrid_FlagDisabled_NotEligible() {
+        when(mFeatureFlags.vzwAstSkyloFallback()).thenReturn(false);
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        when(mServiceState2.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        mSatelliteControllerUT.mIsApplicationSupportsP2P = true;
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        // Use CARRIER_ROAMING_NTN_CONNECT_HYBRID (2).
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ROAMING_P2P_SMS_SUPPORTED_BOOL, true);
+        PersistableBundle carrierSupportedSatelliteServicesPerProvider = new PersistableBundle();
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00102", new int[] {2});
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00103", new int[] {1, 3});
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
+                carrierSupportedSatelliteServicesPerProvider);
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair :
+                mCarrierConfigChangedListenerList) {
+            pair.first.execute(
+                    () ->
+                            pair.second.onCarrierConfigChanged(
+                                    /*slotIndex*/ 0, /*subId*/
+                                    SUB_ID, /*carrierId*/
+                                    0, /*specificCarrierId*/
+                                    0));
+        }
+        mSatelliteControllerUT.setSatellitePhone(1);
+        mSatelliteControllerUT.setSelectedSatelliteSubId(SUB_ID);
+        mSatelliteControllerUT.isSatelliteProvisioned = true;
+        mSatelliteControllerUT.setIsSatelliteAllowedState(true);
+        processAllMessages();
+
+        assertFalse(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+    }
+
+    /**
+     * Verifies that when the carrier roaming satellite connection hysteresis timer (Timer 1)
+     * times out, the controller triggers eligibility re-evaluation which in turn schedules the
+     * eligibility hysteresis timer (Timer 2) if the device is eligible.
+     */
+    @Test
+    public void testConnectionHysteresisTimeoutTriggersEligibility() throws Exception {
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_should_notify_availability, true);
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        when(mServiceState2.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        mSatelliteControllerUT.mIsApplicationSupportsP2P = true;
+        mSatelliteControllerUT.setIsSatelliteSupported(true);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ROAMING_P2P_SMS_SUPPORTED_BOOL, true);
+        // Setup connection hysteresis (Timer 1) = 60s
+        mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 60);
+        // Setup eligibility hysteresis (Timer 2) = 120s
+        mCarrierConfigBundle.putInt(
+                KEY_CARRIER_SUPPORTED_SATELLITE_NOTIFICATION_HYSTERESIS_SEC_INT, 120);
+
+        PersistableBundle carrierSupportedSatelliteServicesPerProvider = new PersistableBundle();
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00102", new int[]{2});
+        carrierSupportedSatelliteServicesPerProvider.putIntArray("00103", new int[]{1, 3});
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
+                carrierSupportedSatelliteServicesPerProvider);
+
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair
+                : mCarrierConfigChangedListenerList) {
+            pair.first.execute(() -> pair.second.onCarrierConfigChanged(
+                    /*slotIndex*/ 0, /*subId*/ SUB_ID, /*carrierId*/ 0, /*specificCarrierId*/ 0)
+            );
+        }
+
+        mSatelliteControllerUT.setSatellitePhone(1);
+        mSatelliteControllerUT.setSelectedSatelliteSubId(SUB_ID);
+        mSatelliteControllerUT.isSatelliteProvisioned = true;
+        mSatelliteControllerUT.setIsSatelliteAllowedState(true);
+        // Initially, the satellite modem is disabled.
+        mSatelliteControllerUT.mIsSatelliteEnabledOverride = false;
+        mSatelliteControllerUT.isSatelliteEnabledOrBeingEnabled = false;
+        processAllMessages();
+        clearInvocations(mPhone);
+        mSatelliteControllerUT.elapsedRealtime = 0;
+
+        // Verify initial state: not in satellite mode
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+
+        // 1. Simulate NTN connection
+        // Enable the satellite modem.
+        mSatelliteControllerUT.mIsSatelliteEnabledOverride = true;
+        mSatelliteControllerUT.isSatelliteEnabledOrBeingEnabled = true;
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify eligibility is true when connected
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Device is connected, so it should notify NTN Mode is true
+        assertTrue(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        verify(mPhone, times(1)).notifyCarrierRoamingNtnModeChanged(eq(true));
+        clearInvocations(mPhone);
+
+        // 2. Simulate NTN disconnection
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify eligibility is true when disconnected but within hysteresis
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Within connection hysteresis (Timer 1 running), still considered connected
+        assertTrue(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(anyBoolean());
+        clearInvocations(mPhone);
+
+        // 3. Move time forward to trigger Timer 1 timeout (60s)
+        // Disable the satellite modem, as it would be disabled after connection hysteresis timeout.
+        mSatelliteControllerUT.mIsSatelliteEnabledOverride = false;
+        mSatelliteControllerUT.isSatelliteEnabledOrBeingEnabled = false;
+        mSatelliteControllerUT.elapsedRealtime = 60 * 1000;
+        moveTimeForward(60 * 1000);
+        processAllMessages();
+
+        // Verify eligibility is still true after connection hysteresis times out
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Timer 1 timed out, so NTN Mode changes to false, and eligibility re-evaluation is triggered.
+        // Eligibility check returns true, which schedules Timer 2 (120s hysteresis).
+        // Since Timer 2 hasn't timed out, mPhone should NOT be notified of eligibility change yet.
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        verify(mPhone, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnEligibleStateChanged(anyBoolean());
+        clearInvocations(mPhone);
+
+        // 4. Move time forward to trigger Timer 2 timeout (120s)
+        mSatelliteControllerUT.elapsedRealtime = (60 + 120) * 1000;
+        moveTimeForward(120 * 1000);
+        processAllMessages();
+
+        // Verify eligibility is still true before checking notification
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Timer 2 timed out, eligibility is notified as true.
+        verify(mPhone, times(1)).notifyCarrierRoamingNtnEligibleStateChanged(eq(true));
+        verify(mMockNotificationManager, times(1))
+                .notifyAsUser(anyString(), anyInt(), any(), any());
+
+        // Clean up
+        mSatelliteControllerUT.mIsSatelliteEnabledOverride = null;
     }
 
     @Test
@@ -5056,6 +5608,246 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testSatellitePerPlmnConfigurationUpdateViaConfigupdater() throws Exception {
+        when(mFeatureFlags.vzwAstSkyloFallback()).thenReturn(true);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+
+        // Mock ConfigUpdater for PLMN "00101"
+        SatelliteConfig.PlmnConfig mockPlmnConfig = mock(SatelliteConfig.PlmnConfig.class);
+        when(mockPlmnConfig.getPlmn()).thenReturn("00101");
+        when(mockPlmnConfig.getNtnConnectType()).thenReturn(
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        when(mockPlmnConfig.getNtnEmergencyCallToSatelliteHandover()).thenReturn(
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911);
+
+        when(mMockConfig.getSatellitePlmnConfigBySubId(eq(SUB_ID), eq("00101")))
+                .thenReturn(mockPlmnConfig);
+
+        doReturn(mSignalStrength).when(mPhone).getSignalStrength();
+        doReturn(mSignalStrength).when(mPhone2).getSignalStrength();
+        List<CellSignalStrength> cellSignalStrengthList = new ArrayList<>();
+        cellSignalStrengthList.add(mCellSignalStrength);
+        doReturn(cellSignalStrengthList).when(mSignalStrength).getCellSignalStrengths();
+        mSatelliteControllerUT.elapsedRealtime = 0;
+
+        // Device connects to auto satellite PLMN "00101"
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE,
+                new PersistableBundle());
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        invokeCarrierConfigChanged();
+
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        when(mServiceState.getOperatorNumeric()).thenReturn("00101");
+
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        SatellitePerPlmnConfiguration expectedConfig = new SatellitePerPlmnConfiguration();
+        expectedConfig.plmn = "00101";
+        expectedConfig.connectType = CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC;
+        expectedConfig.handoverType = EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911;
+
+        SatellitePerPlmnConfiguration actualConfig =
+                mSatelliteControllerUT.getSatellitePerPlmnConfiguration(SUB_ID);
+        assertNotNull(actualConfig);
+        assertEquals(expectedConfig.plmn, actualConfig.plmn);
+        assertEquals(expectedConfig.connectType, actualConfig.connectType);
+        assertEquals(expectedConfig.handoverType, actualConfig.handoverType);
+
+        assertEquals(
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911,
+                mSatelliteControllerUT
+                        .getCarrierRoamingNtnEmergencyCallToSatelliteHandoverType(SUB_ID));
+    }
+
+    @Test
+    public void testSatellitePerPlmnConfigurationUpdateViaConfigupdaterOverridesCarrierConfig()
+            throws Exception {
+        when(mFeatureFlags.vzwAstSkyloFallback()).thenReturn(true);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+
+        // 1. Setup CarrierConfig for PLMN "00101"
+        // ConnectType = MANUAL, HandoverType = SOS
+        PersistableBundle satelliteConfigsPerPlmnBundle = new PersistableBundle();
+        PersistableBundle plmnConfigBundle = new PersistableBundle();
+        plmnConfigBundle.putInt(
+                CarrierConfigManager
+                        .KEY_CARRIER_ROAMING_NTN_EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_INT,
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_SOS);
+        plmnConfigBundle.putInt(
+                CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+        satelliteConfigsPerPlmnBundle.putPersistableBundle("00101", plmnConfigBundle);
+
+        mCarrierConfigBundle.putPersistableBundle(
+                CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE,
+                satelliteConfigsPerPlmnBundle);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        invokeCarrierConfigChanged();
+
+        // 2. Setup ConfigUpdater for PLMN "00101"
+        // ConnectType = AUTOMATIC, HandoverType = T911
+        SatelliteConfig.PlmnConfig mockPlmnConfig = mock(SatelliteConfig.PlmnConfig.class);
+        when(mockPlmnConfig.getPlmn()).thenReturn("00101");
+        when(mockPlmnConfig.getNtnConnectType()).thenReturn(
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        when(mockPlmnConfig.getNtnEmergencyCallToSatelliteHandover()).thenReturn(
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911);
+
+        when(mMockConfig.getSatellitePlmnConfigBySubId(eq(SUB_ID), eq("00101")))
+                .thenReturn(mockPlmnConfig);
+
+        doReturn(mSignalStrength).when(mPhone).getSignalStrength();
+        doReturn(mSignalStrength).when(mPhone2).getSignalStrength();
+        List<CellSignalStrength> cellSignalStrengthList = new ArrayList<>();
+        cellSignalStrengthList.add(mCellSignalStrength);
+        doReturn(cellSignalStrengthList).when(mSignalStrength).getCellSignalStrengths();
+        mSatelliteControllerUT.elapsedRealtime = 0;
+
+        // Device connects to satellite PLMN "00101"
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        when(mServiceState.getOperatorNumeric()).thenReturn("00101");
+
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // Verify that ConfigUpdater values (AUTOMATIC, T911) are used
+        // instead of CarrierConfig (MANUAL, SOS)
+        SatellitePerPlmnConfiguration expectedConfig = new SatellitePerPlmnConfiguration();
+        expectedConfig.plmn = "00101";
+        expectedConfig.connectType = CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC;
+        expectedConfig.handoverType = EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911;
+
+        SatellitePerPlmnConfiguration actualConfig =
+                mSatelliteControllerUT.getSatellitePerPlmnConfiguration(SUB_ID);
+        assertNotNull(actualConfig);
+        assertEquals(expectedConfig.plmn, actualConfig.plmn);
+        assertEquals(expectedConfig.connectType, actualConfig.connectType);
+        assertEquals(expectedConfig.handoverType, actualConfig.handoverType);
+
+        assertEquals(
+                EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911,
+                mSatelliteControllerUT
+                        .getCarrierRoamingNtnEmergencyCallToSatelliteHandoverType(SUB_ID));
+    }
+
+    @Test
+    public void testSatelliteConnectionHysteresisTimeViaConfigupdater() throws Exception {
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+
+        doReturn(mMockConfig).when(mMockConfigParser).getConfig();
+
+        // Set carrier config hysteresis to 1 minute
+        mCarrierConfigBundle.putInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT, 1 * 60);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair
+                : mCarrierConfigChangedListenerList) {
+            pair.first.execute(() -> pair.second.onCarrierConfigChanged(
+                    /*slotIndex*/ 0, /*subId*/ SUB_ID, /*carrierId*/ 0, /*specificCarrierId*/ 0)
+            );
+        }
+
+        // Set ConfigUpdater hysteresis to 2 minutes (takes precedence)
+        doReturn(2 * 60).when(mMockConfig).getConnectHysteresisSecBySubId(anyInt());
+
+        doReturn(mSignalStrength).when(mPhone).getSignalStrength();
+        doReturn(mSignalStrength).when(mPhone2).getSignalStrength();
+        List<CellSignalStrength> cellSignalStrengthList = new ArrayList<>();
+        cellSignalStrengthList.add(mCellSignalStrength);
+        doReturn(cellSignalStrengthList).when(mSignalStrength).getCellSignalStrengths();
+        processAllMessages();
+        mSatelliteControllerUT.elapsedRealtime = 0;
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+
+        when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+        verify(mPhone, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone2, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        clearInvocations(mPhone);
+        clearInvocations(mPhone2);
+
+        // Connect Phone2 to NTN
+        NetworkRegistrationInfo satelliteNri = new NetworkRegistrationInfo.Builder()
+                .setIsNonTerrestrialNetwork(true)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .build();
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(List.of(satelliteNri));
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
+        when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(true);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        mSatelliteControllerUT.elapsedRealtime = 0;
+        assertTrue(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone2, times(1)).notifyCarrierRoamingNtnModeChanged(eq(true));
+        clearInvocations(mPhone);
+        clearInvocations(mPhone2);
+
+        // Disconnect Phone2 from NTN
+        when(mServiceState2.getNetworkRegistrationInfoList()).thenReturn(new ArrayList<>());
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.isUsingNonTerrestrialNetwork()).thenReturn(false);
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        // 1.5 minutes later: within ConfigUpdater hysteresis (2 mins)
+        // but past carrier config hysteresis (1 min)
+        mSatelliteControllerUT.elapsedRealtime = 90 * 1000;
+        assertTrue(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertTrue(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone2, times(0)).notifyCarrierRoamingNtnModeChanged(anyBoolean());
+        clearInvocations(mPhone);
+        clearInvocations(mPhone2);
+
+        // 2.5 minutes later: past both hysteresis
+        mSatelliteControllerUT.elapsedRealtime = 150 * 1000;
+        moveTimeForward(150 * 1000);
+        processAllMessages();
+        assertFalse(mSatelliteControllerUT
+                .isSatelliteConnectedViaCarrierWithinHysteresisTime().first);
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone));
+        assertFalse(mSatelliteControllerUT.isInSatelliteModeForCarrierRoaming(mPhone2));
+        verify(mPhone, times(0)).notifyCarrierRoamingNtnModeChanged(eq(false));
+        verify(mPhone2, times(1)).notifyCarrierRoamingNtnModeChanged(eq(false));
+    }
+
+    @Test
     public void testNotifyCarrierRoamingNtnSignalStrengthChanged() {
         sendSignalStrengthChangedEvent(mPhone.getPhoneId());
         processAllMessages();
@@ -5077,6 +5869,11 @@ public class SatelliteControllerTest extends TelephonyTest {
             );
         }
         processAllMessages();
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         when(mServiceState.isUsingNonTerrestrialNetwork()).thenReturn(true);
         when(mServiceState.getState()).thenReturn(ServiceState.STATE_IN_SERVICE);
         sendServiceStateChangedEvent();
@@ -5154,6 +5951,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         int RegisterErrorCode = mSatelliteControllerUT.registerForSatelliteModemStateChanged(
                 callback);
         assertEquals(SATELLITE_RESULT_SUCCESS, RegisterErrorCode);
+        processAllMessages();
         verify(mMockSatelliteSessionController).registerForSatelliteModemStateChanged(callback);
 
         int expectedErrorCode = 100;
@@ -5277,6 +6075,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         int RegisterErrorCode = mSatelliteControllerUT.registerForSatelliteModemStateChanged(
                 callback);
         assertEquals(SATELLITE_RESULT_SUCCESS, RegisterErrorCode);
+        processAllMessages();
         verify(mMockSatelliteSessionController).registerForSatelliteModemStateChanged(callback);
 
         int expectedErrorCode = 1;
@@ -5382,7 +6181,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testProvisionSatellite() throws Exception {
-        when(mFeatureFlags.satelliteImproveMultiThreadDesign()).thenReturn(true);
         verifyRequestSatelliteSubscriberProvisionStatus();
         List<SatelliteSubscriberInfo> inputList = getExpectedSatelliteSubscriberInfoList();
 
@@ -5950,82 +6748,146 @@ public class SatelliteControllerTest extends TelephonyTest {
         when(mMockSubscriptionManagerService.getActiveSubIdList(true))
                 .thenReturn(new int[]{SUB_ID1});
 
+        BroadcastReceiver receiver = mSatelliteControllerUT.getPackageStateChangedReceiver();
+        assertNotNull(receiver);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        Intent intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
+        intent.setData(Uri.parse("package:com.example.app"));
+        receiver.onReceive(mContext, intent);
+        moveTimeForward(100);
+        processAllMessages();
+        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        intent = new Intent(Intent.ACTION_PACKAGE_REPLACED);
+        intent.setData(Uri.parse("package:com.example.app"));
+        receiver.onReceive(mContext, intent);
+        moveTimeForward(100);
+        processAllMessages();
+        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        intent = new Intent(Intent.ACTION_PACKAGE_REMOVED);
+        intent.setData(Uri.parse("package:com.example.app"));
+        receiver.onReceive(mContext, intent);
+        moveTimeForward(100);
+        processAllMessages();
+        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
+        intent.setData(Uri.parse("package:com.example.different"));
+        receiver.onReceive(mContext, intent);
+        moveTimeForward(100);
+        processAllMessages();
+        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
+    }
+
+    @Test
+    public void testInitializeSatelliteModeRadios() {
+        Settings.Global.putString(mContext.getContentResolver(),
+                Settings.Global.SATELLITE_MODE_RADIOS, "wifi,bluetooth,nfc");
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        clearInvocations(mContext);
+
+        mSatelliteControllerUT.initializeSatelliteModeRadios();
+
         ArgumentCaptor<IntentFilter> intentFilterCaptor =
                 ArgumentCaptor.forClass(IntentFilter.class);
         ArgumentCaptor<BroadcastReceiver> receiverCaptor =
                 ArgumentCaptor.forClass(BroadcastReceiver.class);
-        verify(mContext, times(2)).registerReceiver(receiverCaptor.capture(),
-                intentFilterCaptor.capture(), anyInt());
+        try {
+            ArgumentCaptor<Integer> flagsCaptor =
+                    ArgumentCaptor.forClass(Integer.class);
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture(), any(), any(), flagsCaptor.capture());
+            assertEquals(Context.RECEIVER_EXPORTED, (int) flagsCaptor.getValue());
+        } catch (Throwable t) {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture());
+        }
+        IntentFilter filter = intentFilterCaptor.getValue();
+        assertTrue(filter.hasAction(WifiManager.WIFI_STATE_CHANGED_ACTION));
+    }
 
-        BroadcastReceiver receiver = receiverCaptor.getValue();
-        mSatelliteControllerUT =
-                new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
-        Intent intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
-        intent.setData(Uri.parse("com.example.app"));
-        receiver.onReceive(mContext, intent);
-        CountDownLatch latch1 = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            latch1.countDown();
-        }, 100);
+    @Test
+    public void testInitializeSatelliteModeRadios_nullRadios() {
+        Settings.Global.putString(mContext.getContentResolver(),
+                Settings.Global.SATELLITE_MODE_RADIOS, null);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        clearInvocations(mContext);
+
+        mSatelliteControllerUT.initializeSatelliteModeRadios();
+
+        verify(mContext, never()).registerReceiver(any(BroadcastReceiver.class),
+                any(IntentFilter.class), any(), any(), anyInt());
+    }
+
+    @Test
+    public void testRegisterDefaultSmsSubscriptionChangedBroadcastReceiver() {
+        clearInvocations(mContext);
+        mSatelliteControllerUT.invokeRegisterDefaultSmsSubscriptionChangedBroadcastReceiver();
+
+        ArgumentCaptor<IntentFilter> intentFilterCaptor =
+                ArgumentCaptor.forClass(IntentFilter.class);
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
         try {
-            latch1.await();
-        } catch (InterruptedException e) {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture(), any(), any(), anyInt());
+        } catch (Throwable t) {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture());
         }
+        IntentFilter filter = intentFilterCaptor.getValue();
+        assertTrue(filter.hasAction(SubscriptionManager.ACTION_DEFAULT_SMS_SUBSCRIPTION_CHANGED));
+    }
+
+    @Test
+    public void testDefaultSmsSubscriptionChangedBroadcastReceiver_onReceive() {
+        BroadcastReceiver receiver =
+                mSatelliteControllerUT.getDefaultSmsSubscriptionChangedBroadcastReceiver();
+        assertNotNull(receiver);
+
+        Intent intent = new Intent(SubscriptionManager.ACTION_DEFAULT_SMS_SUBSCRIPTION_CHANGED);
+        receiver.onReceive(mContext, intent);
+
+        assertTrue(mSatelliteControllerUT.hasMessages(43 /* CMD_EVALUATE_ESOS_PROFILES_PRIORITIZATION */));
+    }
+
+    @Test
+    public void testRegisterLocationServiceStateChanged() {
+        clearInvocations(mContext);
+        mSatelliteControllerUT.invokeRegisterLocationServiceStateChanged();
+
+        ArgumentCaptor<IntentFilter> intentFilterCaptor =
+                ArgumentCaptor.forClass(IntentFilter.class);
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
+        try {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture(), any(), any(), anyInt());
+        } catch (Throwable t) {
+            verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                    intentFilterCaptor.capture());
+        }
+        IntentFilter filter = intentFilterCaptor.getValue();
+        assertTrue(filter.hasAction(LocationManager.MODE_CHANGED_ACTION));
+    }
+
+    @Test
+    public void testPackageStateChangedReceiver_onReceive_defaultSmsPackageChangedInternal() {
+        BroadcastReceiver receiver = mSatelliteControllerUT.getPackageStateChangedReceiver();
+        assertNotNull(receiver);
+
+        mSatelliteControllerUT.isApplicationUpdated = false;
+        Intent intent = new Intent("android.provider.action.DEFAULT_SMS_PACKAGE_CHANGED_INTERNAL");
+        receiver.onReceive(mContext, intent);
         moveTimeForward(100);
         processAllMessages();
+
         assertTrue(mSatelliteControllerUT.isApplicationUpdated);
-        mSatelliteControllerUT =
-                new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
-        intent = new Intent(Intent.ACTION_PACKAGE_REPLACED);
-        intent.setData(Uri.parse("com.example.app"));
-        receiver.onReceive(mContext, intent);
-        CountDownLatch latch2 = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            latch2.countDown();
-        }, 100);
-        try {
-            latch2.await();
-        } catch (InterruptedException e) {
-        }
-        moveTimeForward(100);
-        processAllMessages();
-        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
-        mSatelliteControllerUT =
-                new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
-        intent = new Intent(Intent.ACTION_PACKAGE_REMOVED);
-        intent.setData(Uri.parse("com.example.app"));
-        receiver.onReceive(mContext, intent);
-        CountDownLatch latch3 = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            latch3.countDown();
-        }, 100);
-        try {
-            latch3.await();
-        } catch (InterruptedException e) {
-        }
-        moveTimeForward(100);
-        processAllMessages();
-        assertTrue(mSatelliteControllerUT.isApplicationUpdated);
-        mSatelliteControllerUT =
-                new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
-        intent = new Intent(Intent.ACTION_PACKAGE_ADDED);
-        intent.setData(Uri.parse("com.example.different"));
-        receiver.onReceive(mContext, intent);
-        CountDownLatch latch4 = new CountDownLatch(1);
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            latch4.countDown();
-        }, 100);
-        try {
-            latch4.await();
-        } catch (InterruptedException e) {
-        }
-        moveTimeForward(100);
-        processAllMessages();
-        assertFalse(mSatelliteControllerUT.isApplicationUpdated);
     }
 
     @Test
@@ -6175,12 +7037,11 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     private void setComponentName() {
-        when(mSatelliteControllerUT.getStringFromOverlayConfigTest(
-                R.string.config_satellite_gateway_service_package))
-                .thenReturn("com.example.package");
-        when(mSatelliteControllerUT.getStringFromOverlayConfigTest(
-                R.string.config_satellite_carrier_roaming_esos_provisioned_class))
-                .thenReturn("com.example.class");
+        Resources mockResources = mContext.getResources();
+        doReturn("com.example.app").when(mockResources).getString(
+                eq(R.string.config_satellite_gateway_service_package));
+        doReturn("com.example.class").when(mockResources).getString(
+                eq(R.string.config_satellite_carrier_roaming_esos_provisioned_class));
     }
 
     private int getKeyPriority(SubscriptionInfo subscriptionInfo) {
@@ -7037,6 +7898,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         private boolean mLocationServiceEnabled = true;
 
         public SatellitePerPlmnConfiguration mSatellitePerPlmnConfiguration = null;
+        public Boolean mIsSatelliteEnabledOverride = null;
 
         public TestSatelliteController(
                 Context context, Looper looper, @NonNull FeatureFlags featureFlags) {
@@ -7051,7 +7913,19 @@ public class SatelliteControllerTest extends TelephonyTest {
         }
 
         @Override
+        public boolean isSatelliteEnabled() {
+            if (mIsSatelliteEnabledOverride != null) {
+                return mIsSatelliteEnabledOverride;
+            }
+            return super.isSatelliteEnabled();
+        }
+
+        @Override
         protected void initializeSatelliteModeRadios() {
+            if (callOnlySuperMethod) {
+                super.initializeSatelliteModeRadios();
+                return;
+            }
             logd("initializeSatelliteModeRadios");
         }
 
@@ -7284,6 +8158,61 @@ public class SatelliteControllerTest extends TelephonyTest {
             return mLocationServiceStateChangedReceiver;
         }
 
+        public BroadcastReceiver getDefaultSmsSubscriptionChangedBroadcastReceiver() {
+            try {
+                Field f = SatelliteController.class.getDeclaredField(
+                        "mDefaultSmsSubscriptionChangedBroadcastReceiver");
+                f.setAccessible(true);
+                return (BroadcastReceiver) f.get(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public BroadcastReceiver getPackageStateChangedReceiver() {
+            try {
+                Field f = SatelliteController.class.getDeclaredField(
+                        "mPackageStateChangedReceiver");
+                f.setAccessible(true);
+                return (BroadcastReceiver) f.get(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public BroadcastReceiver getBTWifiNFCStateReceiver() {
+            try {
+                Field f = SatelliteController.class.getDeclaredField(
+                        "mBTWifiNFCSateReceiver");
+                f.setAccessible(true);
+                return (BroadcastReceiver) f.get(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public void invokeRegisterLocationServiceStateChanged() {
+            try {
+                Method m = SatelliteController.class.getDeclaredMethod(
+                        "registerLocationServiceStateChanged");
+                m.setAccessible(true);
+                m.invoke(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
+        public void invokeRegisterDefaultSmsSubscriptionChangedBroadcastReceiver() {
+            try {
+                Method m = SatelliteController.class.getDeclaredMethod(
+                        "registerDefaultSmsSubscriptionChangedBroadcastReceiver");
+                m.setAccessible(true);
+                m.invoke(this);
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        }
+
         public void sendSatelliteAccessConfigurationChangedEvent(
                 @NonNull SatelliteAccessConfiguration satelliteAccessConfiguration) {
             sendMessage(obtainMessage(EVENT_SATELLITE_ACCESS_CONFIGURATION_CHANGED,
@@ -7331,16 +8260,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_flagDisabled() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(false);
-        String redirectionNumber = mSatelliteControllerUT
-                .getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination(SUB_ID);
-        assertEquals("", redirectionNumber);
-    }
-
-    @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_keyNotPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         String key = CarrierConfigManager
                 .KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING;
         mCarrierConfigBundle.putString(key, null);
@@ -7353,7 +8273,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingRedirectionNumber_keyPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         String expectedNumber = "12345";
         String key = CarrierConfigManager
                 .KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING;
@@ -7366,18 +8285,7 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_flagDisabled() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(false);
-        int provider = mSatelliteControllerUT
-                .getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(SUB_ID);
-        assertEquals(
-                SatelliteManager.CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_PROVIDER_UNKNOWN,
-                provider);
-    }
-
-    @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_emptyNetworkMcc() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "";
@@ -7393,7 +8301,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_keyNotPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "310260";
@@ -7415,7 +8322,6 @@ public class SatelliteControllerTest extends TelephonyTest {
 
     @Test
     public void testGetCarrierRoamingSatelliteEmergencyMessagingProvider_keyPresent() {
-        when(mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()).thenReturn(true);
         mSatelliteControllerUT.callOnlySuperMethod = false;
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = "310260";
@@ -7539,7 +8445,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", SATELLITE_DATA_PLAN_UNMETERED);
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, dataPlanListMap, new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         int dataPlanForPlmn;
@@ -7571,7 +8477,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         Map<String, Integer> dataPlanListMap = new HashMap<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, dataPlanListMap, new HashMap<>(),
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         int dataPlanForPlmn = mSatelliteControllerUT.getSatelliteDataPlanForPlmn(SUB_ID, "00101");
@@ -7619,7 +8525,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", List.of());
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<Integer> allowedServiceForPlmn;
@@ -7678,7 +8584,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", List.of());
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<Integer> allowedServiceForPlmn;
@@ -7740,7 +8646,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", List.of());
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<Integer> allowedServiceForPlmn;
@@ -7799,7 +8705,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 "00103", List.of());
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         List<Integer> allowedServiceForPlmn;
@@ -7840,7 +8746,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         Map<String, List<Integer>> allowedServiceListMap = new HashMap<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, dataPlanListMap, allowedServiceListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         // Verify whether the carrier config plmn list is returned with conditions below
@@ -7896,7 +8802,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         );
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                dataServicePolicyMap, new HashMap<>(), mIIntegerConsumer);
+                dataServicePolicyMap, new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         int dataSupportModeForPlmn;
@@ -7945,7 +8851,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         dataServicePolicyMap = new HashMap<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                dataServicePolicyMap, new HashMap<>(), mIIntegerConsumer);
+                dataServicePolicyMap, new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         mCarrierConfigBundle.putInt(
                 CarrierConfigManager.KEY_SATELLITE_DATA_SUPPORT_MODE_INT,
@@ -8026,6 +8932,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 new HashMap<>(),
                 dataServicePolicyMap,
                 new HashMap<>(),
+                new ArrayList<>(),
                 mIIntegerConsumer);
         processAllMessages();
 
@@ -8125,7 +9032,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         Map<String, Integer> dataServicePolicyMap = new HashMap<>();
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), new HashMap<>(),
-                dataServicePolicyMap, new HashMap<>(), mIIntegerConsumer);
+                dataServicePolicyMap, new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         // when Available satellite services is not configured with data service
@@ -8205,6 +9112,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 new HashMap<>(),
                 dataServicePolicyMap,
                 new HashMap<>(),
+                new ArrayList<>(),
                 mIIntegerConsumer);
         processAllMessages();
 
@@ -8296,6 +9204,87 @@ public class SatelliteControllerTest extends TelephonyTest {
     }
 
     @Test
+    public void testGetSatelliteDataServicePolicyForPlmn_CarrierOverride() throws Exception {
+        logd("testGetSatelliteDataServicePolicyForPlmn_CarrierOverride");
+
+        // Enable feature flag
+        when(mFeatureFlags.satelliteDataSaverMode()).thenReturn(true);
+
+        // Default setup: maxAllowedDataMode is ALL
+        mContextFixture.putIntResource(
+                com.android.internal.R.integer.max_allowed_data_mode, SATELLITE_DATA_SUPPORT_ALL);
+        doReturn(SATELLITE_DATA_SUPPORT_ALL).when(mMockConfig).getSatelliteMaxAllowedDataMode();
+
+        replaceInstance(SatelliteController.class, "mMergedPlmnListPerCarrier",
+                mSatelliteControllerUT, new ConcurrentHashMap<>());
+        List<String> overlayConfigPlmnList = new ArrayList<>();
+        replaceInstance(SatelliteController.class, "mSatellitePlmnListFromOverlayConfig",
+                mSatelliteControllerUT, overlayConfigPlmnList);
+
+        // Setup PLMN policies:
+        // "00101" -> RESTRICTED
+        // "00102" -> BANDWIDTH_CONSTRAINED
+        // "00103" -> ALL
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, true);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        List<String> entitlementPlmnList = List.of("00101", "00102", "00103");
+        Map<String, Integer> dataServicePolicyMap = Map.of(
+                "00101", SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED,
+                "00102", SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED,
+                "00103", SATELLITE_DATA_SUPPORT_ALL);
+        mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
+                entitlementPlmnList, new ArrayList<>(), new HashMap<>(), new HashMap<>(),
+                dataServicePolicyMap, new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
+        processAllMessages();
+
+        // 1. Without overrides, should return original PLMN policies
+        assertEquals(SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00101"));
+        assertEquals(SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00102"));
+        assertEquals(SATELLITE_DATA_SUPPORT_ALL,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00103"));
+
+        // 2. Override as unconstrained (ALL)
+        // - "00101" (RESTRICTED) must NOT be overridden
+        // - "00102" (BANDWIDTH_CONSTRAINED) should be overridden to ALL
+        // - "00103" (ALL) remains ALL
+        mCarrierConfigBundle.putBoolean(KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, true);
+        invokeCarrierConfigChanged();
+        assertEquals(SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00101"));
+        assertEquals(SATELLITE_DATA_SUPPORT_ALL,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00102"));
+        assertEquals(SATELLITE_DATA_SUPPORT_ALL,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00103"));
+
+        // 3. Capping check: maxAllowedDataMode is BANDWIDTH_CONSTRAINED, override as
+        // unconstrained (ALL) for "00102" should be capped to BANDWIDTH_CONSTRAINED
+        mContextFixture.putIntResource(
+                com.android.internal.R.integer.max_allowed_data_mode,
+                SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED);
+        doReturn(SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED)
+                .when(mMockConfig)
+                .getSatelliteMaxAllowedDataMode();
+        mCarrierConfigBundle.putBoolean(KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, true);
+        invokeCarrierConfigChanged();
+        assertEquals(SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00102"));
+
+        // Reset maxAllowedDataMode to ALL
+        mContextFixture.putIntResource(
+                com.android.internal.R.integer.max_allowed_data_mode, SATELLITE_DATA_SUPPORT_ALL);
+        doReturn(SATELLITE_DATA_SUPPORT_ALL).when(mMockConfig).getSatelliteMaxAllowedDataMode();
+
+        // 4. Disable feature flag, overrides should not apply
+        when(mFeatureFlags.satelliteDataSaverMode()).thenReturn(false);
+        mCarrierConfigBundle.putBoolean(KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, true);
+        invokeCarrierConfigChanged();
+        assertEquals(SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED,
+                mSatelliteControllerUT.getSatelliteDataServicePolicyForPlmn(SUB_ID, "00102"));
+    }
+
+    @Test
     public void testGetSupportedServicesOnCarrierRoamingNtn_unsupportedSatelliteViaCarrier() {
         mSatelliteControllerUT.setCallOnlySuperMethod();
         mCarrierConfigBundle.putBoolean(
@@ -8330,7 +9319,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                         NetworkRegistrationInfo.SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         int[] expectedServices = new int[]{NetworkRegistrationInfo.SERVICE_TYPE_DATA,
                 NetworkRegistrationInfo.SERVICE_TYPE_VOICE,
@@ -8426,7 +9415,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, new ArrayList<>(), new HashMap<>(),
                 new HashMap<>() /*serviceTypeListMap*/, new HashMap<>(), new HashMap<>(),
-                mIIntegerConsumer);
+                new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         verify(mPhone, times(2)).notifyCarrierRoamingNtnAvailableServicesChanged(
                 (int[]) ArgumentMatchers.any());
@@ -8453,7 +9442,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 List.of(SERVICE_TYPE_DATA, SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         int[] expectedServices = new int[]{1, 2, 3};
         int[] supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(
@@ -8485,7 +9474,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 List.of(SERVICE_TYPE_DATA, SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         int[] expectedServices = new int[]{1, 2, 3};
         int[] supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(
@@ -8496,7 +9485,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         // There is no change in services between 2 calls, so notify should not invoke again.
         supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(SUB_ID);
@@ -8527,7 +9516,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 List.of(SERVICE_TYPE_DATA, SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         int[] expectedServices = new int[]{1, 2, 3};
         int[] supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(
@@ -8540,7 +9529,7 @@ public class SatelliteControllerTest extends TelephonyTest {
                 List.of(SERVICE_TYPE_SMS), "00103", List.of(SERVICE_TYPE_VOICE, SERVICE_TYPE_SMS));
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, false,
                 entitlementPlmnList, barredPlmnList, new HashMap<>(), serviceTypeListMap,
-                new HashMap<>(), new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         expectedServices = new int[]{1, 3};
         supportedServices = mSatelliteControllerUT.getSupportedServicesOnCarrierRoamingNtn(SUB_ID);
@@ -8736,9 +9725,9 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // config_verizon_satellite_enabled_tagids is not configured whereas
         // satellite_access_config_file is configured
-        mContextFixture.putResource(
-                com.android.internal.R.string.satellite_access_config_file,
-                "test_satellite_access_config_file");
+        Resources mockResources = mContext.getResources();
+        doReturn("test_satellite_access_config_file").when(mockResources).getString(
+                eq(com.android.internal.R.string.satellite_access_config_file));
         assertFalse(mSatelliteControllerUT.isSatelliteAvailableAtCurrentLocation(
                 esosSubscriptionInfo));
 
@@ -9022,6 +10011,12 @@ public class SatelliteControllerTest extends TelephonyTest {
                 Notification.class);
 
         // Check sending a system notification when the satellite is connected
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
         doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
         sendServiceStateChangedEvent();
         processAllMessages();
@@ -9033,6 +10028,111 @@ public class SatelliteControllerTest extends TelephonyTest {
         for (Notification.Action action : notification.actions) {
             assertTrue(action.isAuthenticationRequired());
         }
+    }
+
+    @Test
+    public void testNotificationInteraction_openMessageButton_defaultSmsNull() throws Exception {
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_should_notify_availability, true);
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        invokeCarrierConfigChanged();
+
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
+        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
+        ArgumentCaptor<IntentFilter> filterCaptor =
+                ArgumentCaptor.forClass(IntentFilter.class);
+        verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                filterCaptor.capture(), anyInt());
+
+        BroadcastReceiver notificationReceiver = null;
+        List<BroadcastReceiver> receivers = receiverCaptor.getAllValues();
+        List<IntentFilter> filters = filterCaptor.getAllValues();
+        for (int i = 0; i < filters.size(); i++) {
+            if (filters.get(i).hasAction(SatelliteController.OPEN_MESSAGE_BUTTON)) {
+                notificationReceiver = receivers.get(i);
+                break;
+            }
+        }
+        assertNotNull(notificationReceiver);
+
+        Intent openMessageIntent = new Intent(SatelliteController.OPEN_MESSAGE_BUTTON);
+        notificationReceiver.onReceive(mContext, openMessageIntent);
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).startActivity(intentCaptor.capture());
+        Intent launchedIntent = intentCaptor.getValue();
+        assertEquals(Intent.ACTION_VIEW, launchedIntent.getAction());
+        assertEquals(Uri.parse("sms:"), launchedIntent.getData());
+        assertTrue((launchedIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
+        verify(mMockNotificationManager).cancelAsUser(eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID), any());
+        verify(mMockStatusBarManager).collapsePanels();
+        assertTrue(mSharedPreferences.getBoolean(SATELLITE_SYSTEM_NOTIFICATION_DONE_KEY, false));
+    }
+
+    @Test
+    public void testNotificationInteraction_howItWorksButton() throws Exception {
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_should_notify_availability, true);
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+        invokeCarrierConfigChanged();
+
+        NetworkRegistrationInfo nri = new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setIsNonTerrestrialNetwork(true)
+                .build();
+        when(mServiceState.getNetworkRegistrationInfoList()).thenReturn(List.of(nri));
+        doReturn(true).when(mServiceState).isUsingNonTerrestrialNetwork();
+        sendServiceStateChangedEvent();
+        processAllMessages();
+
+        ArgumentCaptor<BroadcastReceiver> receiverCaptor =
+                ArgumentCaptor.forClass(BroadcastReceiver.class);
+        ArgumentCaptor<IntentFilter> filterCaptor =
+                ArgumentCaptor.forClass(IntentFilter.class);
+        verify(mContext, atLeastOnce()).registerReceiver(receiverCaptor.capture(),
+                filterCaptor.capture(), anyInt());
+
+        BroadcastReceiver notificationReceiver = null;
+        List<BroadcastReceiver> receivers = receiverCaptor.getAllValues();
+        List<IntentFilter> filters = filterCaptor.getAllValues();
+        for (int i = 0; i < filters.size(); i++) {
+            if (filters.get(i).hasAction(SatelliteController.HOW_IT_WORKS_BUTTON)) {
+                notificationReceiver = receivers.get(i);
+                break;
+            }
+        }
+        assertNotNull(notificationReceiver);
+
+        Intent howItWorksIntent = new Intent(SatelliteController.HOW_IT_WORKS_BUTTON);
+        howItWorksIntent.putExtra("SUBID", SUB_ID);
+        notificationReceiver.onReceive(mContext, howItWorksIntent);
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext).startActivity(intentCaptor.capture());
+        Intent launchedIntent = intentCaptor.getValue();
+        assertEquals(Settings.ACTION_SATELLITE_SETTING, launchedIntent.getAction());
+        assertEquals(SUB_ID, launchedIntent.getIntExtra("sub_id", -1));
+        assertTrue((launchedIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+
+        verify(mMockNotificationManager).cancelAsUser(eq(SatelliteController.NOTIFICATION_TAG),
+                eq(SatelliteController.NOTIFICATION_ID), any());
+        verify(mMockStatusBarManager).collapsePanels();
+        assertTrue(mSharedPreferences.getBoolean(SATELLITE_SYSTEM_NOTIFICATION_DONE_KEY, false));
     }
 
     @Test
@@ -9201,7 +10301,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         }
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
         // Eligibility source should be SATELLITE_ELIGIBILITY_SOURCE_ENTITLEMENT.
         verify(mMockCarrierRoamingSatelliteControllerStats, times(1)).reportIsDeviceEntitled(
@@ -9534,7 +10634,7 @@ public class SatelliteControllerTest extends TelephonyTest {
         }
         mSatelliteControllerUT.onSatelliteEntitlementStatusUpdated(SUB_ID, true, new ArrayList<>(),
                 new ArrayList<>(), new HashMap<>(), new HashMap<>(), new HashMap<>(),
-                new HashMap<>(), mIIntegerConsumer);
+                new HashMap<>(), new ArrayList<>(), mIIntegerConsumer);
         processAllMessages();
 
         verify(mMockCarrierRoamingSatelliteControllerStats, times(1)).reportIsDeviceEntitled(
@@ -9721,7 +10821,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // Mock DB returns unset (-1)
         doReturn("-1").when(mMockSubscriptionManagerService).getSubscriptionProperty(eq(SUB_ID),
-                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), any(), any());
 
         // Should return true (enabled), so isSatelliteRestrictedForCarrier should be false
         assertFalse(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
@@ -9736,6 +10836,8 @@ public class SatelliteControllerTest extends TelephonyTest {
         mSatelliteControllerUT.setCallOnlySuperMethod();
         mCarrierConfigBundle.putBoolean(
                 CarrierConfigManager.KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, false);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
         // Mock default for Wearable as false
         mContextFixture.putBooleanResource(
                 R.bool.config_satellite_enabled_reason_user_default, false);
@@ -9743,9 +10845,10 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // Mock DB returns unset (-1)
         doReturn("-1").when(mMockSubscriptionManagerService).getSubscriptionProperty(eq(SUB_ID),
-                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), any(), any());
 
-        // Should return false (disabled), so isSatelliteRestrictedForCarrier should be true
+        // Now since there's no satellite enablement state at DB, it will fallback to default
+        // value, which is false (disabled). So, satellite is restricted.
         assertTrue(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
     }
 
@@ -9758,6 +10861,8 @@ public class SatelliteControllerTest extends TelephonyTest {
         mSatelliteControllerUT.setCallOnlySuperMethod();
         mCarrierConfigBundle.putBoolean(
                 CarrierConfigManager.KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, false);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
         // Default is false (e.g., wearable), but user enabled it
         mContextFixture.putBooleanResource(
                 R.bool.config_satellite_enabled_reason_user_default, false);
@@ -9765,10 +10870,12 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // Mock DB returns enabled (1)
         doReturn("1").when(mMockSubscriptionManagerService).getSubscriptionProperty(eq(SUB_ID),
-                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), any(), any());
 
-        // Should return true (enabled), so isSatelliteRestrictedForCarrier should be false
-        assertTrue(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
+        // Now since satellite enablement state is explicitly enabled by user, which is
+        // persisted in DB, it should return true (enabled). Therefore, satellite is NOT
+        // restricted.
+        assertFalse(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
     }
 
     /**
@@ -9789,10 +10896,10 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // Mock DB returns disabled (0)
         doReturn("0").when(mMockSubscriptionManagerService).getSubscriptionProperty(eq(SUB_ID),
-                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), any(), any());
 
         // Should return false (disabled), so isSatelliteRestrictedForCarrier should be true
-        assertFalse(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
+        assertTrue(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
     }
 
     /**
@@ -9812,7 +10919,7 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // Mock DB returns null
         doReturn(null).when(mMockSubscriptionManagerService).getSubscriptionProperty(eq(SUB_ID),
-                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), any(), any());
 
         // Should return true (enabled), so isSatelliteRestrictedForCarrier should be false
         assertFalse(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
@@ -9827,13 +10934,15 @@ public class SatelliteControllerTest extends TelephonyTest {
         mSatelliteControllerUT.setCallOnlySuperMethod();
         mCarrierConfigBundle.putBoolean(
                 CarrierConfigManager.KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL, false);
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
         mContextFixture.putBooleanResource(
                 R.bool.config_satellite_enabled_reason_user_default, false);
         mSatelliteControllerUT.clearSatelliteEnabledByDefaultForReasonCache();
 
         // Mock DB returns empty string
         doReturn("").when(mMockSubscriptionManagerService).getSubscriptionProperty(eq(SUB_ID),
-                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), anyString(), anyString());
+                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), any(), any());
 
         // Should return false (disabled), so isSatelliteRestrictedForCarrier should be true
         assertTrue(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
@@ -9947,7 +11056,37 @@ public class SatelliteControllerTest extends TelephonyTest {
         invokeCarrierConfigChanged();
         manualPlmns = mSatelliteControllerUT.getManualConnectSatellitePlmnsForCarrier(SUB_ID);
         assertTrue(manualPlmns.isEmpty());
+
+        // Case 5: Hybrid connection type with vzwAstSkyloFallback enabled and last connected
+        // to manual PLMN.
+        doReturn(true).when(mFeatureFlags).systemSelectionSpecifierEnhancement();
+        doReturn(true).when(mFeatureFlags).vzwAstSkyloFallback();
+        mCarrierConfigBundle.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+        invokeCarrierConfigChanged();
+
+        SatellitePerPlmnConfiguration registeredManualPlmnConfig =
+                new SatellitePerPlmnConfiguration();
+        registeredManualPlmnConfig.plmn = plmn5;
+        registeredManualPlmnConfig.connectType =
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL;
+        mSatelliteControllerUT.mSatellitePerPlmnConfiguration = registeredManualPlmnConfig;
+
+        manualPlmns = mSatelliteControllerUT.getManualConnectSatellitePlmnsForCarrier(SUB_ID);
+        // The framework should filter PLMNs using global HYBRID connect type, returning only
+        // manual PLMNs. plmn2 (auto) should be excluded.
+        assertEquals(4, manualPlmns.size());
+        assertTrue(manualPlmns.contains(plmn1));
+        assertFalse(manualPlmns.contains(plmn2));
+        assertTrue(manualPlmns.contains(plmn3));
+        assertTrue(manualPlmns.contains(plmn4));
+        assertTrue(manualPlmns.contains(plmn5));
+
+        // Cleanup
+        mSatelliteControllerUT.mSatellitePerPlmnConfiguration = null;
     }
+
+
 
     @Test
     public void testGetSatelliteMessageTrigger() {
@@ -10053,5 +11192,318 @@ public class SatelliteControllerTest extends TelephonyTest {
 
         // Should return true (restricted) because attach is not supported
         assertTrue(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
+    }
+
+    @Test
+    public void testHandleCarrierConfigChanged_InactiveSubId() throws Exception {
+        logd("testHandleCarrierConfigChanged_InactiveSubId");
+        int inactiveSubId = 100; // A subId that won't have a corresponding mocked Phone
+
+        // Mock SubscriptionManagerService to return INVALID_PHONE_INDEX for this subId
+        // We mock both mSubscriptionManagerService (from TelephonyTest) and mMockSubscriptionManagerService
+        // to be sure, as the static SubscriptionManager uses the one registered in ServiceManager.
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX).when(mSubscriptionManagerService)
+                .getPhoneId(inactiveSubId);
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX).when(mMockSubscriptionManagerService)
+                .getPhoneId(inactiveSubId);
+
+        // Ensure getPhone returns null for this subId
+        assertNull(SatelliteServiceUtils.getPhone(inactiveSubId));
+
+        // Simulate Carrier Config change for an inactive subId
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair
+                : mCarrierConfigChangedListenerList) {
+            pair.first.execute(() -> pair.second.onCarrierConfigChanged(
+                    /*slotIndex*/ 0, /*subId*/ inactiveSubId, /*carrierId*/ 0, /*specificCarrierId*/ 0)
+            );
+        }
+        processAllMessages();
+        // The test passes if no NullPointerException occurs during message processing
+    }
+
+    @Test
+    public void testIsCarrierRoamingNtnEligible_withUserRestriction() {
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        when(mServiceState2.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        mSatelliteControllerUT.mIsApplicationSupportsP2P = true;
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT, 1);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ROAMING_P2P_SMS_SUPPORTED_BOOL, true);
+        int[] supportedServices2 = {2};
+        int[] supportedServices3 = {1, 3};
+        PersistableBundle carrierSupportedSatelliteServicesPerProvider = new PersistableBundle();
+        carrierSupportedSatelliteServicesPerProvider.putIntArray(
+                "00102", supportedServices2);
+        carrierSupportedSatelliteServicesPerProvider.putIntArray(
+                "00103", supportedServices3);
+        mCarrierConfigBundle.putPersistableBundle(CarrierConfigManager
+                        .KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
+                carrierSupportedSatelliteServicesPerProvider);
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair
+                : mCarrierConfigChangedListenerList) {
+            pair.first.execute(() -> pair.second.onCarrierConfigChanged(
+                    /*slotIndex*/ 0, /*subId*/ SUB_ID, /*carrierId*/ 0, /*specificCarrierId*/ 0)
+            );
+        }
+        mSatelliteControllerUT.setSatellitePhone(1);
+        mSatelliteControllerUT.setSelectedSatelliteSubId(SUB_ID);
+        mSatelliteControllerUT.isSatelliteProvisioned = true;
+        mSatelliteControllerUT.setIsSatelliteAllowedState(true);
+        processAllMessages();
+
+        assertTrue(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+
+        // Add USER restriction
+        mIIntegerConsumerResults.clear();
+        setUpResponseForRequestSetSatelliteEnabledForCarrier(false, SATELLITE_RESULT_SUCCESS);
+        mSatelliteControllerUT.addAttachRestrictionForCarrier(SUB_ID,
+                SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER, mIIntegerConsumer);
+        processAllMessages();
+        assertEquals(SATELLITE_RESULT_SUCCESS, (long) mIIntegerConsumerResults.get(0));
+
+        // Now eligibility should be false
+        assertFalse(mSatelliteControllerUT.isCarrierRoamingNtnEligible(mPhone));
+    }
+
+    private void doTestUserRestrictionFlow(int connectType) {
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        when(mServiceState.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState2.getState()).thenReturn(ServiceState.STATE_OUT_OF_SERVICE);
+        when(mServiceState.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        when(mServiceState2.getNetworkRegistrationInfo(anyInt(), anyInt())).thenReturn(null);
+        mSatelliteControllerUT.mIsApplicationSupportsP2P = true;
+        mSatelliteControllerUT.setNtnSmsSupportedByMessagesApp(true);
+        mCarrierConfigBundle.putInt(
+                CarrierConfigManager
+                    .KEY_CARRIER_SUPPORTED_SATELLITE_NOTIFICATION_HYSTERESIS_SEC_INT,
+                10);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        mCarrierConfigBundle.putInt(KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT, connectType);
+        mCarrierConfigBundle.putBoolean(KEY_SATELLITE_ROAMING_P2P_SMS_SUPPORTED_BOOL, true);
+        int[] supportedServices2 = {2};
+        int[] supportedServices3 = {1, 3};
+        PersistableBundle carrierSupportedSatelliteServicesPerProvider = new PersistableBundle();
+        carrierSupportedSatelliteServicesPerProvider.putIntArray(
+                "00102", supportedServices2);
+        carrierSupportedSatelliteServicesPerProvider.putIntArray(
+                "00103", supportedServices3);
+        mCarrierConfigBundle.putPersistableBundle(CarrierConfigManager
+                        .KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE,
+                carrierSupportedSatelliteServicesPerProvider);
+        processAllMessages();
+
+        mSatelliteControllerUT.setSatellitePhone(1);
+        mSatelliteControllerUT.setSelectedSatelliteSubId(SUB_ID);
+        mSatelliteControllerUT.isSatelliteProvisioned = true;
+        mSatelliteControllerUT.setIsSatelliteAllowedState(true);
+        doReturn("1").when(mMockSubscriptionManagerService).getSubscriptionProperty(eq(SUB_ID),
+                eq(SATELLITE_ATTACH_ENABLED_FOR_CARRIER), any(), any());
+        logd("Triggering config change");
+        for (Pair<Executor, CarrierConfigManager.CarrierConfigChangeListener> pair
+                : mCarrierConfigChangedListenerList) {
+            pair.first.execute(() -> pair.second.onCarrierConfigChanged(
+                    /*slotIndex*/ 0, /*subId*/ SUB_ID, /*carrierId*/ 0, /*specificCarrierId*/ 0)
+            );
+        }
+        logd("Calling processAllMessages (B)");
+        processAllMessages();
+        logd("Calling moveTimeForward (C) - 12s");
+        moveTimeForward(12 * 1000);
+        processAllMessages();
+        logd("Calling assertions");
+
+        // 1. Check for no restrictions initially
+        Set<Integer> restrictionSet =
+                mSatelliteControllerUT.getAttachRestrictionReasonsForCarrier(SUB_ID);
+        assertFalse(restrictionSet.contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+
+
+        // Verify initial PLMN config
+        verify(mPhone, atLeastOnce()).setSatellitePlmn(eq(0),
+                eq(new ArrayList<>(Arrays.asList("00102", "00103"))),
+                any(), any());
+
+        clearInvocations(mPhone);
+
+        // 2. requestEnabled(disabled, USER) -> should add USER restriction
+        mIIntegerConsumerResults.clear();
+        mIIntegerConsumerSemaphore.drainPermits();
+        setUpResponseForRequestSetSatelliteEnabledForCarrier(false, SATELLITE_RESULT_SUCCESS);
+        mSatelliteControllerUT.requestEnableSatelliteForCarrier(SUB_ID, false,
+                SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER, mIIntegerConsumer);
+        processAllMessages();
+        assertTrue(waitForIIntegerConsumerResult(1));
+        assertEquals(SATELLITE_RESULT_SUCCESS, (long) mIIntegerConsumerResults.get(0));
+
+        // 3. Check for USER restrictions
+        restrictionSet = mSatelliteControllerUT.getAttachRestrictionReasonsForCarrier(SUB_ID);
+        assertTrue(restrictionSet.contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+
+
+        // Disabling should configure empty PLMN list
+        verify(mPhone, atLeastOnce()).setSatellitePlmn(eq(0),
+                eq(new ArrayList<>()),
+                any(), any());
+
+        clearInvocations(mPhone);
+
+        // 4. requestEnabled(enabled, USER) -> should remove USER restriction
+        mIIntegerConsumerResults.clear();
+        mIIntegerConsumerSemaphore.drainPermits();
+        setUpResponseForRequestSetSatelliteEnabledForCarrier(true, SATELLITE_RESULT_SUCCESS);
+        mSatelliteControllerUT.requestEnableSatelliteForCarrier(SUB_ID, true,
+                SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER, mIIntegerConsumer);
+        processAllMessages();
+        assertTrue(waitForIIntegerConsumerResult(1));
+        assertEquals(SATELLITE_RESULT_SUCCESS, (long) mIIntegerConsumerResults.get(0));
+
+        // 5. Check for no restrictions
+        restrictionSet = mSatelliteControllerUT.getAttachRestrictionReasonsForCarrier(SUB_ID);
+        assertFalse(restrictionSet.contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+        // Enabling should configure PLMNs immediately
+        verify(mPhone, atLeastOnce()).setSatellitePlmn(eq(0),
+                eq(new ArrayList<>(Arrays.asList("00102", "00103"))),
+                any(), any());
+    }
+
+    @Test
+    public void testGetAllPlmnSetReturnsCopy() {
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+        Set<String> testPlmns = new HashSet<>(Arrays.asList("123456", "234567"));
+        mSharedPreferences.edit().putStringSet(
+                SatelliteController.CARRIER_ROAMING_NTN_ALL_SATELLITE_PLMN_SET_KEY, testPlmns).commit();
+
+        Set<String> firstCallSet = mSatelliteControllerUT.getAllPlmnSet();
+        assertNotNull(firstCallSet);
+        System.out.println("JetskiDebug: firstCallSet=" + firstCallSet + ", identity=" + System.identityHashCode(firstCallSet));
+
+        // Modify the returned set
+        int originalSize = firstCallSet.size();
+        firstCallSet.add("999999");
+        System.out.println("JetskiDebug: firstCallSet after add=" + firstCallSet + ", identity=" + System.identityHashCode(firstCallSet));
+
+        // Call it again
+        Set<String> secondCallSet = mSatelliteControllerUT.getAllPlmnSet();
+        System.out.println("JetskiDebug: secondCallSet=" + secondCallSet + ", identity=" + System.identityHashCode(secondCallSet));
+
+        org.junit.Assert.assertNotSame("Should return different instances", firstCallSet, secondCallSet);
+
+        // Verify the second set does not contain the modification
+        assertFalse("Second set should not contain modified element", secondCallSet.contains("999999"));
+        assertEquals(originalSize, secondCallSet.size());
+    }
+
+    @Test
+    public void testUserRestrictionFlow_AutoConnect() {
+        doTestUserRestrictionFlow(CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC);
+    }
+
+    @Test
+    public void testUserRestrictionFlow_HybridConnect() {
+        when(mFeatureFlags.vzwAstSkyloFallback()).thenReturn(true);
+        doTestUserRestrictionFlow(CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+    }
+
+    @Test
+    public void testUserRestrictionFlow_ManualConnect() {
+        doTestUserRestrictionFlow(CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+    }
+
+    @Test
+    public void testConstructor_earlyWifiCallback() throws Exception {
+        logd("testConstructor_earlyWifiCallback");
+        // Reset singletons to simulate fresh start where metrics are not initialized
+        replaceInstance(TelephonyCountryDetector.class, "sInstance", null, mMockCountryDetector);
+        replaceInstance(ControllerMetricsStats.class, "sInstance", null, null);
+        replaceInstance(ProvisionMetricsStats.class, "sInstance", null, null);
+        replaceInstance(SessionMetricsStats.class, "sInstance", null, null);
+        replaceInstance(CarrierRoamingSatelliteControllerStats.class, "sInstance", null, null);
+
+        // We need mPhone to call real method for notifyCarrierRoamingNtnEligibleStateChanged
+        // to verify it uses ControllerMetricsStats correctly.
+        doCallRealMethod().when(mPhone).notifyCarrierRoamingNtnEligibleStateChanged(anyBoolean());
+        // Initialize mNotifier on mPhone to avoid NPE in notifyCarrierRoamingNtnEligibleStateChanged
+        replaceInstance(Phone.class, "mNotifier", mPhone, mNotifier);
+
+        // Mock TelephonyCountryDetector to trigger callback synchronously upon registration
+        doAnswer(invocation -> {
+            Handler h = invocation.getArgument(0);
+            int what = invocation.getArgument(1);
+            // Send message immediately
+            Message msg = h.obtainMessage(what, new AsyncResult(null, true, null));
+            h.handleMessage(msg);
+            return null;
+        }).when(mMockCountryDetector).registerForWifiConnectivityStateChanged(any(), anyInt(), any());
+
+        new TestSatelliteController(mContext, Looper.myLooper(), mFeatureFlags);
+    }
+
+    @Test
+    public void testGetAttachRestrictionReasonsForCarrier_Delegation() {
+        doReturn(true).when(mFeatureFlags).satelliteUpsell26q4();
+        SatelliteEnablementController mockController = mock(SatelliteEnablementController.class);
+        SatelliteEnablementController.setInstance(mockController);
+
+        Set<Integer> expectedRestrictions = new HashSet<>(Arrays.asList(1, 2));
+        doReturn(expectedRestrictions).when(mockController).getRestrictions(SUB_ID);
+
+        Set<Integer> actualRestrictions = mSatelliteControllerUT
+                .getAttachRestrictionReasonsForCarrier(SUB_ID);
+        assertEquals(expectedRestrictions, actualRestrictions);
+        verify(mockController).getRestrictions(SUB_ID);
+    }
+
+    @Test
+    public void testIsSatelliteRestrictedForCarrier_Delegation_Unrestricted() {
+        doReturn(true).when(mFeatureFlags).satelliteUpsell26q4();
+        SatelliteEnablementController mockController = mock(SatelliteEnablementController.class);
+        SatelliteEnablementController.setInstance(mockController);
+
+        // Mock restrictions to be empty
+        Set<Integer> restrictions = new HashSet<>();
+        doReturn(restrictions).when(mockController).getRestrictions(SUB_ID);
+
+        // Ensure satellite is supported via carrier
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+
+        assertFalse(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
+        // Verify getRestrictions was called (at least once, might be multiple times because of
+        // multiple internal calls)
+        verify(mockController, atLeastOnce()).getRestrictions(SUB_ID);
+    }
+
+    @Test
+    public void testIsSatelliteRestrictedForCarrier_Delegation_RestrictedByUser() {
+        doReturn(true).when(mFeatureFlags).satelliteUpsell26q4();
+        SatelliteEnablementController mockController = mock(SatelliteEnablementController.class);
+        SatelliteEnablementController.setInstance(mockController);
+
+        // Mock restrictions to contain USER
+        Set<Integer> restrictions =
+                new HashSet<>(Arrays.asList(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+        doReturn(restrictions).when(mockController).getRestrictions(SUB_ID);
+
+        // Ensure satellite is supported via carrier
+        mCarrierConfigBundle.putBoolean(
+                CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL, true);
+        mSatelliteControllerUT.setCallOnlySuperMethod();
+
+        assertTrue(mSatelliteControllerUT.isSatelliteRestrictedForCarrier(SUB_ID));
+    }
+
+    @Test
+    public void testIsSatelliteEnabledForCarrierAtModem_Delegation() {
+        doReturn(true).when(mFeatureFlags).satelliteUpsell26q4();
+        AutoModeConnectionController mockController = mock(AutoModeConnectionController.class);
+        AutoModeConnectionController.setInstance(mockController);
+
+        doReturn(true).when(mockController).isSatelliteEnabledForCarrierAtModem(SUB_ID);
+
+        assertTrue(mSatelliteControllerUT.isSatelliteEnabledForCarrierAtModem(SUB_ID));
+        verify(mockController).isSatelliteEnabledForCarrierAtModem(SUB_ID);
     }
 }

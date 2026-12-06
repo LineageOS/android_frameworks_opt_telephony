@@ -2149,8 +2149,9 @@ public class SubscriptionDatabaseManagerTest extends TelephonyTest {
         mDatabaseManagerUT.setUserId(1, 5678);
         assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(1)
                 .getUserId()).isEqualTo(5678);
+        // User ID should NOT be synced to the other sub in the group
         assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(2)
-                .getUserId()).isEqualTo(5678);
+                .getUserId()).isEqualTo(FAKE_USER_ID2);
 
         mDatabaseManagerUT.setWifiCallingEnabledForRoaming(1, 0);
         assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(1)
@@ -2170,6 +2171,15 @@ public class SubscriptionDatabaseManagerTest extends TelephonyTest {
                 .getIccId()).isEqualTo("0987");
         assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(2)
                 .getIccId()).isEqualTo(FAKE_ICCID2);
+
+        Mockito.clearInvocations(mSubscriptionDatabaseManagerCallback);
+        mDatabaseManagerUT.setAllowedNetworkTypesForReasons(1, "user=528388");
+        assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(1)
+                .getAllowedNetworkTypesForReasons()).isEqualTo("user=528388");
+        assertThat(mDatabaseManagerUT.getSubscriptionInfoInternal(2)
+                .getAllowedNetworkTypesForReasons()).isEqualTo("user=528388");
+        verify(mSubscriptionDatabaseManagerCallback).onSubscriptionChanged(eq(1));
+        verify(mSubscriptionDatabaseManagerCallback).onSubscriptionChanged(eq(2));
     }
 
     @Test

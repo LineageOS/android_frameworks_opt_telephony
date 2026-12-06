@@ -46,15 +46,6 @@ flag {
   bug: "325045841"
 }
 
-# OWNER=melhuishj TARGET=25Q3
-flag {
-  name: "ons_thread_consolidation"
-  namespace: "telephony"
-  description: "Consolidate ONS work to a single worker thread"
-  bug: "240081918"
-  is_exported: false
-}
-
 # OWNER=jackyu TARGET=26Q2
 flag {
     name: "subscription_plan_enhancement"
@@ -85,18 +76,6 @@ flag {
   }
 }
 
-# OWNER=kevinching TARGET=26Q2
-flag {
-  name: "remote_sim_sub_id_set"
-  namespace: "telephony"
-  description: "Put remote SIMs in their own set instead of the slot index mapping"
-  bug: "455587208"
-  is_exported: false
-  metadata {
-      purpose: PURPOSE_BUGFIX
-  }
-}
-
 # OWNER=gargakash TARGET=26Q2
 flag {
     name: "enable_new_display_name_apis"
@@ -116,3 +95,68 @@ flag {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=melhuishj TARGET=26Q3
+flag {
+  name: "get_preferred_data_sub_is_opportunistic_set_data_sub"
+  namespace: "telephony"
+  description: "Switches to using the ONS-set preferred opportunistic data sub for resolving getPreferredDataSubscriptionId"
+  bug: "510863698"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=ysnam TARGET=26Q3
+flag {
+  name: "hide_non_active_opportunistic_subscriptions"
+  namespace: "telephony"
+  description: "Hide signal bar and related UI for opportunistic subscriptions when they are not selected as the active data subscription."
+  bug: "511205836"
+  is_exported: false
+}
+
+# OWNER=yadavabhinav TARGET=26Q4
+flag {
+  name: "secure_remove_subscriptions_from_group"
+  namespace: "telephony"
+  description: "Verify that the callingPackage belongs to the calling UID in removeSubscriptionsFromGroup"
+  bug: "509578723"
+  is_exported: false
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=abhisultaniya TARGET=26Q4
+flag {
+  name: "enable_ons_telemetry"
+  namespace: "telephony"
+  description: "Gates the ONS preferred subscription switching and scanning telemetry log hooks."
+  bug: "495454130"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=ysnam TARGET=26Q4
+flag {
+  name: "use_ons_mainline"
+  namespace: "telephony"
+  description: "Use mainline ONS module and expose telephony APIs as SystemApi required for ONS."
+  bug: "527546578"
+  is_exported: false
+}
+
+# OWNER=muralidharm TARGET=26Q4
+flag {
+  name: "reenable_uicc_applications_on_embedded_subscriptions"
+  namespace: "telephony"
+  description: "Re-enables UICC applications on embedded subscriptions when refreshed."
+  bug: "542052639"
+  is_exported: false
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+

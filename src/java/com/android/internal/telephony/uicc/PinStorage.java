@@ -53,7 +53,6 @@ import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.WorkSource;
 import android.provider.Settings;
-import android.security.Flags;
 import android.security.keystore.KeyGenParameterSpec;
 import android.telephony.AnomalyReporter;
 import android.telephony.CarrierConfigManager;
@@ -67,11 +66,12 @@ import android.util.SparseArray;
 import com.android.internal.R;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.telephony.CommandException;
+import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.TelephonyStatsLog;
-import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.nano.StoredPinProto;
 import com.android.internal.telephony.nano.StoredPinProto.EncryptedPin;
 import com.android.internal.telephony.nano.StoredPinProto.EncryptedPlatformManagedPins;
@@ -90,9 +90,10 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.security.KeyStore;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Calendar;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -150,6 +151,8 @@ public class PinStorage extends Handler {
      * Alias of the cross-reboot key used before and after an unattended reboot for managed PINs.
      */
     private static final String KEYSTORE_ALIAS_CROSS_REBOOT = "PinStorage_crossReboot_key";
+    private static final String KEYSTORE_ALIAS_PLATFORM_MANAGED =
+            "PinStorage_platformManagedPins_key";
 
     // Constants related to the storage of the encrypted SIM PIN to non-volatile memory.
     // Data is stored in two separate files:
@@ -177,6 +180,7 @@ public class PinStorage extends Handler {
     private static final int SUPPLY_PIN_COMPLETE = 5;
     private static final int DEVICE_LOCKED_EVENT = 6;
     private static final int DEVICE_UNLOCKED_EVENT = 7;
+    private static final int SUPPLY_PLATFORM_MANAGED_PIN_COMPLETE = 8;
 
     private final Context mContext;
     private final int mBootCount;
@@ -186,23 +190,30 @@ public class PinStorage extends Handler {
     private SecretKey mLongTermSecretKey;
     private SecretKey mShortTermSecretKey;
     /**
+     * Used to encrypt/decrypt platform-managed PINs.
+     * This is separate from the {@code mLongTermSecretKey} because the long-term secret key may
+     * be auth-bound and this key isn't. Access to the PINs encrypted by this key are always
+     * guarded by authentication check so the key does not need to be auth-bound.
+     */
+    @Nullable
+    private SecretKey mPlatformPinsSecretKey;
+    /**
      * Used to encrypt/decrypt Stored PINs that are supposed to persist across a device reboot,
      * as the long-term secret key may be auth-bound and the short-term key does not persist.
      */
-    @GuardedBy("this")
+    @GuardedBy("mLock")
     @Nullable private SecretKey mRebootPersistentSecretKey;
 
     private boolean mIsDeviceSecure;
     private boolean mIsDeviceLocked;
     private boolean mLastCommitResult = true;
 
-    /** Duration of the short-term key, in minutes. */
+    /** Duration of the short-term key, in seconds. */
     @VisibleForTesting
-    public int mShortTermSecretKeyDurationMinutes;
+    public int mShortTermSecretKeyDurationSeconds;
 
     /** RAM storage is used on secure devices before the device is unlocked. */
     private SparseArray<byte[]> mRamStorage;
-    private FeatureFlags mFeatureFlags;
 
     /**
      * Cache of SIM card identities whose PINs are platform-managed. Needed since the actual
@@ -210,8 +221,10 @@ public class PinStorage extends Handler {
      * PIN will be available once the device is unlocked (so the SIM PIN entry keyguard is not
      * shown).
      */
-    @GuardedBy("this")
+    @GuardedBy("mLock")
     private Set<String> mPlatformManagedIccids = new HashSet<>();
+
+    private final Object mLock = new Object();
 
     /** Receiver for the required intents. */
     private final BroadcastReceiver mBroadcastReceiver = new BroadcastReceiver() {
@@ -244,14 +257,15 @@ public class PinStorage extends Handler {
                     }
                 }
             };
+
+    @GuardedBy("mLock")
     private boolean mRegisteredKeyguardListener = false;
 
-    public PinStorage(Context context, @NonNull Looper looper, @NonNull FeatureFlags featureFlags) {
+    public PinStorage(Context context, @NonNull Looper looper) {
         super(looper);
         mContext = context;
-        mFeatureFlags = featureFlags;
         mBootCount = getBootCount();
-        mShortTermSecretKeyDurationMinutes = SHORT_TERM_KEY_DURATION_MINUTES;
+        mShortTermSecretKeyDurationSeconds = SHORT_TERM_KEY_DURATION_MINUTES * 60;
 
         mIsDeviceSecure = isDeviceSecure();
         mIsDeviceLocked = mIsDeviceSecure ? isDeviceLocked() : false;
@@ -281,34 +295,42 @@ public class PinStorage extends Handler {
 
         post(() -> {
             mKeyStore = initializeKeyStore();
-            mLongTermSecretKey = initializeSecretKey(
-                    alias, /*createIfAbsent=*/ true);
-            if (Flags.autoSimPinManagement()) {
+            synchronized (mLock) {
+                mLongTermSecretKey = initializeSecretKey(
+                        alias, /*createIfAbsent=*/ true, /*shortValidityPeriod=*/ false);
+                // If the reboot-persistent secret key does not exist then it will be created
+                // later, when there is a PIN to store, but for now it implies there are no
+                // reboot-ready PINs to read.
                 mRebootPersistentSecretKey = initializeSecretKey(
-                        KEYSTORE_ALIAS_CROSS_REBOOT, /*createIfAbsent=*/ true);
-            }
-            // If the device is not secured or is unlocked, we can start logic. Otherwise we
-            // need to wait for the device to be unlocked and store any temporary PIN in RAM.
-            if (!mIsDeviceSecure || !mIsDeviceLocked) {
-                mRamStorage = null;
-                onDeviceReady();
-            } else {
-                logd("Device is locked - Postponing initialization");
-                mRamStorage = new SparseArray<>();
-                loadPlatformManagedIccids();
-                changeKeyguardListenerIfNecessary();
+                        KEYSTORE_ALIAS_CROSS_REBOOT, /*createIfAbsent=*/ false,
+                        /*shortValidityPeriod=*/ true);
+                mPlatformPinsSecretKey = initializeSecretKey(
+                        KEYSTORE_ALIAS_PLATFORM_MANAGED, /*createIfAbsent=*/ true,
+                        /*shortValidityPeriod=*/ false);
+                // If the device is not secured or is unlocked, we can start logic. Otherwise we
+                // need to wait for the device to be unlocked and store any temporary PIN in RAM.
+                if (!mIsDeviceSecure || !mIsDeviceLocked) {
+                    mRamStorage = null;
+                    onDeviceReady();
+                } else {
+                    logd("Device is locked - Postponing initialization");
+                    mRamStorage = new SparseArray<>();
+                    loadPlatformManagedIccids();
+                    changeKeyguardListenerIfNecessary();
+                }
             }
         });
     }
 
     private void changeKeyguardListenerIfNecessary() {
-        if (!Flags.autoSimPinManagement()) {
+        KeyguardManager keyguardManager = mContext.getSystemService(KeyguardManager.class);
+
+        if (keyguardManager == null) {
+            logw("KeyguardManager not available, cannot update listener.");
             return;
         }
 
-        synchronized (this) {
-            KeyguardManager keyguardManager = mContext.getSystemService(KeyguardManager.class);
-
+        synchronized (mLock) {
             if (mPlatformManagedIccids.isEmpty()) {
                 if (mRegisteredKeyguardListener) {
                     keyguardManager.removeDeviceLockedStateListener(mLockStateListener);
@@ -323,14 +345,7 @@ public class PinStorage extends Handler {
     }
 
     private void loadPlatformManagedIccids() {
-        if (!Flags.autoSimPinManagement()) {
-            // It is possible that the flag was on and a SIM was opted-into the feature and then
-            // the flag was turned off. In that case, behave as if the SIM was not opted into
-            // the feature.
-            return;
-        }
-
-        synchronized (this) {
+        synchronized (mLock) {
             mPlatformManagedIccids.addAll(deserializeIccids(
                     mContext.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE)
                             .getString(SHARED_PREFS_PLATFORM_MANAGED_PIN_IDENTITIES, "")));
@@ -438,18 +453,28 @@ public class PinStorage extends Handler {
      * automatically-managed or not.
      */
     public synchronized String getPin(int slotId, String iccid) {
-        if (!validateSlotId(slotId) || !validateIccid(iccid)) {
-            return "";
-        }
+        return getPin(slotId, iccid, /* includePlatformManagedPins= */true);
+    }
 
-        StoredPin storedPin = loadPinInformation(slotId);
-        String pin = handleStoredPin(storedPin, iccid, slotId);
+    /**
+     * A variant of {@link #getPin(int, String)} that allows the caller to control whether
+     * platform-managed PINs may be returned from the method or not.
+     */
+    public synchronized String getPin(int slotId, String iccid,
+             boolean includePlatformManagedPins) {
+        if (!validateIccid(iccid)) {
+             return "";
+         }
 
-        if (pin != null) {
-            return pin;
-        }
+        if (validateSlotId(slotId)) {
+            StoredPin storedPin = loadPinInformation(slotId);
+            String pin = handleStoredPin(storedPin, iccid, slotId);
+            if (pin != null) {
+                return pin;
+            }
+         }
 
-        if (Flags.autoSimPinManagement()) {
+        if (includePlatformManagedPins) {
             PlatformManagedPin platformManagedPin = readPlatformManagedPin(iccid);
             if (platformManagedPin != null) {
                 return platformManagedPin.pin;
@@ -468,11 +493,13 @@ public class PinStorage extends Handler {
      * false otherwise.
      */
     public synchronized boolean isPinPlatformManaged(String iccid) {
-        if (!validateIccid(iccid) || !Flags.autoSimPinManagement()) {
+        if (!validateIccid(iccid)) {
             return false;
         }
 
-        return mPlatformManagedIccids.contains(iccid);
+        synchronized (mLock) {
+            return mPlatformManagedIccids.contains(iccid);
+        }
     }
 
     /**
@@ -482,14 +509,12 @@ public class PinStorage extends Handler {
      * and the old PIN needs to be restored to the SIM card.
      */
     public synchronized boolean storePlatformManagedPin(int slotId, String pin, String oldPin) {
-        if (!Flags.autoSimPinManagement()) {
-            return false;
-        }
-
         String iccid = getIccid(slotId);
 
         if (!validateSlotId(slotId) || !validateIccid(iccid) || !validatePin(pin)
                 || !validatePin(oldPin)) {
+            logw("PIN or ICCID not valid for slot %d, bailing. ICCID=%s",
+                    slotId, Rlog.pii(VDBG, iccid));
             return false;
         }
 
@@ -507,8 +532,14 @@ public class PinStorage extends Handler {
         }
 
         changeKeyguardListenerIfNecessary();
-        storePlatformPinAsRebootReady(editor, slotId, platformManagedPin);
-        return editor.commit();
+        boolean commitResult = editor.commit();
+        if (commitResult) {
+            // Only call savePlatformManagedPinsAsRebootReady if saving the platform-managed PIN
+            // was successful, otherwise it will have no impact.
+            savePlatformManagedPinsAsRebootReady(/* supplyPinToSlot= */ false);
+        }
+
+        return commitResult;
     }
 
     /**
@@ -519,7 +550,9 @@ public class PinStorage extends Handler {
     public synchronized boolean clearPlatformManagedPin(int slotId) {
         String iccid = getIccid(slotId);
 
-        if (!validateSlotId(slotId) || !validateIccid(iccid) || !Flags.autoSimPinManagement()) {
+        if (!validateSlotId(slotId) || !validateIccid(iccid)) {
+            logw("clearPlatformManagedPin: Invalid slot %d or ICCID %s",
+                    slotId, Rlog.pii(VDBG, iccid));
             return false;
         }
 
@@ -541,7 +574,7 @@ public class PinStorage extends Handler {
      * @return The old PIN passed into the {@code storePin} method.
      */
     public synchronized String getOldPin(String iccid) {
-        if (!validateIccid(iccid) || !Flags.autoSimPinManagement()) {
+        if (!validateIccid(iccid)) {
             return "";
         }
 
@@ -551,6 +584,15 @@ public class PinStorage extends Handler {
         }
 
         return "";
+    }
+
+    private static Set<String> extractIccids(List<PlatformManagedPin> platformManagedPins) {
+        Set<String> platformManagedIccids = new HashSet<>();
+        for (PlatformManagedPin pin : platformManagedPins) {
+            platformManagedIccids.add(pin.iccid);
+        }
+
+        return platformManagedIccids;
     }
 
     /**
@@ -571,7 +613,7 @@ public class PinStorage extends Handler {
      *
      * @param data the data to restore from.
      */
-    public void restorePlatformManagedPinsFromBackup(byte[] data) {
+    public synchronized void restorePlatformManagedPinsFromBackup(byte[] data) {
         if (data == null || data.length == 0) {
             loge("Restoring of platform-managed PINs backup failed: data is null or empty.");
             return;
@@ -588,12 +630,19 @@ public class PinStorage extends Handler {
         List<PlatformManagedPin> mergedPins = mergeExistingAndBackupPins(existingPins,
                 pinsFromBackup);
 
+        Set<String> platformManagedIccids = extractIccids(mergedPins);
+
         SharedPreferences.Editor editor =
                 mContext.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE)
                         .edit();
-        savePlatformManagedPins(editor, mergedPins);
-        editor.commit();
-        logi("Restored %d pins", mergedPins.size() - existingPins.pins.length);
+        if (savePlatformManagedPins(editor, mergedPins)) {
+            savePlatformManagedIccids(editor, platformManagedIccids);
+            editor.commit();
+            logi("Restored %d pins", mergedPins.size() - existingPins.pins.length);
+        } else {
+            logi("Failed restoring %d pins", mergedPins.size() - existingPins.pins.length);
+        }
+        changeKeyguardListenerIfNecessary();
     }
 
     /**
@@ -654,8 +703,9 @@ public class PinStorage extends Handler {
         // If any PIN is present, generate a new short-term key to save PIN(s) to
         // non-volatile memory.
         if (storedPins.size() > 0) {
-            mShortTermSecretKey =
-                    initializeSecretKey(KEYSTORE_ALIAS_SHORT_TERM, /*createIfAbsent=*/ true);
+            mShortTermSecretKey = initializeSecretKey(KEYSTORE_ALIAS_SHORT_TERM,
+                    /*createIfAbsent=*/ true,
+                    /*shortValidityPeriod=*/ true);
         }
 
         @TelephonyManager.PrepareUnattendedRebootResult
@@ -703,6 +753,34 @@ public class PinStorage extends Handler {
     }
 
     /**
+     * Handle the edge case where a SIM had its PIN managed by the platform on this device but the
+     * user moved the SIM to another device and then turned off ICC lock.
+     * In that scenario it's considered that the SIM no longer has its PIN managed by the
+     * platform.
+     */
+    private void checkSimPinStillPlatformManaged(int slotId) {
+        String slotIccid = getIccid(slotId);
+
+        UiccProfile profile = UiccController.getInstance().getUiccProfileForPhone(slotId);
+        if (profile == null) {
+            logd("Null profile, returning");
+            return;
+        }
+
+        String profileIccid = profile.getIccId();
+        if (isPinPlatformManaged(slotIccid)
+                // Ensure the currently-inserted SIM card has the same ICCID as read from the
+                // profile to avoid clearing the platform-managed PIN status for the wrong SIM.
+                && (profileIccid != null)
+                && (IccUtils.compareIgnoreTrailingFs(profileIccid, slotIccid))
+                && (!profile.getIccLockEnabled())) {
+            logw("Sim %s in slot %d marked as platform-managed, but ICC lock is"
+                    + " off, clearing.", Rlog.pii(VDBG, slotIccid), slotId);
+            clearPlatformManagedPin(slotId);
+        }
+    }
+
+    /**
      * Execute logic when a secure device is unlocked.
      *
      * The temporary long-term key that does not require user verification is replaced by the long
@@ -731,7 +809,8 @@ public class PinStorage extends Handler {
             // key that requires user authentication to save all PINs previously in RAM (all in
             // AVAILABLE state) to disk.
             mLongTermSecretKey = initializeSecretKey(
-                    KEYSTORE_ALIAS_LONG_TERM_USER_AUTH, /*createIfAbsent=*/ true);
+                    KEYSTORE_ALIAS_LONG_TERM_USER_AUTH, /*createIfAbsent=*/ true,
+                    /*shortValidityPeriod=*/ false);
 
             // Save the PINs previously in RAM to disk, overwriting any PIN that might already
             // exists.
@@ -741,17 +820,10 @@ public class PinStorage extends Handler {
 
             // At this point the module is fully initialized. Execute the start logic.
             onDeviceReady();
-
-            // Verify any pending PIN for SIM cards that need it.
-            if (!mFeatureFlags.fixPinStorageDeadlock()) {
-                verifyPendingPins();
-            }
         }
 
         // Verify any pending PIN for SIM cards that need it.
-        if (mFeatureFlags.fixPinStorageDeadlock()) {
-            verifyPendingPins();
-        }
+        verifyPendingPins();
     }
 
     // Post first device unlock: Put platform-managed in an available state so they can
@@ -762,6 +834,11 @@ public class PinStorage extends Handler {
             return;
         }
 
+        boolean commitResult = savePlatformManagedPinsAsRebootReady(/* supplyPinToSlot= */ true);
+        logd("Result of storing platform-managed PINs as reboot-ready? " + commitResult);
+    }
+
+    private boolean savePlatformManagedPinsAsRebootReady(boolean supplyPinToSlot) {
         SharedPreferences.Editor editor =
                 mContext.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE)
                         .edit();
@@ -776,6 +853,7 @@ public class PinStorage extends Handler {
             iccidToPinMap.put(pin.iccid, pin);
         }
 
+        refreshRebootPersistentKey();
         for (int slotId = 0; slotId < slotCount; slotId++) {
             String slotIccId = getIccid(slotId);
             PlatformManagedPin platformPin = iccidToPinMap.get(slotIccId);
@@ -785,9 +863,35 @@ public class PinStorage extends Handler {
             }
             logd("PIN for SIM " + slotIccId + " IS platform-managed, processing.");
             storePlatformPinAsRebootReady(editor, slotId, platformPin);
+            // In case the slot is currently locked, provide it with the PIN.
+            if (supplyPinToSlot) {
+                supplyPlatformManagedPinToSlot(slotId, platformPin.pin);
+            }
         }
-        boolean commitResult = editor.commit();
-        logd("Result of storing platform-managed PINs as reboot-ready? " + commitResult);
+        return editor.commit();
+    }
+
+    private synchronized void supplyPlatformManagedPinToSlot(int slotId, String pin) {
+        UiccProfile profile = UiccController.getInstance().getUiccProfileForPhone(slotId);
+        if (profile == null) {
+            return;
+        }
+
+        if (profile.getState() == IccCardConstants.State.PIN_REQUIRED) {
+            logd("Supplying PIN to slot " + slotId);
+            Message onComplete = obtainMessage(SUPPLY_PLATFORM_MANAGED_PIN_COMPLETE);
+            onComplete.arg2 = slotId;  // arg1 is the number of remaining attempts in the response
+            profile.supplyPin(pin, onComplete);
+        }
+    }
+
+    private synchronized void removePlatformManagedPinIfWrong(
+            int slotId, int attemptsLeft, boolean pinWrong) {
+        logd("Result of providing PIN: to slot " + slotId + ": " + attemptsLeft
+                + " pin wrong? " + pinWrong);
+        if (pinWrong) {
+            clearPlatformManagedPin(slotId);
+        }
     }
 
     /**
@@ -803,7 +907,8 @@ public class PinStorage extends Handler {
         // Try to initialize the short term key, if present, as this would be required to read
         // stored PIN for verification.
         mShortTermSecretKey =
-                initializeSecretKey(KEYSTORE_ALIAS_SHORT_TERM, /*createIfAbsent=*/ false);
+                initializeSecretKey(KEYSTORE_ALIAS_SHORT_TERM, /*createIfAbsent=*/ false,
+                    /*shortValidityPeriod=*/ true);
 
         int verificationReadyCount = 0;
         int slotCount = getSlotCount();
@@ -851,7 +956,9 @@ public class PinStorage extends Handler {
 
         loadPlatformManagedIccids();
         changeKeyguardListenerIfNecessary();
-        logd("Have %d platform-managed PINs.", mPlatformManagedIccids.size());
+        synchronized (mLock) {
+            logd("Have %d platform-managed PINs.", mPlatformManagedIccids.size());
+        }
     }
 
     /**
@@ -925,20 +1032,20 @@ public class PinStorage extends Handler {
             }
             case TelephonyManager.SIM_STATE_PUK_REQUIRED:
                 // In case a platform-managed PIN got to this state, clear it.
-                if (Flags.autoSimPinManagement()) {
-                    // TODO: Add metrics about how often we got the PIN wrong for a platform-managed
-                    // SIM and it got to the PUK_REQUIRED state (should never happen).
-                    clearPlatformManagedPin(slotId);
-                }
+                // TODO(b/532606163): Add metrics about how often we got the PIN wrong for a
+                // platform-managed SIM and it got to the PUK_REQUIRED state (should never happen).
+                clearPlatformManagedPin(slotId);
             case TelephonyManager.SIM_STATE_PERM_DISABLED:
             case TelephonyManager.SIM_STATE_CARD_IO_ERROR:
                 // These states indicate that the SIM card will need a manual PIN verification.
                 // Delete the cached PIN regardless of its state.
                 clearPin(slotId);
                 break;
+            case TelephonyManager.SIM_STATE_LOADED:
+                checkSimPinStillPlatformManaged(slotId);
+                // Fall through to SIM_STATE_READY work.
             case TelephonyManager.SIM_STATE_NETWORK_LOCKED:
             case TelephonyManager.SIM_STATE_CARD_RESTRICTED:
-            case TelephonyManager.SIM_STATE_LOADED:
             case TelephonyManager.SIM_STATE_READY: {
                 // These states can occur after successful PIN caching, so we don't clear cached
                 // PINs in AVAILABLE state, as they need to be retained. We clear any PIN in
@@ -1029,10 +1136,28 @@ public class PinStorage extends Handler {
             case DEVICE_UNLOCKED_EVENT:
                 makePlatformManagedPinsAvailableAndUsablePostReboot();
                 break;
+            case SUPPLY_PLATFORM_MANAGED_PIN_COMPLETE:
+                removePlatformManagedPinIfWrong(/* slotId= */ msg.arg2,
+                        /* attemptsLeft= */ msg.arg1, isPinWrong(msg));
+                break;
             default:
                 // Nothing to do
                 break;
         }
+    }
+
+    private boolean isPinWrong(Message msg) {
+        if (!(msg.obj instanceof AsyncResult)) {
+            return false;
+        }
+
+        AsyncResult ar = (AsyncResult) msg.obj;
+        if (ar.exception == null || !(ar.exception instanceof CommandException)) {
+            return false;
+        }
+
+        CommandException exception = (CommandException) ar.exception;
+        return exception.getCommandError() == CommandException.Error.PASSWORD_INCORRECT;
     }
 
     /** Return if the device is secure (device PIN is enabled). */
@@ -1089,12 +1214,14 @@ public class PinStorage extends Handler {
             // Check if a PIN was stored for use after a reboot and supply it once.
             if (result == null) {
                 logd("Device is locked, reading from reboot pin base key");
-                StoredPin postRebootPin = loadPinInformationFromDisk(
-                        slotId, SHARED_PREFS_REBOOT_PIN_BASE_KEY, mRebootPersistentSecretKey);
-                logd("Found post-reboot pin? " + (postRebootPin != null));
-                if (postRebootPin != null) {
-                    deleteRebootPersistentPin(slotId);
-                    result = postRebootPin;
+                synchronized (mLock) {
+                    StoredPin postRebootPin = loadPinInformationFromDisk(
+                            slotId, SHARED_PREFS_REBOOT_PIN_BASE_KEY, mRebootPersistentSecretKey);
+                    logd("Found post-reboot pin? " + (postRebootPin != null));
+                    if (postRebootPin != null) {
+                        deleteRebootPersistentPin(slotId);
+                        result = postRebootPin;
+                    }
                 }
             }
         } else {
@@ -1268,10 +1395,7 @@ public class PinStorage extends Handler {
             currentPins.remove(modifiedPinIndex);
         }
 
-        Set<String> platformManagedIccids = new HashSet();
-        for (PlatformManagedPin pin : currentPins) {
-            platformManagedIccids.add(pin.iccid);
-        }
+        Set<String> platformManagedIccids = extractIccids(currentPins);
 
         if (!savePlatformManagedPins(editor, currentPins)) {
             return false;
@@ -1284,12 +1408,14 @@ public class PinStorage extends Handler {
             @NonNull Set<String> platformManagedIccids) {
         // Cache the identities of SIM cards with platform-managed pin for use post-reboot
         // before the user unlocks and we can read the actual pins.
-        mPlatformManagedIccids = platformManagedIccids;
-        editor.remove(SHARED_PREFS_PLATFORM_MANAGED_PIN_IDENTITIES);
-        editor.putString(SHARED_PREFS_PLATFORM_MANAGED_PIN_IDENTITIES,
-                serializeIccidsSet(mPlatformManagedIccids));
-        logd("Saved %d platform-managed PINs, identities: %s", mPlatformManagedIccids.size(),
-                mPlatformManagedIccids);
+        synchronized (mLock) {
+            mPlatformManagedIccids = platformManagedIccids;
+            editor.remove(SHARED_PREFS_PLATFORM_MANAGED_PIN_IDENTITIES);
+            editor.putString(SHARED_PREFS_PLATFORM_MANAGED_PIN_IDENTITIES,
+                    serializeIccidsSet(mPlatformManagedIccids));
+            logd("Saved %d platform-managed PINs, identities: %s", mPlatformManagedIccids.size(),
+                    mPlatformManagedIccids);
+        }
     }
 
     private boolean savePlatformManagedPins(@NonNull SharedPreferences.Editor editor,
@@ -1297,7 +1423,7 @@ public class PinStorage extends Handler {
         StoredPinProto.PlatformManagedPins outputPins = new StoredPinProto.PlatformManagedPins();
         outputPins.pins = currentPins.toArray(new PlatformManagedPin[] {});
         byte[] unencryptedPins = StoredPinProto.PlatformManagedPins.toByteArray(outputPins);
-        byte[] encryptedPins = encryptPlatformManagedPins(mLongTermSecretKey, unencryptedPins);
+        byte[] encryptedPins = encryptPlatformManagedPins(mPlatformPinsSecretKey, unencryptedPins);
 
         if (unencryptedPins.length > 0 && encryptedPins == null) {
             loge("Failed encrypting platform-managed pins, not changing stored ones.");
@@ -1321,6 +1447,20 @@ public class PinStorage extends Handler {
         return -1;
     }
 
+    private void refreshRebootPersistentKey() {
+        if (getKeyStore() == null) {
+            return;
+        }
+
+        Instant expiration = getShortLivedKeyValidityEnd();
+        logd("Refreshing reboot-persistent key, exp=%s",
+                expiration != null ? expiration.toString() : "");
+        synchronized (mLock) {
+            mRebootPersistentSecretKey = createSecretKey(
+                    KEYSTORE_ALIAS_CROSS_REBOOT, expiration, false);
+        }
+    }
+
     private void storePlatformPinAsRebootReady(SharedPreferences.Editor editor, int slotId,
             PlatformManagedPin pin) {
         editor.remove(SHARED_PREFS_REBOOT_PIN_BASE_KEY + slotId);
@@ -1334,8 +1474,10 @@ public class PinStorage extends Handler {
         // Save the PIN for a reboot. Note that we do not care about the return value - even if
         // saving the PIN failed, the platform-managed PIN will be available after the user
         // unlocks the device.
-        savePinInformation(editor, slotId, storedPin, SHARED_PREFS_REBOOT_PIN_BASE_KEY,
-                mRebootPersistentSecretKey);
+        synchronized (mLock) {
+            savePinInformation(editor, slotId, storedPin, SHARED_PREFS_REBOOT_PIN_BASE_KEY,
+                    mRebootPersistentSecretKey);
+        }
     }
 
     private @NonNull StoredPinProto.PlatformManagedPins readPlatformManagedPins() {
@@ -1353,7 +1495,7 @@ public class PinStorage extends Handler {
                 new StoredPinProto.PlatformManagedPins();
         try {
             byte[] decryptedPlatformManagedPins =
-                    decryptPlatformManagedPins(mLongTermSecretKey, encryptedPins);
+                    decryptPlatformManagedPins(mPlatformPinsSecretKey, encryptedPins);
             if (decryptedPlatformManagedPins != null) {
                 platformManagedPins = StoredPinProto.PlatformManagedPins.parseFrom(
                         decryptedPlatformManagedPins);
@@ -1631,7 +1773,8 @@ public class PinStorage extends Handler {
      * @return the {@link SecretKey}, or null if the key does not exist.
      */
     @Nullable
-    private SecretKey initializeSecretKey(String alias, boolean createIfAbsent) {
+    private SecretKey initializeSecretKey(String alias, boolean createIfAbsent,
+            boolean shortValidityPeriod) {
         if (getKeyStore() == null) {
             return null;
         }
@@ -1641,10 +1784,11 @@ public class PinStorage extends Handler {
             logd("KeyStore: alias %s exists", alias);
             return secretKey;
         } else if (createIfAbsent) {
-            Date expiration =
-                    KEYSTORE_ALIAS_SHORT_TERM.equals(alias) ? getShortLivedKeyValidityEnd() : null;
+            Instant expiration = shortValidityPeriod ? getShortLivedKeyValidityEnd() : null;
             boolean isUserAuthRequired =
-                    !KEYSTORE_ALIAS_LONG_TERM_ALWAYS.equals(alias) && isDeviceSecure();
+                    !KEYSTORE_ALIAS_LONG_TERM_ALWAYS.equals(alias)
+                    && !KEYSTORE_ALIAS_PLATFORM_MANAGED.equals(alias)
+                    && isDeviceSecure();
             logd("KeyStore: alias %s does not exist - Creating (exp=%s, auth=%s)",
                     alias, expiration != null ? expiration.toString() : "", isUserAuthRequired);
             return createSecretKey(alias, expiration, isUserAuthRequired);
@@ -1687,7 +1831,8 @@ public class PinStorage extends Handler {
      * @return the created {@link SecretKey}, or null in case of error
      */
     @Nullable
-    private SecretKey createSecretKey(String alias, Date expiration, boolean isUserAuthRequired) {
+    private SecretKey createSecretKey(
+            String alias, Instant expiration, boolean isUserAuthRequired) {
         try {
             final KeyGenerator keyGenerator =
                     KeyGenerator.getInstance(KEY_ALGORITHM_AES, ANDROID_KEY_STORE_PROVIDER);
@@ -1697,7 +1842,7 @@ public class PinStorage extends Handler {
                         .setEncryptionPaddings(ENCRYPTION_PADDING_NONE);
             if (expiration != null) {
                 keyGenParameterSpec = keyGenParameterSpec
-                        .setKeyValidityEnd(expiration);
+                        .setKeyValidityEnd(Date.from(expiration));
             }
             if (isUserAuthRequired) {
                 keyGenParameterSpec = keyGenParameterSpec
@@ -1714,12 +1859,9 @@ public class PinStorage extends Handler {
 
     /** Returns the validity end of a new short-lived key, or null if key does not expire. */
     @Nullable
-    private Date getShortLivedKeyValidityEnd() {
-        if (mShortTermSecretKeyDurationMinutes > 0) {
-            Calendar calendar = Calendar.getInstance();
-            calendar.setTime(new Date());
-            calendar.add(Calendar.MINUTE, mShortTermSecretKeyDurationMinutes);
-            return calendar.getTime();
+    private Instant getShortLivedKeyValidityEnd() {
+        if (mShortTermSecretKeyDurationSeconds != 0) {
+            return Instant.now().plus(Duration.ofSeconds(mShortTermSecretKeyDurationSeconds));
         } else {
             return null;
         }
@@ -1930,7 +2072,12 @@ public class PinStorage extends Handler {
                 pw.println(" pin=" + storedPins.valueAt(i).toString());
             }
         }
-        pw.println("mPlatformManagedIccids=" + Rlog.pii(VDBG, mPlatformManagedIccids));
+        synchronized (mLock) {
+            pw.println("mPlatformManagedIccids=" + Rlog.pii(VDBG, mPlatformManagedIccids));
+            pw.println("isRebootPersistentSecretKey=" + (boolean) (mRebootPersistentSecretKey
+                    != null));
+        }
+        pw.println("isPlatformPinsSecretKey=" + (boolean) (mPlatformPinsSecretKey != null));
         pw.decreaseIndent();
     }
 

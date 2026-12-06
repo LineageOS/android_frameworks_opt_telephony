@@ -52,10 +52,14 @@ import android.text.TextUtils;
 import android.util.Log;
 import android.util.Pair;
 
+import android.os.HandlerExecutor;
+
 import com.android.internal.R;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.ExponentialBackoff;
 import com.android.internal.telephony.flags.FeatureFlags;
+
+import java.util.concurrent.Executor;
 
 import java.util.Arrays;
 import java.util.List;
@@ -78,6 +82,8 @@ public class SatelliteModemInterface {
     @NonNull private final SatelliteListener mDemoListener;
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     @NonNull protected final ExponentialBackoff mExponentialBackoff;
+    @NonNull private final Handler mHandler;
+    @NonNull private final Executor mExecutor;
 
     @NonNull private final SatelliteController mSatelliteController;
 
@@ -91,8 +97,7 @@ public class SatelliteModemInterface {
     // {@code true} to use the vendor satellite service and {@code false} to use the HAL.
     private AtomicBoolean mIsSatelliteServiceSupported = new AtomicBoolean(false);
 
-    @NonNull private final Object mLock = new Object();
-    @Nullable private ISatellite mSatelliteService;
+    @Nullable private volatile ISatellite mSatelliteService;
     @Nullable private SatelliteServiceConnection mSatelliteServiceConnection;
     @NonNull private String mVendorSatellitePackageName = "";
 
@@ -247,11 +252,12 @@ public class SatelliteModemInterface {
      * @return The singleton instance of SatelliteModemInterface.
      */
     public static SatelliteModemInterface make(@NonNull Context context,
-            SatelliteController satelliteController,
+            @NonNull SatelliteController satelliteController,
+            @NonNull Looper looper,
             @NonNull FeatureFlags featureFlags) {
         if (sInstance == null) {
             sInstance = new SatelliteModemInterface(
-                    context, satelliteController, Looper.getMainLooper(), featureFlags);
+                    context, satelliteController, looper, featureFlags);
         }
         return sInstance;
     }
@@ -265,7 +271,7 @@ public class SatelliteModemInterface {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     protected SatelliteModemInterface(@NonNull Context context,
-            SatelliteController satelliteController,
+            @NonNull SatelliteController satelliteController,
             @NonNull Looper looper,
             @NonNull FeatureFlags featureFlags) {
         mPersistentLogger = SatelliteServiceUtils.getPersistentLogger(context);
@@ -276,6 +282,8 @@ public class SatelliteModemInterface {
         mIsSatelliteServiceSupported.set(getSatelliteServiceSupport());
         mSatelliteController = satelliteController;
         mFeatureFlags = featureFlags;
+        mHandler = new Handler(looper);
+        mExecutor = new HandlerExecutor(mHandler);
         mExponentialBackoff = new ExponentialBackoff(REBIND_INITIAL_DELAY, REBIND_MAXIMUM_DELAY,
                 REBIND_MULTIPLIER, looper, () -> {
             if ((mIsBound.get() && mSatelliteService != null) || mIsBinding.get()) {
@@ -289,9 +297,24 @@ public class SatelliteModemInterface {
             }
             bindService();
         });
-        mExponentialBackoff.start();
         plogd("Created SatelliteModemInterface. Attempting to bind to SatelliteService.");
-        bindService();
+    }
+
+    public void initialize() {
+        triggerServiceBinding();
+    }
+
+    /**
+     * Triggers the asynchronous binding workflow for the SatelliteService.
+     * This offloads the initial bind attempt to the executor and starts the
+     * exponential backoff timer for connection stability.
+     */
+    private void triggerServiceBinding() {
+        mExecutor.execute(() -> {
+            mExponentialBackoff.start();
+            plogd("Attempting to bind to SatelliteService.");
+            bindService();
+        });
     }
 
     /**
@@ -336,7 +359,8 @@ public class SatelliteModemInterface {
         plogd("Binding to " + packageName);
         try {
             boolean success = mContext.bindService(
-                    intent, mSatelliteServiceConnection, Context.BIND_AUTO_CREATE);
+                    intent, Context.BIND_AUTO_CREATE, mExecutor,
+                    mSatelliteServiceConnection);
             if (success) {
                 plogd("Successfully bound to the satellite service.");
             } else {
@@ -368,6 +392,10 @@ public class SatelliteModemInterface {
     private class SatelliteServiceConnection implements ServiceConnection {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
+            if (this != mSatelliteServiceConnection) {
+                plogd("onServiceConnected: Ignore outdated connection " + this);
+                return;
+            }
             plogd("onServiceConnected: ComponentName=" + name);
             mIsBound.set(true);
             mIsBinding.set(false);
@@ -385,6 +413,10 @@ public class SatelliteModemInterface {
 
         @Override
         public void onServiceDisconnected(ComponentName name) {
+            if (this != mSatelliteServiceConnection) {
+                plogd("onServiceDisconnected: Ignore outdated connection " + this);
+                return;
+            }
             ploge("onServiceDisconnected: Waiting for reconnect.");
             mIsBinding.set(false);
             // Since we are still technically bound, clear the service and wait for reconnect.
@@ -393,6 +425,10 @@ public class SatelliteModemInterface {
 
         @Override
         public void onBindingDied(ComponentName name) {
+            if (this != mSatelliteServiceConnection) {
+                plogd("onBindingDied: Ignore outdated connection " + this);
+                return;
+            }
             ploge("onBindingDied: Unbinding and rebinding service.");
             mIsBound.set(false);
             mIsBinding.set(false);
@@ -1383,9 +1419,7 @@ public class SatelliteModemInterface {
 
     /** Check if vendor satellite service is connected */
     public boolean isSatelliteServiceConnected() {
-        synchronized (mLock) {
-            return (mSatelliteService != null);
-        }
+        return (mSatelliteService != null);
     }
 
     /**
@@ -1425,23 +1459,25 @@ public class SatelliteModemInterface {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
     public void setSatelliteServicePackageName(@Nullable String servicePackageName) {
-        plogd("setSatelliteServicePackageName: config_satellite_service_package is "
-                + "updated, new packageName=" + servicePackageName);
-        mExponentialBackoff.stop();
-        if (mSatelliteServiceConnection != null) {
-            mIsBound.set(false);
-            mIsBinding.set(false);
-            unbindService();
-        }
+        mExecutor.execute(() -> {
+            plogd("setSatelliteServicePackageName: config_satellite_service_package is "
+                    + "updated, new packageName=" + servicePackageName);
+            mExponentialBackoff.stop();
+            if (mSatelliteServiceConnection != null) {
+                mIsBound.set(false);
+                mIsBinding.set(false);
+                unbindService();
+            }
 
-        if (servicePackageName == null || servicePackageName.equals("null")) {
-            mVendorSatellitePackageName = "";
-        } else {
-            mVendorSatellitePackageName = servicePackageName;
-        }
-        mIsSatelliteServiceSupported.set(getSatelliteServiceSupport());
-        bindService();
-        mExponentialBackoff.start();
+            if (servicePackageName == null || servicePackageName.equals("null")) {
+                mVendorSatellitePackageName = "";
+            } else {
+                mVendorSatellitePackageName = servicePackageName;
+            }
+            mIsSatelliteServiceSupported.set(getSatelliteServiceSupport());
+            bindService();
+            mExponentialBackoff.start();
+        });
     }
 
     /**

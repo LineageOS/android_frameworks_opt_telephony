@@ -743,6 +743,9 @@ public class SmsController extends ISmsImplBase {
     @Override
     public void injectSmsPduForSubscriber(
             int subId, byte[] pdu, String format, PendingIntent receivedIntent) {
+        if (android.os.Process.isPrivateComputeCoreUid(getCallingUidForTesting())) {
+            throw new SecurityException("PCC may not inject SMS");
+        }
         enforceTelephonyFeatureWithException(getCallingPackage(), "injectSmsPduForSubscriber");
 
         IccSmsInterfaceManager iccSmsIntMgr = getIccSmsInterfaceManager(subId);
@@ -1392,5 +1395,10 @@ public class SmsController extends ISmsImplBase {
                 callingUid,
                 apiType
         );
+    }
+
+    @VisibleForTesting
+    public int getCallingUidForTesting() {
+        return Binder.getCallingUid();
     }
 }

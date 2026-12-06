@@ -126,7 +126,7 @@ public class CarrierKeyDownloadManager extends Handler {
     public volatile String mMccMncForDownload = "";
     public volatile int mCarrierId = TelephonyManager.UNKNOWN_CARRIER_ID;
     @VisibleForTesting
-    public volatile long mDownloadId;
+    public volatile long mDownloadId = -1;
     private DefaultNetworkCallback mDefaultNetworkCallback;
     private ConnectivityManager mConnectivityManager;
     private KeyguardManager mKeyguardManager;
@@ -267,11 +267,21 @@ public class CarrierKeyDownloadManager extends Handler {
         }
     }
 
+    private void unregisterDownloadReceiver() {
+        if (mDownloadReceiver != null) {
+            try {
+                mContext.unregisterReceiver(mDownloadReceiver);
+            } catch (IllegalArgumentException e) {
+                logd("Safe to ignore: receiver already unregistered (" + e.getMessage() + ")");
+            }
+        }
+    }
+
     private void onPostDownloadProcessing() {
         resetRenewalAlarm();
         mDownloadId = -1;
         // unregister from DOWNLOAD_COMPLETE
-        mContext.unregisterReceiver(mDownloadReceiver);
+        unregisterDownloadReceiver();
     }
 
     private void handleAlarmOrConfigChange() {
@@ -332,24 +342,45 @@ public class CarrierKeyDownloadManager extends Handler {
     private boolean isOtherSlotHasCarrier() {
         SubscriptionManager subscriptionManager = mPhone.getContext().getSystemService(
                 SubscriptionManager.class);
+        if (subscriptionManager == null) {
+            return false;
+        }
+        int currentCarrierId = mPhone.getCarrierId();
+        if (currentCarrierId <= 0) {
+            return false;
+        }
         List<SubscriptionInfo> subscriptionInfoList =
                 subscriptionManager.getActiveSubscriptionInfoList();
-        loge("handleAlarmOrConfigChange ActiveSubscriptionInfoList = " + (
+        logd("handleAlarmOrConfigChange ActiveSubscriptionInfoList = " + (
                 (subscriptionInfoList != null) ? subscriptionInfoList.size() : null));
-        for (SubscriptionInfo subInfo : subscriptionInfoList) {
-            if (mPhone.getSubId() != subInfo.getSubscriptionId()
-                    && subInfo.getCarrierId() == mPhone.getCarrierId()) {
-                // We do not proceed to remove the Key from the DB as another slot contains
-                // same operator sim which is in active state.
-                loge("handleAlarmOrConfigChange same operator sim in another slot");
-                return true;
+        if (subscriptionInfoList != null) {
+            for (SubscriptionInfo subInfo : subscriptionInfoList) {
+                if (mPhone.getSubId() != subInfo.getSubscriptionId()
+                        && subInfo.getCarrierId() == currentCarrierId) {
+                    // We do not proceed to remove the Key from the DB as another slot contains
+                    // same operator sim which is in active state.
+                    logd("handleAlarmOrConfigChange same operator sim in another slot");
+                    return true;
+                }
             }
         }
         return false;
     }
 
-    private void cleanupDownloadInfo() {
+    @VisibleForTesting
+    public void cleanupDownloadInfo() {
         logd("Cleaning up download info");
+        if (mDownloadId != -1) {
+            try {
+                logd("Removing previous download: " + mDownloadId);
+                if (mDownloadManager != null) {
+                    mDownloadManager.remove(mDownloadId);
+                }
+            } catch (Exception e) {
+                loge("Failed to remove download: " + e.getMessage());
+            }
+        }
+        unregisterDownloadReceiver();
         mDownloadId = -1;
         mMccMncForDownload = "";
         mCarrierId = TelephonyManager.UNKNOWN_CARRIER_ID;
@@ -496,32 +527,36 @@ public class CarrierKeyDownloadManager extends Handler {
         if (cursor == null) {
             return;
         }
-        if (cursor.moveToFirst()) {
-            int columnIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
-            if (DownloadManager.STATUS_SUCCESSFUL == cursor.getInt(columnIndex)) {
-                try {
-                    jsonStr = convertToString(mDownloadManager, carrierKeyDownloadIdentifier);
-                    if (TextUtils.isEmpty(jsonStr)) {
-                        logd("fallback to no gzip");
-                        jsonStr = convertToStringNoGZip(mDownloadManager,
-                                carrierKeyDownloadIdentifier);
+        try {
+            if (cursor.moveToFirst()) {
+                int columnIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS);
+                if (DownloadManager.STATUS_SUCCESSFUL == cursor.getInt(columnIndex)) {
+                    try {
+                        jsonStr = convertToString(mDownloadManager, carrierKeyDownloadIdentifier);
+                        if (TextUtils.isEmpty(jsonStr)) {
+                            logd("fallback to no gzip");
+                            jsonStr = convertToStringNoGZip(mDownloadManager,
+                                    carrierKeyDownloadIdentifier);
+                        }
+                        if (parseJsonAndPersistKey(jsonStr, mccMnc, carrierId)) {
+                            logd("Completed downloading keys");
+                        }
+                    } catch (Throwable e) {
+                        loge("Error in download: " + carrierKeyDownloadIdentifier
+                                + ". " + e, e);
+                    } finally {
+                        mDownloadManager.remove(carrierKeyDownloadIdentifier);
                     }
-                    parseJsonAndPersistKey(jsonStr, mccMnc, carrierId);
-                    logd("Completed downloading keys");
-                } catch (Exception e) {
-                    loge( "Error in download:" + carrierKeyDownloadIdentifier
-                            + ". " + e);
-                } finally {
-                    mDownloadManager.remove(carrierKeyDownloadIdentifier);
+                } else {
+                    loge("Download Failed reason = " + cursor.getInt(columnIndex)
+                            + "Failed Status reason" + cursor.getInt(
+                            cursor.getColumnIndex(DownloadManager.COLUMN_REASON)));
+                    printDeviceLockStatus();
                 }
-            } else {
-                loge("Download Failed reason = " + cursor.getInt(columnIndex)
-                        + "Failed Status reason" + cursor.getInt(
-                        cursor.getColumnIndex(DownloadManager.COLUMN_REASON)));
-                printDeviceLockStatus();
             }
+        } finally {
+            cursor.close();
         }
-        cursor.close();
     }
 
     /**
@@ -619,13 +654,15 @@ public class CarrierKeyDownloadManager extends Handler {
      *                        } ]
      * @param jsonStr the json string.
      * @param mccMnc contains the mcc, mnc.
+     * @param carrierId the carrier identifier.
+     * @return boolean true if keys were parsed and persisted successfully, false otherwise.
      */
     @VisibleForTesting
-    public void parseJsonAndPersistKey(String jsonStr, String mccMnc, int carrierId) {
+    public boolean parseJsonAndPersistKey(String jsonStr, String mccMnc, int carrierId) {
         if (TextUtils.isEmpty(jsonStr) || TextUtils.isEmpty(mccMnc)
                 || carrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
-            loge( "jsonStr or mcc, mnc: is empty or carrierId is UNKNOWN_CARRIER_ID");
-            return;
+            loge("jsonStr or mcc, mnc: is empty or carrierId is UNKNOWN_CARRIER_ID");
+            return false;
         }
         try {
             String mcc = mccMnc.substring(0, 3);
@@ -662,11 +699,13 @@ public class CarrierKeyDownloadManager extends Handler {
                 }
                 savePublicKey(keyInfo.first, type, identifier, keyInfo.second, mcc, mnc, carrierId);
             }
+            return true;
         } catch (final JSONException e) {
-            loge( "Json parsing error: " + e.getMessage());
-        } catch (final Exception e) {
-            loge( "Exception getting certificate: " + e);
+            loge("Json parsing error: " + e.getMessage());
+        } catch (final Throwable e) {
+            loge("Error or exception getting certificate: " + e, e);
         }
+        return false;
     }
 
     /**
@@ -721,23 +760,31 @@ public class CarrierKeyDownloadManager extends Handler {
 
     private boolean downloadKey() {
         logd("starting download from: " + mURL);
-        String mccMnc = null;
-        int carrierId = -1;
-        if (TextUtils.isEmpty(mMccMncForDownload)
-                || mCarrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
+        String mccMnc = mMccMncForDownload;
+        int carrierId = mCarrierId;
+        if (TextUtils.isEmpty(mccMnc)
+                || carrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
             loge("mccmnc or carrierId is UnKnown");
             return false;
         }
         try {
-            // register the broadcast receiver to listen for download complete
+            // Cancel any pending/stuck download for this carrier before starting a new one.
+            // This prevents concurrent download conflicts and server-side stalls.
+            if (mDownloadId != -1) {
+                logd("Removing previous download: " + mDownloadId);
+                cleanupDownloadInfo();
+                mMccMncForDownload = mccMnc;
+                mCarrierId = carrierId;
+            }
+
+            // Register receiver for the new download
             IntentFilter filter = new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE);
             mContext.registerReceiver(mDownloadReceiver, filter, null, this,
                     Context.RECEIVER_EXPORTED);
 
+
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(mURL));
 
-            // TODO(b/128550341): Implement the logic to minimize using metered network such as
-            // LTE for downloading a certificate.
             request.setAllowedOverMetered(mAllowedOverMeteredNetwork);
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN);
             request.addRequestHeader("Accept-Encoding", "gzip");
@@ -746,9 +793,10 @@ public class CarrierKeyDownloadManager extends Handler {
             logd("saving values mccmnc: " + mMccMncForDownload + ", downloadId: "
                     + carrierKeyDownloadRequestId + ", carrierId: " + mCarrierId);
         } catch (Exception e) {
-            loge( "exception trying to download key from url: " + mURL + ",  Exception = "
+            loge("exception trying to download key from url: " + mURL + ",  Exception = "
                     + e.getMessage());
             printDeviceLockStatus();
+            cleanupDownloadInfo();
             return false;
         }
         return true;
@@ -852,6 +900,11 @@ public class CarrierKeyDownloadManager extends Handler {
     private void loge(String logStr) {
         String TAG = LOG_TAG + " [" + mPhone.getPhoneId() + "]";
         Log.e(TAG, logStr);
+    }
+
+    private void loge(String logStr, Throwable e) {
+        String TAG = LOG_TAG + " [" + mPhone.getPhoneId() + "]";
+        Log.e(TAG, logStr, e);
     }
 
     private void logd(String logStr) {

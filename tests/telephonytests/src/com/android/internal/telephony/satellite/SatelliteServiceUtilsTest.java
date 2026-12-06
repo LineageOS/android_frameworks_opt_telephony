@@ -26,11 +26,13 @@ import static android.telephony.satellite.SatelliteManager.NT_RADIO_TECHNOLOGY_P
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 import android.os.PersistableBundle;
+import android.telephony.CarrierConfigManager;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.NetworkRegistrationInfo;
 import android.telephony.ServiceState;
@@ -310,5 +312,28 @@ public class SatelliteServiceUtilsTest extends TelephonyTest {
                 android.hardware.radio.network.SatelliteTechnology.SAT_TECH_NONE;
         assertEquals(NTRadioTechnology.UNKNOWN,
                 SatelliteServiceUtils.toStubSatelliteTechnology(halNetworkInfo));
+    }
+
+    @Test
+    public void testGetSubscriptionConnectType() {
+        // Case 1: Config returns valid value
+        PersistableBundle bundle = new PersistableBundle();
+        bundle.putInt(CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT,
+                CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL);
+        when(mCarrierConfigManager.getConfigForSubId(eq(SUB_ID), any())).thenReturn(bundle);
+
+        assertEquals(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL,
+                SatelliteServiceUtils.getSubscriptionConnectType(mContext, SUB_ID));
+
+        // Case 2: Config returns empty/null, should fallback to default (AUTOMATIC)
+        when(mCarrierConfigManager.getConfigForSubId(eq(SUB_ID), any())).thenReturn(null);
+        assertEquals(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC,
+                SatelliteServiceUtils.getSubscriptionConnectType(mContext, SUB_ID));
+
+        // Case 3: Empty bundle returned, should fallback to default (AUTOMATIC)
+        PersistableBundle emptyBundle = new PersistableBundle();
+        when(mCarrierConfigManager.getConfigForSubId(eq(SUB_ID), any())).thenReturn(emptyBundle);
+        assertEquals(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC,
+                SatelliteServiceUtils.getSubscriptionConnectType(mContext, SUB_ID));
     }
 }

@@ -22,6 +22,9 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -59,7 +62,7 @@ import java.util.GregorianCalendar;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
-public class CarrierKeyDownloadMgrTest extends TelephonyTest {
+public class CarrierKeyDownloadManagerTest extends TelephonyTest {
 
     private static final String LOG_TAG = "CarrierKeyDownloadManager";
 
@@ -93,10 +96,11 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
 
     @Before
     public void setUp() throws Exception {
-        logd("CarrierActionAgentTest +Setup!");
+        logd("CarrierKeyDownloadManagerTest +Setup!");
         super.setUp(getClass().getSimpleName());
         mBundle = mContextFixture.getCarrierConfigBundle();
-        when(mCarrierConfigManager.getConfigForSubId(anyInt(), any())).thenReturn(mBundle);
+        doReturn(mBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt(), any());
+        doReturn(mBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt());
         when(mUserManager.isUserUnlocked()).thenReturn(true);
         when(mKeyguardManager.isDeviceLocked()).thenReturn(false);
         // Capture listener to emulate the carrier config change notification used later
@@ -111,7 +115,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
         Network network = Mockito.mock(Network.class);
         when(mConnectivityManager.getActiveNetwork()).thenReturn(network);
         processAllMessages();
-        logd("CarrierActionAgentTest -Setup!");
+        logd("CarrierKeyDownloadManagerTest -Setup!");
     }
 
     @After
@@ -171,7 +175,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
     }
 
     /**
-     * Checks if the json is parse correctly.
+     * Checks if the json is parsed correctly.
      * Verify that setCarrierInfoForImsiEncryption is called with the right params
      **/
     @Test
@@ -192,8 +196,8 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
     }
 
     /**
-     * Checks if the json is parse correctly.
-     * Same as testParseJason, except that the test looks for the "public-key" field.
+     * Checks if the json is parsed correctly.
+     * Same as testParseJson, except that the test looks for the "public-key" field.
      **/
     @Test
     @SmallTest
@@ -239,7 +243,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
     }
 
     /**
-     * Checks if the json is parse correctly.
+     * Checks if the json is parsed correctly.
      * Since the json is bad, we want to verify that savePublicKey is not called.
      **/
     @Test
@@ -271,7 +275,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
 
     /**
      * Checks if the download is valid.
-     * returns false since the mnc/mcc is in-valid.
+     * returns false since the mnc/mcc is invalid.
      **/
     @Test
     @SmallTest
@@ -291,7 +295,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
         mCarrierKeyDM.mDownloadId = currentDownloadId + 1;
         assertFalse(mCarrierKeyDM.isValidDownload(currentMccMnc, currentDownloadId, carrierId));
 
-        // mccmnc and downloadID matches but carrierId don't matches
+        // mccmnc and downloadID match but carrierId doesn't match
         mCarrierKeyDM.mDownloadId = currentDownloadId;
         mCarrierKeyDM.mCarrierId = carrierId + 1;
         assertFalse(mCarrierKeyDM.isValidDownload(currentMccMnc, currentDownloadId, carrierId));
@@ -299,7 +303,7 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
 
     /**
      * Tests if the key is enabled.
-     * tests for all bit-mask value.
+     * tests for all bit-mask values.
      **/
     @Test
     @SmallTest
@@ -489,13 +493,150 @@ public class CarrierKeyDownloadMgrTest extends TelephonyTest {
                 (ArgumentMatchers.refEq(imsiEncryptionInfo)), anyBoolean());
     }
 
+    @Test
+    @SmallTest
+    public void testDownloadKeyCancelPreviousDownload() {
+        DownloadManager downloadManager = mContext.getSystemService(DownloadManager.class);
+
+        // Stub enqueue to return a valid download ID
+        long firstDownloadId = 123;
+        long secondDownloadId = 456;
+        when(downloadManager.enqueue(any()))
+                .thenReturn(firstDownloadId)
+                .thenReturn(secondDownloadId);
+
+        // Setup carrier config to trigger download
+        CarrierConfigManager carrierConfigManager = (CarrierConfigManager)
+                mContext.getSystemService(Context.CARRIER_CONFIG_SERVICE);
+        int slotId = mPhone.getPhoneId();
+        PersistableBundle bundle = carrierConfigManager.getConfigForSubId(slotId);
+        bundle.putInt(CarrierConfigManager.IMSI_KEY_AVAILABILITY_INT, 3);
+        bundle.putString(CarrierConfigManager.IMSI_KEY_DOWNLOAD_URL_STRING, mURL);
+
+        when(mPhone.getOperatorNumeric()).thenReturn("310260");
+        when(mPhone.getCarrierId()).thenReturn(1);
+
+        // Trigger first download
+        mCarrierConfigChangeListener.onCarrierConfigChanged(0 /* slotIndex */,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                1, TelephonyManager.UNKNOWN_CARRIER_ID);
+        processAllMessages();
+
+        // Verify first download was enqueued
+        assertEquals(firstDownloadId, mCarrierKeyDM.mDownloadId);
+        verify(downloadManager, times(1)).enqueue(any());
+        verify(downloadManager, Mockito.never()).remove(ArgumentMatchers.anyLong());
+
+        // Trigger second download
+        mCarrierConfigChangeListener.onCarrierConfigChanged(0 /* slotIndex */,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                1, TelephonyManager.UNKNOWN_CARRIER_ID);
+        processAllMessages();
+
+        // Verify previous download was removed before enqueuing new one
+        verify(downloadManager).remove(firstDownloadId);
+        verify(downloadManager, times(2)).enqueue(any());
+        assertEquals(secondDownloadId, mCarrierKeyDM.mDownloadId);
+    }
+
+    @Test
+    @SmallTest
+    public void testCleanupDownloadInfoRemovesActiveDownload() {
+        DownloadManager downloadManager = mContext.getSystemService(DownloadManager.class);
+
+        long downloadId = 789;
+        when(downloadManager.enqueue(any())).thenReturn(downloadId);
+
+        // Setup carrier config to trigger download
+        CarrierConfigManager carrierConfigManager = (CarrierConfigManager)
+                mContext.getSystemService(Context.CARRIER_CONFIG_SERVICE);
+        PersistableBundle bundle = carrierConfigManager.getConfigForSubId(mPhone.getSubId());
+        bundle.putInt(CarrierConfigManager.IMSI_KEY_AVAILABILITY_INT, 3);
+        bundle.putString(CarrierConfigManager.IMSI_KEY_DOWNLOAD_URL_STRING, mURL);
+
+        when(mPhone.getOperatorNumeric()).thenReturn("310260");
+        when(mPhone.getCarrierId()).thenReturn(1);
+
+        // Trigger download
+        mCarrierConfigChangeListener.onCarrierConfigChanged(0 /* slotIndex */,
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                1, TelephonyManager.UNKNOWN_CARRIER_ID);
+        processAllMessages();
+
+        assertEquals(downloadId, mCarrierKeyDM.mDownloadId);
+        verify(downloadManager, times(1)).enqueue(any());
+
+        // Clear previous invocations to isolate cleanupDownloadInfo verification
+        clearInvocations(mContext);
+
+        // Call cleanupDownloadInfo to clean up active download
+        mCarrierKeyDM.cleanupDownloadInfo();
+
+        // Verify active download was removed and receiver unregistered
+        verify(downloadManager).remove(downloadId);
+        verify(mContext, times(1)).unregisterReceiver(any());
+        assertEquals(-1, mCarrierKeyDM.mDownloadId);
+    }
+
+    @Test
+    @SmallTest
+    public void testCleanupDownloadInfoIdleNoActiveDownload() {
+        DownloadManager downloadManager = mContext.getSystemService(DownloadManager.class);
+        mCarrierKeyDM.mDownloadId = -1;
+
+        clearInvocations(downloadManager);
+        mCarrierKeyDM.cleanupDownloadInfo();
+
+        verify(downloadManager, never()).remove(anyInt());
+        assertEquals(-1, mCarrierKeyDM.mDownloadId);
+        assertEquals(TelephonyManager.UNKNOWN_CARRIER_ID, mCarrierKeyDM.mCarrierId);
+    }
+
+    @Test
+    @SmallTest
+    public void testCleanupDownloadInfoExceptionResilience() {
+        DownloadManager downloadManager = mContext.getSystemService(DownloadManager.class);
+        long downloadId = 456;
+        mCarrierKeyDM.mDownloadId = downloadId;
+        when(downloadManager.remove(downloadId)).thenThrow(new RuntimeException("IPC failure"));
+
+        clearInvocations(mContext);
+        // Should not throw exception and should reset state cleanly
+        mCarrierKeyDM.cleanupDownloadInfo();
+
+        verify(downloadManager).remove(downloadId);
+        verify(mContext, times(1)).unregisterReceiver(any());
+        assertEquals(-1, mCarrierKeyDM.mDownloadId);
+    }
+
     /**
-     * Checks if certificate string cleaning is working correctly
+     * Checks if certificate string cleaning is working correctly.
      */
     @Test
     @SmallTest
     public void testCleanCertString() {
         assertEquals(CarrierKeyDownloadManager
                 .cleanCertString("Comments before" + CERT + "Comments after"), CERT);
+    }
+
+    /**
+     * Checks that deeply nested JSON does not cause StackOverflowError when parsed.
+     */
+    @Test
+    @SmallTest
+    public void testParseJsonAndPersistKey_deeplyNestedJson() {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < 2000; i++) {
+            sb.append("{\"a\":");
+        }
+        sb.append("1");
+        for (int i = 0; i < 2000; i++) {
+            sb.append("}");
+        }
+        String deeplyNestedJson = sb.toString();
+
+        boolean success = mCarrierKeyDM.parseJsonAndPersistKey(deeplyNestedJson, "310260", 1);
+        assertFalse(success);
+        verify(mPhone, never()).setCarrierInfoForImsiEncryption(any(), anyBoolean());
     }
 }

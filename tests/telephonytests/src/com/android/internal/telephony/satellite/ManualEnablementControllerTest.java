@@ -16,26 +16,38 @@
 
 package com.android.internal.telephony.satellite;
 
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.verify;
 
 import android.platform.test.annotations.RequiresFlagsEnabled;
 import android.telephony.CarrierConfigManager;
 import android.telephony.satellite.EnableRequestAttributes;
 import android.telephony.satellite.SatelliteManager;
+import android.testing.AndroidTestingRunner;
+import android.testing.TestableLooper;
 
+import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.flags.Flags;
 
 import org.junit.Before;
 import org.junit.Test;
+import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
-@RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class ManualEnablementControllerTest {
+import java.util.Set;
 
+@RunWith(AndroidTestingRunner.class)
+@TestableLooper.RunWithLooper
+@RequiresFlagsEnabled(Flags.FLAG_SATELLITE_UPSELL_26Q4)
+public class ManualEnablementControllerTest extends TelephonyTest {
+
+    private static final int SUB_ID = 1;
     private ManualEnablementController mManualEnablementController;
     @Mock
     private Consumer<Integer> mResultListener;
@@ -44,8 +56,10 @@ public class ManualEnablementControllerTest {
 
     @Before
     public void setUp() throws Exception {
+        super.setUp(getClass().getSimpleName());
         MockitoAnnotations.initMocks(this);
-        mManualEnablementController = new ManualEnablementController();
+        mManualEnablementController = new ManualEnablementController(
+                android.os.Looper.myLooper(), mFeatureFlags);
     }
 
     @Test
@@ -53,7 +67,8 @@ public class ManualEnablementControllerTest {
         EnableRequestAttributes attributes = new EnableRequestAttributes.Builder(true)
                 .setConnectType(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL)
                 .build();
-        mManualEnablementController.enableSatellite(attributes, mExecutor, mResultListener);
+        mManualEnablementController.enableSatellite(
+                SUB_ID, attributes, mExecutor, mResultListener);
         verify(mResultListener).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
     }
 
@@ -62,7 +77,42 @@ public class ManualEnablementControllerTest {
         EnableRequestAttributes attributes = new EnableRequestAttributes.Builder(false)
                 .setConnectType(CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL)
                 .build();
-        mManualEnablementController.disableSatellite(attributes, mExecutor, mResultListener);
+        mManualEnablementController.disableSatellite(
+                SUB_ID, attributes, mExecutor, mResultListener);
         verify(mResultListener).accept(SatelliteManager.SATELLITE_RESULT_SUCCESS);
+    }
+
+    @Test
+    public void testAddRestriction_applicable() {
+        assertTrue(mManualEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+        Set<Integer> restrictions = mManualEnablementController.getRestrictions(SUB_ID);
+        assertTrue(restrictions.contains(
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+    }
+
+    @Test
+    public void testAddRestriction_nonApplicable() {
+        assertFalse(mManualEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT));
+        Set<Integer> restrictions = mManualEnablementController.getRestrictions(SUB_ID);
+        assertFalse(restrictions.contains(
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT));
+    }
+
+    @Test
+    public void testRemoveRestriction() {
+        assertTrue(mManualEnablementController.addRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+        assertTrue(mManualEnablementController.removeRestriction(SUB_ID,
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+        Set<Integer> restrictions = mManualEnablementController.getRestrictions(SUB_ID);
+        assertFalse(restrictions.contains(
+                SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER));
+    }
+
+    @Test
+    public void testGetRestrictions_empty() {
+        assertTrue(mManualEnablementController.getRestrictions(SUB_ID).isEmpty());
     }
 }

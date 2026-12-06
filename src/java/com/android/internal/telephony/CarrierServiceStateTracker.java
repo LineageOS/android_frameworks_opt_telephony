@@ -174,13 +174,11 @@ public class CarrierServiceStateTracker extends Handler {
         mAllowedNetworkTypesListener = new AllowedNetworkTypesListener();
         registerAllowedNetworkTypesListener();
 
-        if (mFeatureFlags.stopSpammingEmergencyNotification()) {
-            // register a receiver for notification actions
-            mPhone.getContext().registerReceiver(
-                    mActionReceiver,
-                    new IntentFilter(ACTION_NEVER_ASK_AGAIN),
-                    Context.RECEIVER_EXPORTED);
-        }
+        // register a receiver for notification actions
+        mPhone.getContext().registerReceiver(
+                mActionReceiver,
+                new IntentFilter(ACTION_NEVER_ASK_AGAIN),
+                Context.RECEIVER_EXPORTED);
     }
 
     /**
@@ -413,8 +411,7 @@ public class CarrierServiceStateTracker extends Handler {
             return;
         }
 
-        if (mFeatureFlags.stopSpammingEmergencyNotification()
-                && shouldSilenceEmrgNetNotif(notificationType, context)) {
+        if (shouldSilenceEmrgNetNotif(notificationType, context)) {
             Rlog.i(LOG_TAG, "sendNotification: silencing NOTIFICATION_EMERGENCY_NETWORK");
             return;
         }
@@ -693,22 +690,13 @@ public class CarrierServiceStateTracker extends Handler {
                     com.android.internal.R.string.EmergencyCallWarningTitle);
             CharSequence details = res.getText(
                     com.android.internal.R.string.EmergencyCallWarningSummary);
-            if (mFeatureFlags.stopSpammingEmergencyNotification()) {
-                return new Notification.Builder(context)
-                        .setContentTitle(title)
-                        .setStyle(new Notification.BigTextStyle().bigText(details))
-                        .setContentText(details)
-                        .setOngoing(true)
-                        .setActions(createDoNotShowAgainAction(context))
-                        .setChannelId(NotificationChannelController.CHANNEL_ID_WFC);
-            } else {
-                return new Notification.Builder(context)
-                        .setContentTitle(title)
-                        .setStyle(new Notification.BigTextStyle().bigText(details))
-                        .setContentText(details)
-                        .setOngoing(true)
-                        .setChannelId(NotificationChannelController.CHANNEL_ID_WFC);
-            }
+            return new Notification.Builder(context)
+                    .setContentTitle(title)
+                    .setStyle(new Notification.BigTextStyle().bigText(details))
+                    .setContentText(details)
+                    .setOngoing(true)
+                    .setActions(createDoNotShowAgainAction(context))
+                    .setChannelId(NotificationChannelController.CHANNEL_ID_WFC);
         }
 
         /**
@@ -763,9 +751,6 @@ public class CarrierServiceStateTracker extends Handler {
          * Dismiss the notification when the "Do Not Ask Again" button is clicked
          */
         private void dismissEmergencyCallingNotification() {
-            if (!mFeatureFlags.stopSpammingEmergencyNotification()) {
-                return;
-            }
             try {
                 NotificationType t = mNotificationTypeMap.get(NOTIFICATION_EMERGENCY_NETWORK);
                 if (t != null) {

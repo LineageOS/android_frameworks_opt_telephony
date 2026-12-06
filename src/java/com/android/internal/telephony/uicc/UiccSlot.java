@@ -44,7 +44,6 @@ import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.flags.FeatureFlags;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.IccCardStatus.CardState;
 import com.android.internal.telephony.uicc.IccSlotStatus.MultipleEnabledProfilesMode;
 import com.android.internal.telephony.uicc.euicc.EuiccCard;
@@ -133,13 +132,14 @@ public class UiccSlot extends Handler {
             CardState oldState = mCardState.get(ics.mSlotPortMapping.mPortIndex);
             mCardState.put(ics.mSlotPortMapping.mPortIndex, ics.mCardState);
             mIccIds.put(ics.mSlotPortMapping.mPortIndex, ics.iccid);
-            parseAtr(ics.atr);
-            mIsRemovable = isSlotRemovable(slotIndex);
-            // Update supported MEP mode in IccCardStatus if the CardState is present.
             if (ics.mCardState.isCardPresent()) {
+                // CARDSTATE_ABSENT in the SIM_STATUS event is a transition state during slot
+                // switching. Avoid parsing the ATR value as the modem always reports null ATR.
+                parseAtr(ics.atr);
+                // Update supported MEP mode in IccCardStatus if the CardState is present.
                 updateSupportedMepMode(ics.mSupportedMepMode);
             }
-
+            mIsRemovable = isSlotRemovable(slotIndex);
             int radioState = ci.getRadioState();
             if (DBG) {
                 log(phoneId,
@@ -147,15 +147,13 @@ public class UiccSlot extends Handler {
                                 + " on physicalSlotIndex=" + slotIndex
                                 + " portIndex=" + ics.mSlotPortMapping.mPortIndex
                                 + " oldPhoneId=" + oldPhoneId + " phoneId=" + phoneId
-                                + " slotPortSwitchFailureFix="
-                                + mFeatureFlags.slotPortSwitchFailureFix());
+                                + " oldCardState=" + oldState + " CardState=" + ics.mCardState);
             }
 
             if (absentStateUpdateNeeded(oldState, ics.mSlotPortMapping.mPortIndex)) {
                 updateCardStateAbsent(ci.getRadioState(), phoneId,
                         ics.mSlotPortMapping.mPortIndex);
-            } else if (mFeatureFlags.slotPortSwitchFailureFix()
-                    && oldPhoneId != INVALID_PHONE_ID && oldPhoneId != phoneId) {
+            } else if (oldPhoneId != INVALID_PHONE_ID && oldPhoneId != phoneId) {
                 log("update IccSlotStatus: phoneId is remapped for the port but"
                         + " CARDSTATE_ABSENT is not received. Handle port disposal to"
                         + " avoid stale phoneId and port mapping");
@@ -237,9 +235,7 @@ public class UiccSlot extends Handler {
                     log(phoneId, "update: oldCardState=" + oldState + " CardState=" + iss.cardState
                             + " on slotIndex=" + slotIndex + " isPortActive="
                             + iss.mSimPortInfos[i].mPortActive + " oldPhoneId=" + oldPhoneId
-                            + " phoneId=" + phoneId
-                            + " slotPortSwitchFailureFix="
-                            + mFeatureFlags.slotPortSwitchFailureFix());
+                            + " phoneId=" + phoneId);
                 }
                 if (!iss.mSimPortInfos[i].mPortActive) {
                     // TODO: (b/79432584) evaluate whether should broadcast card state change
@@ -258,8 +254,7 @@ public class UiccSlot extends Handler {
                                 ci[phoneId].getRadioState() :
                                 TelephonyManager.RADIO_POWER_UNAVAILABLE;
                         updateCardStateAbsent(radioState, phoneId, i);
-                    } else if (mFeatureFlags.slotPortSwitchFailureFix()
-                            && oldPhoneId != INVALID_PHONE_ID && oldPhoneId != phoneId) {
+                    } else if (oldPhoneId != INVALID_PHONE_ID && oldPhoneId != phoneId) {
                         log("update IccSlotStatus: phoneId is remapped for the port but"
                                 + " CARDSTATE_ABSENT is not received. Handle port disposal to"
                                 + " avoid stale phoneId and port mapping");
@@ -273,6 +268,25 @@ public class UiccSlot extends Handler {
                     // But we should really make them symmetric.
                 }
             }
+
+            if (mFeatureFlags.disposeStaleUiccPorts()) {
+                // Clean up any stale ports and maps if number of reported ports decreased
+                if (mUiccCard != null && !ArrayUtils.isEmpty(mUiccCard.getUiccPortList())) {
+                    for (UiccPort port : mUiccCard.getUiccPortList()) {
+                        if (port != null && port.getPortIdx() >= simPortInfos.length) {
+                            if (DBG) {
+                                log("update: disposing stale portIdx=" + port.getPortIdx());
+                            }
+                            disposeUiccCardIfNeeded(false /* isStateUnknown */, port.getPortIdx());
+                        }
+                    }
+                }
+
+                mCardState.keySet().removeIf(portIdx -> portIdx >= simPortInfos.length);
+                mIccIds.keySet().removeIf(portIdx -> portIdx >= simPortInfos.length);
+                mLastRadioState.keySet().removeIf(portIdx -> portIdx >= simPortInfos.length);
+            }
+
             // From MEP, Card can have multiple ports. So dispose UiccCard only when all the
             // ports are inactive.
             if (!hasActivePort(simPortInfos)) {
@@ -805,10 +819,8 @@ public class UiccSlot extends Handler {
         pw.println("mEid=" + Rlog.pii(TelephonyUtils.IS_DEBUGGABLE, mEid));
         pw.println("mCardState=" + mCardState);
         pw.println("mSupportedMepMode=" + mSupportedMepMode);
-        if (Flags.supportSlotSwitching2psim1esimConfig()) {
-            pw.println("mActiveSimType=" + mActiveSimType);
-            pw.println("mSupportedSimTypes=" + Arrays.toString(mSupportedSimTypes));
-        }
+        pw.println("mActiveSimType=" + mActiveSimType);
+        pw.println("mSupportedSimTypes=" + Arrays.toString(mSupportedSimTypes));
         if (mUiccCard != null) {
             pw.println("mUiccCard=");
             mUiccCard.dump(fd, pw, args);
@@ -827,10 +839,8 @@ public class UiccSlot extends Handler {
                 + ", MEP=" + isMultipleEnabledProfileSupported() + ", mPortIdxToPhoneId="
                 + mPortIdxToPhoneId + ", mEid=" + Rlog.pii(TelephonyUtils.IS_DEBUGGABLE, mEid)
                 + ", mCardState=" + mCardState + " mSupportedMepMode=" + mSupportedMepMode);
-        if (Flags.supportSlotSwitching2psim1esimConfig()) {
-            sb.append(", mActiveSimType=").append(mActiveSimType);
-            sb.append(", mSupportedSimTypes=").append(Arrays.toString(mSupportedSimTypes));
-        }
+        sb.append(", mActiveSimType=").append(mActiveSimType);
+        sb.append(", mSupportedSimTypes=").append(Arrays.toString(mSupportedSimTypes));
         sb.append("]");
         return sb.toString();
     }

@@ -38,6 +38,7 @@ import static android.telephony.TelephonyManager.SATELLITE_PURCHASE_MODE_STATE_A
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
@@ -57,12 +58,14 @@ import android.os.IBinder;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.UserHandle;
+import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.Annotation;
 import android.telephony.BarringInfo;
 import android.telephony.CallState;
+import android.telephony.CarrierConfigManager;
 import android.telephony.CellIdentity;
 import android.telephony.CellIdentityGsm;
 import android.telephony.CellIdentityLte;
@@ -74,6 +77,7 @@ import android.telephony.LinkCapacityEstimate;
 import android.telephony.NetworkRegistrationInfo;
 import android.telephony.NetworkSecurityEvent;
 import android.telephony.PhoneCapability;
+import android.telephony.PhoneStateListener;
 import android.telephony.PhysicalChannelConfig;
 import android.telephony.PreciseDataConnectionState;
 import android.telephony.SecurityAlgorithmUpdate;
@@ -83,8 +87,12 @@ import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyCallback;
 import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
+import android.telephony.TelephonyRegistryManager;
 import android.telephony.data.ApnSetting;
 import android.telephony.satellite.NtnSignalStrength;
+import android.telephony.satellite.SatelliteEntitlementStatus;
+import android.telephony.satellite.SatelliteManager;
+import android.telephony.satellite.SatelliteStateChangeListener;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 import android.text.TextUtils;
@@ -103,14 +111,17 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.lang.reflect.Field;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @RunWith(AndroidTestingRunner.class)
@@ -148,6 +159,9 @@ public class TelephonyRegistryTest extends TelephonyTest {
     private boolean mCarrierRoamingNtnMode;
     public boolean mIsPurchaseModeActive;
     public int mPurchaseModeState;
+    public boolean mSatelliteEntitlementStatus;
+    public int mSatelliteEntitlementDataMode;
+    public int mSatelliteEntitlementVoiceStatus;
     private boolean mCarrierRoamingNtnEligible;
     private int[] mCarrierRoamingNtnAvailableServices;
     private NtnSignalStrength mCarrierRoamingNtnSignalStrength;
@@ -162,6 +176,14 @@ public class TelephonyRegistryTest extends TelephonyTest {
         READ_PHONE_STATE_EVENTS.add(TelephonyCallback.EVENT_CALL_FORWARDING_INDICATOR_CHANGED);
         READ_PHONE_STATE_EVENTS.add(TelephonyCallback.EVENT_MESSAGE_WAITING_INDICATOR_CHANGED);
         READ_PHONE_STATE_EVENTS.add(TelephonyCallback.EVENT_EMERGENCY_NUMBER_LIST_CHANGED);
+        READ_PHONE_STATE_EVENTS.add(
+                TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_MODE_CHANGED);
+        READ_PHONE_STATE_EVENTS.add(
+                TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_ELIGIBLE_STATE_CHANGED);
+        READ_PHONE_STATE_EVENTS.add(
+                TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_AVAILABLE_SERVICES_CHANGED);
+        READ_PHONE_STATE_EVENTS.add(
+                TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_SIGNAL_STRENGTH_CHANGED);
     }
 
     // All events contribute to TelephonyRegistry#isPrecisePhoneStatePermissionRequired
@@ -242,7 +264,8 @@ public class TelephonyRegistryTest extends TelephonyTest {
                     TelephonyCallback.CallAttributesListener,
                     TelephonyCallback.DomainSelectionEmergencyModeListener,
                     TelephonyCallback.NetworkSecurityEventsListener,
-                    TelephonyCallback.SatellitePurchaseModeListener {
+                    TelephonyCallback.SatellitePurchaseModeListener,
+                    TelephonyCallback.SatelliteEntitlementStatusListener {
         // This class isn't mockable to get invocation counts because the IBinder is null and
         // crashes the TelephonyRegistry. Make a cheesy verify(times()) alternative.
         public AtomicInteger invocationCount = new AtomicInteger(0);
@@ -345,6 +368,15 @@ public class TelephonyRegistryTest extends TelephonyTest {
             invocationCount.incrementAndGet();
             mIsPurchaseModeActive = isEnabled;
             mPurchaseModeState = purchaseModeState;
+        }
+
+        @Override
+        public void onSatelliteEntitlementStatusUpdated(int subId,
+                SatelliteEntitlementStatus status) {
+            invocationCount.incrementAndGet();
+            mSatelliteEntitlementStatus = status.isEnabled();
+            mSatelliteEntitlementDataMode = status.getDataMode();
+            mSatelliteEntitlementVoiceStatus = status.getVoiceStatus();
         }
 
         @Override
@@ -1932,6 +1964,98 @@ public class TelephonyRegistryTest extends TelephonyTest {
     }
 
     @Test
+    public void testDefaultSubscriptionChanged_CarrierRoamingNtnModeListener() {
+        // Start with invalid default sub (phoneId = -1)
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX)
+                .when(mSubscriptionManagerService)
+                .getPhoneId(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID);
+        doReturn(0).when(mSubscriptionManagerService).getPhoneId(1);
+
+        int defaultSubId = SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
+        int[] events = {TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_MODE_CHANGED};
+
+        // Register the listener. Since phoneId is -1, it should NOT receive initial callback.
+        mTelephonyRegistry.listenWithEventList(false, false, defaultSubId,
+                mContext.getOpPackageName(), mContext.getAttributionTag(),
+                mTelephonyCallback.callback, events, true);
+        processAllMessages();
+
+        // Verify no callback received yet.
+        assertEquals(0, mTelephonyCallback.invocationCount.get());
+        assertFalse(mCarrierRoamingNtnMode);
+
+        // Mock SubscriptionManager to return active sub info for sub 1 with slot 0
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(0).when(subInfo).getSimSlotIndex();
+        doReturn(subInfo).when(mSubscriptionManager).getActiveSubscriptionInfo(1);
+
+        // Set the state in the registry for sub 1 (phone 0) to true
+        mTelephonyRegistry.notifyCarrierRoamingNtnModeChanged(1, true);
+        processAllMessages();
+
+        // Verify our listener (on default sub) still hasn't received it
+        // (since default sub is still mapped to -1)
+        assertEquals(0, mTelephonyCallback.invocationCount.get());
+        assertFalse(mCarrierRoamingNtnMode);
+
+        // Simulate default subscription change to active sub (subId = 1, phoneId = 0)
+        mContext.sendBroadcast(new Intent(ACTION_DEFAULT_SUBSCRIPTION_CHANGED)
+                .putExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, 1)
+                .putExtra(SubscriptionManager.EXTRA_SLOT_INDEX, 0));
+        processAllMessages();
+
+        // Verify that the catch-up callback WAS received.
+        assertEquals(1, mTelephonyCallback.invocationCount.get());
+        assertTrue(mCarrierRoamingNtnMode);
+    }
+
+    @Test
+    public void testDefaultSubscriptionChanged_CarrierRoamingNtnEligibleListener() {
+        // Start with invalid default sub (phoneId = -1)
+        doReturn(SubscriptionManager.INVALID_PHONE_INDEX)
+                .when(mSubscriptionManagerService)
+                .getPhoneId(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID);
+        doReturn(0).when(mSubscriptionManagerService).getPhoneId(1);
+
+        int defaultSubId = SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
+        int[] events = {TelephonyCallback.EVENT_CARRIER_ROAMING_NTN_ELIGIBLE_STATE_CHANGED};
+
+        // Register the listener. Since phoneId is -1, it should NOT receive initial callback.
+        mTelephonyRegistry.listenWithEventList(false, false, defaultSubId,
+                mContext.getOpPackageName(), mContext.getAttributionTag(),
+                mTelephonyCallback.callback, events, true);
+        processAllMessages();
+
+        // Verify no callback received yet.
+        assertEquals(0, mTelephonyCallback.invocationCount.get());
+        assertFalse(mCarrierRoamingNtnEligible);
+
+        // Mock SubscriptionManager to return active sub info for sub 1 with slot 0
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(0).when(subInfo).getSimSlotIndex();
+        doReturn(subInfo).when(mSubscriptionManager).getActiveSubscriptionInfo(1);
+
+        // Set the state in the registry for sub 1 (phone 0) to true
+        mTelephonyRegistry.notifyCarrierRoamingNtnEligibleStateChanged(1, true);
+        processAllMessages();
+
+        // Verify our listener (on default sub) still hasn't received it
+        // (since default sub is still mapped to -1)
+        assertEquals(0, mTelephonyCallback.invocationCount.get());
+        assertFalse(mCarrierRoamingNtnEligible);
+
+        // Simulate default subscription change to active sub (subId = 1, phoneId = 0)
+        mContext.sendBroadcast(new Intent(ACTION_DEFAULT_SUBSCRIPTION_CHANGED)
+                .putExtra(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX, 1)
+                .putExtra(SubscriptionManager.EXTRA_SLOT_INDEX, 0));
+        processAllMessages();
+
+        // Verify that the catch-up callback WAS received.
+        assertEquals(1, mTelephonyCallback.invocationCount.get());
+        assertTrue(mCarrierRoamingNtnEligible);
+    }
+
+    @Test
     @EnableFlags(Flags.FLAG_SATELLITE_UPSELL_26Q4)
     public void testNotifySatellitePurchaseModeChanged() {
         int subId = INVALID_SUBSCRIPTION_ID;
@@ -1947,6 +2071,31 @@ public class TelephonyRegistryTest extends TelephonyTest {
         processAllMessages();
         assertTrue(mIsPurchaseModeActive);
         assertEquals(SATELLITE_PURCHASE_MODE_STATE_ACTIVE, mPurchaseModeState);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_SATELLITE_UPSELL_26Q4)
+    public void testNotifySatelliteEntitlementStatusUpdated() {
+        int subId = INVALID_SUBSCRIPTION_ID;
+        doReturn(mMockSubInfo).when(mSubscriptionManager).getActiveSubscriptionInfo(anyInt());
+        doReturn(0/*slotIndex*/).when(mMockSubInfo).getSimSlotIndex();
+        int[] events = {TelephonyCallback.EVENT_SATELLITE_ENTITLEMENT_STATUS_CHANGED};
+
+        mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
+                mContext.getAttributionTag(), mTelephonyCallback.callback, events, true);
+
+        mTelephonyRegistry.notifySatelliteEntitlementStatusUpdated(subId,
+                new SatelliteEntitlementStatus.Builder()
+                        .setEnabled(true)
+                        .setDataMode(SatelliteManager.SATELLITE_DATA_SUPPORT_UNCONSTRAINED)
+                        .setVoiceStatus(SatelliteManager.SATELLITE_VOICE_SUPPORT_CONSTRAINED)
+                        .build());
+        processAllMessages();
+        assertTrue(mSatelliteEntitlementStatus);
+        assertEquals(SatelliteManager.SATELLITE_DATA_SUPPORT_UNCONSTRAINED,
+                mSatelliteEntitlementDataMode);
+        assertEquals(SatelliteManager.SATELLITE_VOICE_SUPPORT_CONSTRAINED,
+                mSatelliteEntitlementVoiceStatus);
     }
 
     @Test
@@ -2108,7 +2257,7 @@ public class TelephonyRegistryTest extends TelephonyTest {
         SecurityAlgorithmUpdate update =
                 new SecurityAlgorithmUpdate(
                         CONNECTION_EVENT_VOLTE_SIP, SECURITY_ALGORITHM_EEA2,
-                        SECURITY_ALGORITHM_HMAC_SHA1_96, false);
+                        SECURITY_ALGORITHM_HMAC_SHA1_96, false, System.currentTimeMillis());
 
         mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
                 mContext.getAttributionTag(), mTelephonyCallback.callback, events, false);
@@ -2127,7 +2276,8 @@ public class TelephonyRegistryTest extends TelephonyTest {
                 new CellularIdentifierDisclosure(NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
 
         mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
                 mContext.getAttributionTag(), mTelephonyCallback.callback, events, false);
@@ -2139,7 +2289,6 @@ public class TelephonyRegistryTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_DOMAIN_SELECTION_EMERGENCY_MODE_NOTIFICATION)
     public void testNotifyDomainSelectionEmergencyModeEntered() {
         int[] events = {TelephonyCallback.EVENT_DOMAIN_SELECTION_EMERGENCY_MODE_CHANGED};
 
@@ -2171,7 +2320,6 @@ public class TelephonyRegistryTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_DOMAIN_SELECTION_EMERGENCY_MODE_NOTIFICATION)
     public void testNotifyDomainSelectionEmergencyModeExited() {
         int[] events = {TelephonyCallback.EVENT_DOMAIN_SELECTION_EMERGENCY_MODE_CHANGED};
 
@@ -2217,7 +2365,8 @@ public class TelephonyRegistryTest extends TelephonyTest {
                 new int[]{REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
                 123, 456, 789, "101112",
                 RIL_RADIO_TECHNOLOGY_LTE,
-                false));
+                false,
+                System.currentTimeMillis()));
 
         mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
                 mContext.getAttributionTag(), mTelephonyCallback.callback, events, true);
@@ -2240,11 +2389,10 @@ public class TelephonyRegistryTest extends TelephonyTest {
         processAllMessages();
         assertEquals(2, mTelephonyCallback.invocationCount.get());
 
-        // Notify with an empty list. This should not trigger a callback for the existing
-        // listener, but it should clear the cache.
+        // Notify with an empty list. This should trigger a callback for the existing listener.
         mTelephonyRegistry.notifyNetworkSecurityEvents(0, 1, new ArrayList<>());
         processAllMessages();
-        assertEquals(2, mTelephonyCallback.invocationCount.get());
+        assertEquals(3, mTelephonyCallback.invocationCount.get());
 
         // Unregister the first listener
         mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
@@ -2261,4 +2409,669 @@ public class TelephonyRegistryTest extends TelephonyTest {
         assertEquals(1, newCallback.invocationCount.get());
         assertTrue(newCallback.mNetworkSecurityEvents.isEmpty());
     }
+
+    @Test
+    public void testHandoverCacheClearing() {
+        final int subId = 1;
+        int[] events = {TelephonyCallback.EVENT_PRECISE_DATA_CONNECTION_STATE_CHANGED};
+        doReturn(mMockSubInfo).when(mSubscriptionManager).getActiveSubscriptionInfo(anyInt());
+        doReturn(0/*slotIndex*/).when(mMockSubInfo).getSimSlotIndex();
+
+        // 1. WWAN connection established (netId = 100)
+        mTelephonyRegistry.notifyDataConnectionForSubscriber(
+                /*phoneId*/ 0, subId,
+                new PreciseDataConnectionState.Builder()
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                        .setId(1)
+                        .setNetworkAgentId(100)
+                        .setState(TelephonyManager.DATA_CONNECTED)
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setApnSetting(new ApnSetting.Builder()
+                                .setApnTypeBitmask(ApnSetting.TYPE_DEFAULT)
+                                .setApnName("default")
+                                .setEntryName("default")
+                                .build())
+                        .build());
+
+        // 2. Register listener, should receive WWAN state
+        mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
+                mContext.getAttributionTag(), mTelephonyCallback.callback, events, true);
+        processAllMessages();
+        assertEquals(1, mTelephonyCallback.invocationCount.get());
+
+        // 3. Handover starts - WWAN state becomes HANDOVER_IN_PROGRESS
+        mTelephonyRegistry.notifyDataConnectionForSubscriber(
+                /*phoneId*/ 0, subId,
+                new PreciseDataConnectionState.Builder()
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                        .setId(1)
+                        .setNetworkAgentId(100)
+                        .setState(TelephonyManager.DATA_HANDOVER_IN_PROGRESS)
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setApnSetting(new ApnSetting.Builder()
+                                .setApnTypeBitmask(ApnSetting.TYPE_DEFAULT)
+                                .setApnName("default")
+                                .setEntryName("default")
+                                .build())
+                        .build());
+        processAllMessages();
+        // Handover in progress is not a new connection, but it is a state update,
+        // so listener gets notified (total 2)
+        assertEquals(2, mTelephonyCallback.invocationCount.get());
+
+        // 4. Handover to WLAN succeeds (netId = 100) - WLAN becomes CONNECTED
+        mTelephonyRegistry.notifyDataConnectionForSubscriber(
+                /*phoneId*/ 0, subId,
+                new PreciseDataConnectionState.Builder()
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)
+                        .setId(1)
+                        .setNetworkAgentId(100)
+                        .setState(TelephonyManager.DATA_CONNECTED)
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_IWLAN)
+                        .setApnSetting(new ApnSetting.Builder()
+                                .setApnTypeBitmask(ApnSetting.TYPE_DEFAULT)
+                                .setApnName("default")
+                                .setEntryName("default")
+                                .build())
+                        .build());
+        processAllMessages();
+        // WLAN connected is a new state, so listener gets notified (total 3)
+        assertEquals(3, mTelephonyCallback.invocationCount.get());
+
+        // Unregister listener
+        mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
+                mContext.getAttributionTag(), mTelephonyCallback.callback, new int[0], true);
+        processAllMessages();
+
+        // 5. Re-register listener.
+        // If WWAN cache was cleared, only WLAN state should be reported (total 4).
+        // If WWAN cache leaked, both WWAN and WLAN would be reported.
+        mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
+                mContext.getAttributionTag(), mTelephonyCallback.callback, events, true);
+        processAllMessages();
+        assertEquals(4, mTelephonyCallback.invocationCount.get());
+    }
+
+    @Test
+    public void testHandoverCacheClearing_withSourceDisconnect() {
+        final int subId = 1;
+        int[] events = {TelephonyCallback.EVENT_PRECISE_DATA_CONNECTION_STATE_CHANGED};
+        doReturn(mMockSubInfo).when(mSubscriptionManager).getActiveSubscriptionInfo(anyInt());
+        doReturn(0/*slotIndex*/).when(mMockSubInfo).getSimSlotIndex();
+
+        // 1. WWAN connection established (netId = 100)
+        mTelephonyRegistry.notifyDataConnectionForSubscriber(
+                /*phoneId*/ 0, subId,
+                new PreciseDataConnectionState.Builder()
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                        .setId(1)
+                        .setNetworkAgentId(100)
+                        .setState(TelephonyManager.DATA_CONNECTED)
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setApnSetting(new ApnSetting.Builder()
+                                .setApnTypeBitmask(ApnSetting.TYPE_DEFAULT)
+                                .setApnName("default")
+                                .setEntryName("default")
+                                .build())
+                        .build());
+
+        // 2. Handover starts - WWAN state becomes HANDOVER_IN_PROGRESS
+        mTelephonyRegistry.notifyDataConnectionForSubscriber(
+                /*phoneId*/ 0, subId,
+                new PreciseDataConnectionState.Builder()
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                        .setId(1)
+                        .setNetworkAgentId(100)
+                        .setState(TelephonyManager.DATA_HANDOVER_IN_PROGRESS)
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setApnSetting(new ApnSetting.Builder()
+                                .setApnTypeBitmask(ApnSetting.TYPE_DEFAULT)
+                                .setApnName("default")
+                                .setEntryName("default")
+                                .build())
+                        .build());
+        processAllMessages();
+
+        // 3. Handover to WLAN (netId = 100) - WLAN becomes CONNECTED
+        mTelephonyRegistry.notifyDataConnectionForSubscriber(
+                /*phoneId*/ 0, subId,
+                new PreciseDataConnectionState.Builder()
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)
+                        .setId(1)
+                        .setNetworkAgentId(100)
+                        .setState(TelephonyManager.DATA_CONNECTED)
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_IWLAN)
+                        .setApnSetting(new ApnSetting.Builder()
+                                .setApnTypeBitmask(ApnSetting.TYPE_DEFAULT)
+                                .setApnName("default")
+                                .setEntryName("default")
+                                .build())
+                        .build());
+        processAllMessages();
+
+        // 4. Source deactivation - WWAN notifies DISCONNECTED (carrying same netId)
+        mTelephonyRegistry.notifyDataConnectionForSubscriber(
+                /*phoneId*/ 0, subId,
+                new PreciseDataConnectionState.Builder()
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                        .setId(1)
+                        .setNetworkAgentId(100)
+                        .setState(TelephonyManager.DATA_DISCONNECTED)
+                        .setNetworkType(TelephonyManager.NETWORK_TYPE_LTE)
+                        .setApnSetting(new ApnSetting.Builder()
+                                .setApnTypeBitmask(ApnSetting.TYPE_DEFAULT)
+                                .setApnName("default")
+                                .setEntryName("default")
+                                .build())
+                        .build());
+        processAllMessages();
+
+        // 5. Register listener to check the cache.
+        // The active WLAN connection should STILL be in the cache.
+        TelephonyCallbackWrapper newCallback = new TelephonyCallbackWrapper();
+        newCallback.init(mSimpleExecutor);
+        mTelephonyRegistry.listenWithEventList(false, false, subId, mContext.getOpPackageName(),
+                mContext.getAttributionTag(), newCallback.callback, events, true);
+        processAllMessages();
+
+        // Should receive the active WLAN state (count 1)
+        assertEquals(1, newCallback.invocationCount.get());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testTelephonyRegistryManager_nullRegistryHandling_flagEnabled() throws Exception {
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+        when(mockDeadBinder.queryLocalInterface(anyString())).thenReturn(mockDeadRegistry);
+
+        Field field = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        field.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) field.get(null);
+
+        Field satMapField = TelephonyRegistryManager.class.getDeclaredField(
+                "sSatelliteStateChangeListeners");
+        satMapField.setAccessible(true);
+        Map<?, ?> satMap = (Map<?, ?>) satMapField.get(null);
+
+        Field cpMapField = TelephonyRegistryManager.class.getDeclaredField(
+                "sCarrierPrivilegeCallbacks");
+        cpMapField.setAccessible(true);
+        Map<?, ?> cpMap = (Map<?, ?>) cpMapField.get(null);
+
+        mServiceManagerMockedServices.put("telephony.registry", mockDeadBinder);
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+            field.set(null, mockDeadRegistry);
+
+            Field subMapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mSubscriptionChangedListenerMap");
+            subMapField.setAccessible(true);
+            Map<?, ?> subMap = (Map<?, ?>) subMapField.get(trm);
+
+            Field oppMapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mOpportunisticSubscriptionChangedListenerMap");
+            oppMapField.setAccessible(true);
+            Map<?, ?> oppMap = (Map<?, ?>) oppMapField.get(trm);
+
+            Field ccMapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mCarrierConfigChangeListenerMap");
+            ccMapField.setAccessible(true);
+            Map<?, ?> ccMap = (Map<?, ?>) ccMapField.get(trm);
+
+            // 1 & 2. SubscriptionsChangedListener - assert onAddListenerFailed is invoked
+            AtomicBoolean addFailedCalled = new AtomicBoolean(false);
+            SubscriptionManager.OnSubscriptionsChangedListener subListener =
+                    new SubscriptionManager.OnSubscriptionsChangedListener() {
+                        @Override
+                        public void onAddListenerFailed() {
+                            addFailedCalled.set(true);
+                        }
+                    };
+            trm.addOnSubscriptionsChangedListener(subListener, mSimpleExecutor);
+            assertTrue("onAddListenerFailed must be called when registry is unavailable",
+                    addFailedCalled.get());
+            assertFalse("Subscription map must not retain listener on failed registration",
+                    subMap.containsKey(subListener));
+            trm.removeOnSubscriptionsChangedListener(subListener);
+
+            // 3 & 4. OpportunisticSubscriptionsChangedListener
+            SubscriptionManager.OnOpportunisticSubscriptionsChangedListener oppListener =
+                    new SubscriptionManager.OnOpportunisticSubscriptionsChangedListener();
+            trm.addOnOpportunisticSubscriptionsChangedListener(oppListener, mSimpleExecutor);
+            assertFalse("Opportunistic map must not retain listener on failed registration",
+                    oppMap.containsKey(oppListener));
+            trm.removeOnOpportunisticSubscriptionsChangedListener(oppListener);
+
+            // 5 & 6. CarrierPrivilegesCallback
+            TelephonyManager.CarrierPrivilegesCallback carrierCallback =
+                    new TelephonyManager.CarrierPrivilegesCallback() {
+                        @Override
+                        public void onCarrierPrivilegesChanged(
+                                @NonNull Set<String> pkgNames, @NonNull Set<Integer> uids) {}
+                    };
+            trm.addCarrierPrivilegesCallback(0, mSimpleExecutor, carrierCallback);
+            synchronized (cpMap) {
+                assertFalse(
+                        "Carrier privileges map must not retain callback on failed registration",
+                        cpMap.containsKey(carrierCallback));
+            }
+            trm.removeCarrierPrivilegesCallback(carrierCallback);
+
+            // 7 & 8. SatelliteStateChangeListener
+            SatelliteStateChangeListener satelliteListener =
+                    isEnabled -> {};
+            trm.addSatelliteStateChangeListener(mSimpleExecutor, satelliteListener);
+            synchronized (satMap) {
+                assertFalse("Satellite map must not retain listener on failed registration",
+                        satMap.containsKey(satelliteListener));
+            }
+            trm.removeSatelliteStateChangeListener(satelliteListener);
+
+            // 9 & 10. CarrierConfigChangeListener
+            CarrierConfigManager.CarrierConfigChangeListener carrierConfigListener =
+                    (slotIndex, subId, carrierId, specificCarrierId) -> {};
+            trm.addCarrierConfigChangedListener(mSimpleExecutor, carrierConfigListener);
+            assertFalse("Carrier config map must not retain listener on failed registration",
+                    ccMap.containsKey(carrierConfigListener));
+            trm.removeCarrierConfigChangedListener(carrierConfigListener);
+
+            // 11. listenFromListener
+            PhoneStateListener phoneStateListener = new PhoneStateListener();
+            trm.listenFromListener(0, false, false, mContext.getOpPackageName(),
+                    mContext.getAttributionTag(), phoneStateListener, 0, false);
+
+            // 12. registerTelephonyCallback & unregisterTelephonyCallback
+            TelephonyCallback telephonyCallback = new TelephonyCallbackWrapper();
+            trm.registerTelephonyCallback(false, false, mSimpleExecutor, 0,
+                    mContext.getOpPackageName(), mContext.getAttributionTag(),
+                    telephonyCallback, false);
+            trm.unregisterTelephonyCallback(0, mContext.getOpPackageName(),
+                    mContext.getAttributionTag(), telephonyCallback, false);
+        } finally {
+            mServiceManagerMockedServices.put("telephony.registry",
+                    mTelephonyRegistry.asBinder());
+            field.set(null, originalRegistry);
+            synchronized (satMap) {
+                satMap.clear();
+            }
+            synchronized (cpMap) {
+                cpMap.clear();
+            }
+        }
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testTelephonyRegistryManager_nullRegistryHandling_flagDisabled() throws Exception {
+        Field field = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        field.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) field.get(null);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+        mServiceManagerMockedServices.put("telephony.registry", mockDeadBinder);
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+            field.set(null, null);
+
+            // When flag is disabled, null registry throws NullPointerException on registration
+            SubscriptionManager.OnSubscriptionsChangedListener subListener =
+                    new SubscriptionManager.OnSubscriptionsChangedListener();
+            assertThrows(NullPointerException.class, () ->
+                    trm.addOnSubscriptionsChangedListener(subListener, mSimpleExecutor));
+
+            SubscriptionManager.OnOpportunisticSubscriptionsChangedListener oppListener =
+                    new SubscriptionManager.OnOpportunisticSubscriptionsChangedListener();
+            assertThrows(NullPointerException.class, () ->
+                    trm.addOnOpportunisticSubscriptionsChangedListener(
+                            oppListener, mSimpleExecutor));
+
+            TelephonyManager.CarrierPrivilegesCallback carrierCallback =
+                    new TelephonyManager.CarrierPrivilegesCallback() {
+                        @Override
+                        public void onCarrierPrivilegesChanged(
+                                @NonNull Set<String> pkgNames, @NonNull Set<Integer> uids) {}
+                    };
+            assertThrows(NullPointerException.class, () ->
+                    trm.addCarrierPrivilegesCallback(0, mSimpleExecutor, carrierCallback));
+
+            SatelliteStateChangeListener satelliteListener =
+                    isEnabled -> {};
+            assertThrows(NullPointerException.class, () ->
+                    trm.addSatelliteStateChangeListener(mSimpleExecutor, satelliteListener));
+
+            CarrierConfigManager.CarrierConfigChangeListener carrierConfigListener =
+                    (slotIndex, subId, carrierId, specificCarrierId) -> {};
+            assertThrows(NullPointerException.class, () ->
+                    trm.addCarrierConfigChangedListener(mSimpleExecutor, carrierConfigListener));
+
+            PhoneStateListener phoneStateListener = new PhoneStateListener();
+            assertThrows(NullPointerException.class, () ->
+                    trm.listenFromListener(0, false, false, mContext.getOpPackageName(),
+                            mContext.getAttributionTag(), phoneStateListener, 0, false));
+
+            TelephonyCallback telephonyCallback = new TelephonyCallbackWrapper();
+            assertThrows(NullPointerException.class, () ->
+                    trm.registerTelephonyCallback(false, false, mSimpleExecutor, 0,
+                            mContext.getOpPackageName(), mContext.getAttributionTag(),
+                            telephonyCallback, false));
+        } finally {
+            mServiceManagerMockedServices.put("telephony.registry",
+                    mTelephonyRegistry.asBinder());
+            field.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testTelephonyRegistryManager_serviceRecovery_flagEnabled() throws Exception {
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+        when(mockDeadBinder.queryLocalInterface(anyString())).thenReturn(mockDeadRegistry);
+
+        Field field = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        field.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) field.get(null);
+
+        mServiceManagerMockedServices.put("telephony.registry", mockDeadBinder);
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+            field.set(null, mockDeadRegistry);
+
+            // 1. Initial attempt fails gracefully when binder is dead
+            SubscriptionManager.OnOpportunisticSubscriptionsChangedListener oppListener =
+                    new SubscriptionManager.OnOpportunisticSubscriptionsChangedListener();
+            trm.addOnOpportunisticSubscriptionsChangedListener(oppListener, mSimpleExecutor);
+
+            // 2. Service recovers: replace with live mock registry in ServiceManager
+            mServiceManagerMockedServices.put("telephony.registry", mTelephonyRegistry.asBinder());
+
+            // 3. Subsequent registration should rebind and succeed
+            trm.addOnOpportunisticSubscriptionsChangedListener(oppListener, mSimpleExecutor);
+
+            Field oppMapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mOpportunisticSubscriptionChangedListenerMap");
+            oppMapField.setAccessible(true);
+            Map<?, ?> oppMap = (Map<?, ?>) oppMapField.get(trm);
+            assertTrue("Map should contain listener after service recovery",
+                    oppMap.containsKey(oppListener));
+            trm.removeOnOpportunisticSubscriptionsChangedListener(oppListener);
+        } finally {
+            mServiceManagerMockedServices.put("telephony.registry",
+                    mTelephonyRegistry.asBinder());
+            field.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testRemoveSatelliteStateChangeListener_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                "sSatelliteStateChangeListeners");
+        mapField.setAccessible(true);
+        Map<?, ?> map = (Map<?, ?>) mapField.get(null);
+
+        SatelliteStateChangeListener listener = isEnabled -> {};
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            // 1. Add listener with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addSatelliteStateChangeListener(mSimpleExecutor, listener);
+
+            synchronized (map) {
+                assertTrue("Map should contain listener after addition",
+                        map.containsKey(listener));
+            }
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove listener while registry is null/invalid
+            trm.removeSatelliteStateChangeListener(listener);
+
+            // 4. Assert listener was removed from local map
+            synchronized (map) {
+                assertFalse("Map must not contain listener after removal when registry is invalid",
+                        map.containsKey(listener));
+            }
+        } finally {
+            synchronized (map) {
+                map.remove(listener);
+            }
+            registryField.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testRemoveCarrierPrivilegesCallback_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                "sCarrierPrivilegeCallbacks");
+        mapField.setAccessible(true);
+        Map<?, ?> map = (Map<?, ?>) mapField.get(null);
+
+        TelephonyManager.CarrierPrivilegesCallback callback =
+                new TelephonyManager.CarrierPrivilegesCallback() {
+                    @Override
+                    public void onCarrierPrivilegesChanged(
+                            @NonNull Set<String> pkgNames, @NonNull Set<Integer> uids) {}
+                };
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            // 1. Add callback with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addCarrierPrivilegesCallback(0, mSimpleExecutor, callback);
+
+            synchronized (map) {
+                assertTrue("Map should contain callback after addition",
+                        map.containsKey(callback));
+            }
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove callback while registry is null/invalid
+            trm.removeCarrierPrivilegesCallback(callback);
+
+            // 4. Assert callback was removed from local map
+            synchronized (map) {
+                assertFalse("Map must not contain callback after removal when registry is invalid",
+                        map.containsKey(callback));
+            }
+        } finally {
+            synchronized (map) {
+                map.remove(callback);
+            }
+            registryField.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testRemoveCarrierConfigChangedListener_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        CarrierConfigManager.CarrierConfigChangeListener listener =
+                (slotIndex, subId, carrierId, specificCarrierId) -> {};
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mCarrierConfigChangeListenerMap");
+            mapField.setAccessible(true);
+            Map<?, ?> map = (Map<?, ?>) mapField.get(trm);
+
+            // 1. Add listener with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addCarrierConfigChangedListener(mSimpleExecutor, listener);
+
+            assertTrue("Map should contain listener after addition", map.containsKey(listener));
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove listener while registry is null/invalid
+            trm.removeCarrierConfigChangedListener(listener);
+
+            // 4. Assert listener was removed from local map
+            assertFalse("Map must not contain listener after removal when registry is invalid",
+                    map.containsKey(listener));
+        } finally {
+            registryField.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void testRemoveSubscriptionsChangedListener_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        SubscriptionManager.OnSubscriptionsChangedListener listener =
+                new SubscriptionManager.OnSubscriptionsChangedListener();
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mSubscriptionChangedListenerMap");
+            mapField.setAccessible(true);
+            Map<?, ?> map = (Map<?, ?>) mapField.get(trm);
+
+            // 1. Add listener with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addOnSubscriptionsChangedListener(listener, mSimpleExecutor);
+
+            assertTrue("Map should contain listener after addition", map.containsKey(listener));
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove listener while registry is null/invalid
+            trm.removeOnSubscriptionsChangedListener(listener);
+
+            // 4. Assert listener was removed from local map
+            assertFalse("Map must not contain listener after removal when registry is invalid",
+                    map.containsKey(listener));
+        } finally {
+            registryField.set(null, originalRegistry);
+        }
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_FIX_REGISTRY_SERVICE_NULL_CRASH)
+    public void
+            testRemoveOpportunisticSubscriptionsChangedListener_nullRegistry_removesFromLocalMap()
+            throws Exception {
+        ITelephonyRegistry mockAliveRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockAliveBinder = mock(IBinder.class);
+        when(mockAliveRegistry.asBinder()).thenReturn(mockAliveBinder);
+        when(mockAliveBinder.isBinderAlive()).thenReturn(true);
+        when(mockAliveBinder.queryLocalInterface(anyString())).thenReturn(mockAliveRegistry);
+
+        ITelephonyRegistry mockDeadRegistry = mock(ITelephonyRegistry.class);
+        IBinder mockDeadBinder = mock(IBinder.class);
+        when(mockDeadRegistry.asBinder()).thenReturn(mockDeadBinder);
+        when(mockDeadBinder.isBinderAlive()).thenReturn(false);
+
+        Field registryField = TelephonyRegistryManager.class.getDeclaredField("sRegistry");
+        registryField.setAccessible(true);
+        ITelephonyRegistry originalRegistry = (ITelephonyRegistry) registryField.get(null);
+
+        SubscriptionManager.OnOpportunisticSubscriptionsChangedListener listener =
+                new SubscriptionManager.OnOpportunisticSubscriptionsChangedListener();
+        try {
+            TelephonyRegistryManager trm = new TelephonyRegistryManager(mContext);
+
+            Field mapField = TelephonyRegistryManager.class.getDeclaredField(
+                    "mOpportunisticSubscriptionChangedListenerMap");
+            mapField.setAccessible(true);
+            Map<?, ?> map = (Map<?, ?>) mapField.get(trm);
+
+            // 1. Add listener with valid mock registry
+            registryField.set(null, mockAliveRegistry);
+            trm.addOnOpportunisticSubscriptionsChangedListener(listener, mSimpleExecutor);
+
+            assertTrue("Map should contain listener after addition", map.containsKey(listener));
+
+            // 2. Simulate dead/null registry (e.g. system server crash)
+            registryField.set(null, mockDeadRegistry);
+
+            // 3. Remove listener while registry is null/invalid
+            trm.removeOnOpportunisticSubscriptionsChangedListener(listener);
+
+            // 4. Assert listener was removed from local map
+            assertFalse("Map must not contain listener after removal when registry is invalid",
+                    map.containsKey(listener));
+        } finally {
+            registryField.set(null, originalRegistry);
+        }
+    }
+
 }
+
+

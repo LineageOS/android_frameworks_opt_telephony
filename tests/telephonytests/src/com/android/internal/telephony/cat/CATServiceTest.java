@@ -31,16 +31,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.doAnswer;
 
 import android.app.Activity;
+import android.graphics.Bitmap;
 import android.content.BroadcastReceiver;
 import android.content.Intent;
 import android.os.AsyncResult;
 import android.os.Message;
 import android.os.UserHandle;
-import android.platform.test.annotations.DisableFlags;
-import android.platform.test.annotations.EnableFlags;
-import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.SmsManager;
 import android.telephony.SmsMessage;
 import android.telephony.SubscriptionInfo;
@@ -51,10 +50,10 @@ import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 
 import com.android.internal.telephony.ProxyController;
+import com.android.internal.telephony.SMSDispatcher;
 import com.android.internal.telephony.SimulatedCommands;
 import com.android.internal.telephony.SmsController;
 import com.android.internal.telephony.TelephonyTest;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.ims.ImsResolver;
 import com.android.internal.telephony.uicc.IccCardApplicationStatus;
 import com.android.internal.telephony.uicc.IccCardStatus;
@@ -75,13 +74,12 @@ import org.mockito.Mockito;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class CATServiceTest extends TelephonyTest {
-    @Rule
-    public SetFlagsRule setFlagsRule = new SetFlagsRule();
-
     private static final String SMS_SENT_ACTION =
             "com.android.internal.telephony.cat.SMS_SENT_ACTION";
     private static final String SMS_DELIVERY_ACTION =
@@ -146,6 +144,8 @@ public class CATServiceTest extends TelephonyTest {
     @Before
     public void setUp() throws Exception {
         super.setUp(getClass().getSimpleName());
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_sms_tp_mr_handling, true);
         mRilMessageDecoder = mock(RilMessageDecoder.class);
         mIccFileHandler = mock(IccFileHandler.class);
         mSmsController = mock(SmsController.class);
@@ -380,15 +380,22 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    public void testSendUssdAndReceivesUssdResponse() {
-        ArgumentCaptor<TelephonyManager.UssdResponseCallback> callbackCaptor =
-                ArgumentCaptor.forClass(TelephonyManager.UssdResponseCallback.class);
+    public void testSendUssdAndReceivesUssdResponse() throws Exception {
         when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
                 new SubscriptionInfo.Builder().setId(1).build());
+        when(mCallManager.getPhone(anyInt())).thenReturn(mPhone);
 
         mCatService.sendUssd(mCommandDetails, "*100#", (byte) 0x04);
-        verify(mTelephonyManager).sendUssdRequest(eq("*100#"), callbackCaptor.capture(), any());
-        callbackCaptor.getValue().onReceiveUssdResponse(mTelephonyManager, "*100#", "response");
+        verify(mCallManager).dial(eq(mPhone), eq("*100#"), any());
+        verify(mCallManager).registerForMmiComplete(any(),
+                eq(1), nullable(Object.class));
+
+        Object resp = createSendUssdResponseData("response", (byte) 0x04);
+        SendUssdCommandHandler.UssdResult result = createUssdResult(
+                mCommandDetails, ResultCode.OK, resp);
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_NOTIFY_SEND_USSD_RESULT, result);
+        mCatService.handleMessage(msg);
 
         final String terminalResponseForOkWithResponse =
                 "8103011300020282818301008D0904726573706F6E7365";
@@ -397,15 +404,18 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    public void testSendUssdAndReceivesUssdResponseFailed() {
-        ArgumentCaptor<TelephonyManager.UssdResponseCallback> callbackCaptor =
-                ArgumentCaptor.forClass(TelephonyManager.UssdResponseCallback.class);
+    public void testSendUssdAndReceivesUssdResponseFailed() throws Exception {
         when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
                 new SubscriptionInfo.Builder().setId(1).build());
+        when(mCallManager.getPhone(anyInt())).thenReturn(mPhone);
 
         mCatService.sendUssd(mCommandDetails, "*100#", (byte) 0x04);
-        verify(mTelephonyManager).sendUssdRequest(eq("*100#"), callbackCaptor.capture(), any());
-        callbackCaptor.getValue().onReceiveUssdResponseFailed(mTelephonyManager, "*100#", 0);
+
+        SendUssdCommandHandler.UssdResult result = createUssdResult(
+                mCommandDetails, ResultCode.USSD_RETURN_ERROR, null);
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_NOTIFY_SEND_USSD_RESULT, result);
+        mCatService.handleMessage(msg);
 
         final String terminalResponseForUssdReturnError = "810301130002028281830137";
         verify(mSimulatedCommands, atLeastOnce()).sendTerminalResponse(
@@ -469,9 +479,8 @@ public class CATServiceTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
-    public void testHandleSendUssd_FlagOnConfigOn() throws Exception {
-        // Flag ON, Config ON -> Should call sendUssd
+    public void testHandleSendUssd_ConfigOn() throws Exception {
+        // Config ON -> Should call sendUssd
         mContextFixture.putBooleanResource(
                 com.android.internal.R.bool.config_stk_send_ussd_by_telephony, true);
         mCatService.dispose();
@@ -480,6 +489,7 @@ public class CATServiceTest extends TelephonyTest {
 
         when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
                 new SubscriptionInfo.Builder().setId(1).build());
+        when(mCallManager.getPhone(anyInt())).thenReturn(mPhone);
         mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
         mCommandDetails.commandNumber = 1;
         mCommandDetails.compRequired = true;
@@ -494,14 +504,13 @@ public class CATServiceTest extends TelephonyTest {
         mCatService.handleMessage(msg);
         processAllMessages();
 
-        // Verify that sendUssdRequest was called on TelephonyManager
-        verify(mTelephonyManager, atLeastOnce()).sendUssdRequest(eq("*123#"), any(), any());
+        // Verify that dial was called on CallManager
+        verify(mCallManager, atLeastOnce()).dial(eq(mPhone), eq("*123#"), any());
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
-    public void testHandleSendUssd_FlagOnConfigOff() throws Exception {
-        // Flag ON, Config OFF -> Should NOT call sendUssd
+    public void testHandleSendUssd_ConfigOff() throws Exception {
+        // Config OFF -> Should NOT call sendUssd
         mContextFixture.putBooleanResource(
                 com.android.internal.R.bool.config_stk_send_ussd_by_telephony, false);
         mCatService.dispose();
@@ -524,68 +533,263 @@ public class CATServiceTest extends TelephonyTest {
         mCatService.handleMessage(msg);
         processAllMessages();
 
-        // Verify that sendUssdRequest was NOT called on TelephonyManager
-        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+        // Verify that dial was NOT called on CallManager
+        verify(mCallManager, never()).dial(any(), anyString(), any());
+    }
+
+    private Object createSendUssdResponseData(String ussdResponse, byte codingScheme) {
+        try {
+            Class<?> clazz = Class.forName(
+                    "com.android.internal.telephony.cat.SendUssdResponseData");
+            java.lang.reflect.Constructor<?> ctor = clazz.getDeclaredConstructor(
+                    String.class, byte.class);
+            ctor.setAccessible(true);
+            return ctor.newInstance(ussdResponse, codingScheme);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to instantiate SendUssdResponseData", e);
+        }
+    }
+
+    private SendUssdCommandHandler.UssdResult createUssdResult(
+            CommandDetails cmdDet, ResultCode resultCode, Object resp) {
+        try {
+            Class<?> ussdResultClass = SendUssdCommandHandler.UssdResult.class;
+            Class<?> responseDataClass = Class.forName(
+                    "com.android.internal.telephony.cat.ResponseData");
+            java.lang.reflect.Constructor<?> ctor = ussdResultClass.getDeclaredConstructor(
+                    CommandDetails.class, ResultCode.class, responseDataClass);
+            ctor.setAccessible(true);
+            return (SendUssdCommandHandler.UssdResult) ctor.newInstance(cmdDet, resultCode, resp);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to instantiate UssdResult", e);
+        }
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
-    public void testHandleSendUssd_FlagOffConfigOn() throws Exception {
-        // Flag OFF, Config ON -> Should NOT call sendUssd
-        mContextFixture.putBooleanResource(
-                com.android.internal.R.bool.config_stk_send_ussd_by_telephony, true);
-        mCatService.dispose();
-        mCatService = CatService.getInstance(mSimulatedCommands, mContext,
-                mUiccProfile, 0, mFeatureFlags);
-
-        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
-                new SubscriptionInfo.Builder().setId(1).build());
-        mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
-        mCommandDetails.commandNumber = 1;
-        mCommandDetails.compRequired = true;
-
+    public void testSendSTKSmsTpMrHandling_Enabled_3gpp_SubmitPdu() throws Exception {
         TextMessage textMsg = createTextMessage();
-        textMsg.text = "USSDReturn";
-        CommandParams params = createDisplayTextParams(mCommandDetails, textMsg);
-        Object rilMsg = createRilMessage(CatService.MSG_ID_PROACTIVE_COMMAND, "", params,
-                ResultCode.OK);
+        textMsg.text = "test";
+        TextMessage destAddr = createTextMessage();
+        destAddr.text = "12345";
+        byte[] rawTpdu = new byte[] { 0x01, 0x00, 0x03 }; // SUBMIT PDU
+        SendSMSParams cmdPrms = new SendSMSParams(mCommandDetails, textMsg, destAddr, null,
+                rawTpdu);
 
-        Message msg = mCatService.obtainMessage(CatService.MSG_ID_RIL_MSG_DECODED, rilMsg);
-        mCatService.handleMessage(msg);
-        processAllMessages();
+        when(mProxyController.getSmsController()).thenReturn(mSmsController);
+        replaceInstance(ProxyController.class, "sProxyController", null, mProxyController);
 
-        // Verify that sendUssdRequest was NOT called on TelephonyManager
-        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+        SubscriptionManager sm = mContext.getSystemService(SubscriptionManager.class);
+        SubscriptionInfo subInfo = mock(SubscriptionInfo.class);
+        doReturn(1).when(subInfo).getSubscriptionId();
+        doReturn(subInfo).when(sm).getActiveSubscriptionInfoForSimSlotIndex(anyInt());
+
+        when(mFeatureFlags.stkSmsTpMrHandling()).thenReturn(true);
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_stk_sms_tp_mr_handling, true);
+        when(mSmsDispatchersController.is3gppFormatAndSmsSubmitOrCommandPdu(any()))
+                .thenReturn(true);
+        SMSDispatcher mockGsmDispatcher = mock(SMSDispatcher.class);
+        when(mSmsDispatchersController.getGsmDispatcher()).thenReturn(mockGsmDispatcher);
+        when(mockGsmDispatcher.nextMessageRef()).thenReturn(25);
+
+        mCatService.sendStkSms(cmdPrms);
+        verify(mSmsController, Mockito.times(1)).sendRawPduForSubscriber(anyInt(),
+                anyString(), anyString(), nullable(String.class), any(byte[].class), any(), any());
+        assertEquals(25, cmdPrms.mRawTpdu[1]);
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_SUPPORT_STK_COMMAND_USSD_AND_CALL)
-    public void testHandleSendUssd_FlagOffConfigOff() throws Exception {
-        // Flag OFF, Config OFF -> Should NOT call sendUssd
-        mContextFixture.putBooleanResource(
-                com.android.internal.R.bool.config_stk_send_ussd_by_telephony, false);
-        mCatService.dispose();
-        mCatService = CatService.getInstance(mSimulatedCommands, mContext,
-                mUiccProfile, 0, mFeatureFlags);
+    public void testSelectItemNpeReproduction() throws Exception {
+        // 1. Mock IconLoader (now public, so we can mock it directly)
+        IconLoader mockIconLoader = mock(IconLoader.class);
 
-        when(mSubscriptionManager.getActiveSubscriptionInfoForSimSlotIndex(anyInt())).thenReturn(
-                new SubscriptionInfo.Builder().setId(1).build());
-        mCommandDetails.typeOfCommand = AppInterface.CommandType.SEND_USSD.value();
-        mCommandDetails.commandNumber = 1;
-        mCommandDetails.compRequired = true;
+        CountDownLatch iconLoaderLatch = new CountDownLatch(1);
+        // Stub loadIcons to return 2 mock bitmaps
+        doAnswer(invocation -> {
+            int[] recordNumbers = invocation.getArgument(0);
+            Message msg = invocation.getArgument(1);
+            Bitmap[] bitmaps = new Bitmap[recordNumbers.length];
+            for (int i = 0; i < bitmaps.length; i++) {
+                bitmaps[i] = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            }
+            msg.obj = bitmaps;
+            msg.sendToTarget();
+            iconLoaderLatch.countDown();
+            return null;
+        }).when(mockIconLoader).loadIcons(any(), any());
 
-        TextMessage textMsg = createTextMessage();
-        textMsg.text = "USSDReturn";
-        CommandParams params = createDisplayTextParams(mCommandDetails, textMsg);
-        Object rilMsg = createRilMessage(CatService.MSG_ID_PROACTIVE_COMMAND, "", params,
-                ResultCode.OK);
+        // Inject mock IconLoader
+        replaceInstance(IconLoader.class, "sLoader", null, mockIconLoader);
 
-        Message msg = mCatService.obtainMessage(CatService.MSG_ID_RIL_MSG_DECODED, rilMsg);
+        // Inject mock IconLoader into CommandParamsFactory
+        java.lang.reflect.Field msgDecoderField =
+                CatService.class.getDeclaredField("mMsgDecoder");
+        msgDecoderField.setAccessible(true);
+        RilMessageDecoder realMsgDecoder =
+                (RilMessageDecoder) msgDecoderField.get(mCatService);
+
+        java.lang.reflect.Field cmdParamsFactoryField =
+                RilMessageDecoder.class.getDeclaredField("mCmdParamsFactory");
+        cmdParamsFactoryField.setAccessible(true);
+        CommandParamsFactory realCmdParamsFactory =
+                (CommandParamsFactory) cmdParamsFactoryField.get(realMsgDecoder);
+
+        replaceInstance(CommandParamsFactory.class, "mIconLoader",
+                realCmdParamsFactory, mockIconLoader);
+
+        // 2. Send malformed SELECT_ITEM APDU
+        // Contains:
+        // - Command Details: Select Item
+        // - Device Identities: SIM to ME
+        // - Alpha ID: "Menu"
+        // - Item 1: Valid (ID 1, "Item1")
+        // - Item 2: Malformed (Length 0)
+        // - Item Icon ID List: 2 icons requested (record 1, record 2)
+        String malformedApdu = "D01E81030124008202818285044D656E758F06014974656D318F009F03000102";
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_PROACTIVE_COMMAND,
+                new AsyncResult(null, malformedApdu, null));
+
+        CountDownLatch broadcastLatch = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            broadcastLatch.countDown();
+            return null;
+        }).when(mContext).sendBroadcastAsUser(any(), any(), any());
+
+        // This should trigger parsing -> icon loading -> setIcon -> NPE (in buggy code)
+        mCatService.handleMessage(msg);
+
+        // Wait for RilMessageDecoder to call loadIcons and post
+        // MSG_ID_LOAD_ICON_DONE to TEST thread
+        assertThat(iconLoaderLatch.await(5000, TimeUnit.MILLISECONDS)).isTrue();
+
+        processAllMessages();
+
+        // Wait for WorkerThread to process MSG_ID_RIL_MSG_DECODED and send broadcast
+        assertThat(broadcastLatch.await(5000, TimeUnit.MILLISECONDS)).isTrue();
+
+        // Assert that the command was successfully broadcasted without NPE
+        ArgumentCaptor<Intent> captorIntent = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(captorIntent.capture(),
+                eq(UserHandle.ALL), eq(AppInterface.STK_PERMISSION));
+
+        Intent broadcastIntent = null;
+        for (Intent intent : captorIntent.getAllValues()) {
+            if (AppInterface.CAT_CMD_ACTION.equals(intent.getAction())) {
+                broadcastIntent = intent;
+                break;
+            }
+        }
+
+        assertNotNull("CAT_CMD_ACTION broadcast was not sent", broadcastIntent);
+        CatCmdMessage cmdMsg = (CatCmdMessage) broadcastIntent.getParcelableExtra("STK CMD");
+        assertNotNull("STK CMD extra is missing", cmdMsg);
+        assertNotNull("Menu is null in CatCmdMessage", cmdMsg.getMenu());
+
+        // The empty placeholder item should be filtered out, leaving exactly 1 valid item
+        assertEquals(1, cmdMsg.getMenu().items.size());
+        Item item = cmdMsg.getMenu().items.get(0);
+        assertNotNull("Menu item is null", item);
+        assertEquals(1, item.id);
+        assertEquals("Item1", item.text);
+        assertNotNull("Icon is missing from item", item.icon);
+    }
+
+    @Test
+    public void testSelectItemEntirelyEmptyMenu() throws Exception {
+        // Send empty menu SELECT_ITEM APDU
+        // Contains:
+        // - Command Details: Select Item (24)
+        // - Device Identities: SIM to ME
+        // - Alpha ID: "Menu"
+        // - Item 1: Malformed/Empty (Length 0)
+        String emptyMenuApdu = "D01181030124008202818285044D656E758F00";
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_PROACTIVE_COMMAND,
+                new AsyncResult(null, emptyMenuApdu, null));
+
+        CountDownLatch broadcastLatch = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            broadcastLatch.countDown();
+            return null;
+        }).when(mContext).sendBroadcastAsUser(any(), any(), any());
+
         mCatService.handleMessage(msg);
         processAllMessages();
 
-        // Verify that sendUssdRequest was NOT called on TelephonyManager
-        verify(mTelephonyManager, never()).sendUssdRequest(anyString(), any(), any());
+        // Wait for WorkerThread to process MSG_ID_RIL_MSG_DECODED and send broadcast
+        assertThat(broadcastLatch.await(5000, TimeUnit.MILLISECONDS)).isTrue();
+
+        // Assert that the command was successfully broadcasted without NPE
+        ArgumentCaptor<Intent> captorIntent = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(captorIntent.capture(),
+                eq(UserHandle.ALL), eq(AppInterface.STK_PERMISSION));
+
+        Intent broadcastIntent = null;
+        for (Intent intent : captorIntent.getAllValues()) {
+            if (AppInterface.CAT_CMD_ACTION.equals(intent.getAction())) {
+                broadcastIntent = intent;
+                break;
+            }
+        }
+
+        assertNotNull("CAT_CMD_ACTION broadcast was not sent", broadcastIntent);
+        CatCmdMessage cmdMsg = (CatCmdMessage) broadcastIntent.getParcelableExtra("STK CMD");
+        assertNotNull("STK CMD extra is missing", cmdMsg);
+        assertNotNull("Menu is null in CatCmdMessage", cmdMsg.getMenu());
+
+        // For SELECT_ITEM, the empty placeholder should be filtered out completely,
+        // leaving an empty list (not [null]) to prevent STK App crash.
+        assertEquals(0, cmdMsg.getMenu().items.size());
+    }
+
+    @Test
+    public void testSetUpMenuEntirelyEmptyMenu() throws Exception {
+        // Send empty menu SET_UP_MENU APDU
+        // Contains:
+        // - Command Details: Set Up Menu (25)
+        // - Device Identities: SIM to ME
+        // - Alpha ID: "Menu"
+        // - Item 1: Malformed/Empty (Length 0)
+        String emptyMenuApdu = "D01181030125008202818285044D656E758F00";
+
+        Message msg = mCatService.obtainMessage(CatService.MSG_ID_PROACTIVE_COMMAND,
+                new AsyncResult(null, emptyMenuApdu, null));
+
+        CountDownLatch broadcastLatch = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            broadcastLatch.countDown();
+            return null;
+        }).when(mContext).sendBroadcastAsUser(any(), any(), any());
+
+        mCatService.handleMessage(msg);
+        processAllMessages();
+
+        // Wait for WorkerThread to process MSG_ID_RIL_MSG_DECODED and send broadcast
+        assertThat(broadcastLatch.await(5000, TimeUnit.MILLISECONDS)).isTrue();
+
+        // Assert that the command was successfully broadcasted without NPE
+        ArgumentCaptor<Intent> captorIntent = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, atLeastOnce()).sendBroadcastAsUser(captorIntent.capture(),
+                eq(UserHandle.ALL), eq(AppInterface.STK_PERMISSION));
+
+        Intent broadcastIntent = null;
+        for (Intent intent : captorIntent.getAllValues()) {
+            if (AppInterface.CAT_CMD_ACTION.equals(intent.getAction())) {
+                broadcastIntent = intent;
+                break;
+            }
+        }
+
+        assertNotNull("CAT_CMD_ACTION broadcast was not sent", broadcastIntent);
+        CatCmdMessage cmdMsg = (CatCmdMessage) broadcastIntent.getParcelableExtra("STK CMD");
+        assertNotNull("STK CMD extra is missing", cmdMsg);
+        assertNotNull("Menu is null in CatCmdMessage", cmdMsg.getMenu());
+
+        // For SET_UP_MENU, the empty placeholder item should be replaced with null
+        // to match the AOSP 'remove menu' contract [null]
+        assertEquals(1, cmdMsg.getMenu().items.size());
+        assertThat(cmdMsg.getMenu().items.get(0)).isNull();
     }
 
     private TextMessage createTextMessage() {

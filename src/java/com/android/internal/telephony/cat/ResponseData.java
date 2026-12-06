@@ -177,8 +177,8 @@ class GetInkeyInputResponseData extends ResponseData {
 }
 
 // For "SEND USSD" command.
-// See TS 31.111 section 6.4.15/ETSI TS 102 223
-// TS 31.124 section 27.22.4.15 for test spec */
+// See TS 31.111 section 6.4.12/ETSI TS 102 223
+// TS 31.124 section 27.22.4.12 for test spec
 class SendUssdResponseData extends ResponseData {
     private String mUssdResponse;
     private byte mCodingScheme;

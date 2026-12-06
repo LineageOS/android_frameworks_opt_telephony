@@ -37,9 +37,9 @@ import android.telephony.TelephonyManager;
 import androidx.test.filters.SmallTest;
 
 import com.android.internal.telephony.CommandsInterface;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.TelephonyTest;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.IccCardStatus.CardState;
 
 import org.junit.After;
@@ -588,7 +588,6 @@ public class UiccSlotTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    @EnableFlags(Flags.FLAG_SUPPORT_SLOT_SWITCHING_2PSIM_1ESIM_CONFIG)
     public void testSimTypeInfo() {
         assertEquals(TelephonyManager.SIM_TYPE_UNKNOWN, mUiccSlot.getSimType());
         assertArrayEquals(new int[]{TelephonyManager.SIM_TYPE_UNKNOWN},
@@ -623,8 +622,6 @@ public class UiccSlotTest extends TelephonyTest {
         int initialPhoneId = 0;
         int remappedPhoneId = 1;
         int slotIndex = 0;
-
-        doReturn(true).when(mFeatureFlags).slotPortSwitchFailureFix();
         // Set up the initial card status and update the slot with the initial phoneId
         mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
         mIccCardStatus.mSlotPortMapping.mPhysicalSlotIndex = slotIndex;
@@ -650,8 +647,6 @@ public class UiccSlotTest extends TelephonyTest {
         int remappedPhoneId = 1;
         int slotIndex = 0;
         int portIndex = 0;
-
-        doReturn(true).when(mFeatureFlags).slotPortSwitchFailureFix();
         // Active card with an initial phoneId using an IccCardStatus update.
         mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
         mIccCardStatus.mSlotPortMapping.mPhysicalSlotIndex = slotIndex;
@@ -678,5 +673,78 @@ public class UiccSlotTest extends TelephonyTest {
         // Verify that the state for the original phoneId is updated to ABSENT
         verify(mUiccController).updateSimState(
                 initialPhoneId, IccCardConstants.State.ABSENT, null);
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdateIccCardStatusAbsentDoesNotClearIsEuicc() {
+        IccSlotStatus iss = new IccSlotStatus();
+        IccSimPortInfo simPortInfo = new IccSimPortInfo();
+        simPortInfo.mPortActive = true;
+        simPortInfo.mLogicalSlotIndex = 0;
+        simPortInfo.mIccId = "fake-iccid";
+        iss.mSimPortInfos = new IccSimPortInfo[] {simPortInfo};
+        iss.cardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        iss.atr = "3F979580BFFE8210428031A073BE211797";
+        mUiccSlot.update(new CommandsInterface[] {mSimulatedCommands}, iss, 0 /* slotIndex */);
+        assertTrue(mUiccSlot.isEuicc());
+
+        mIccCardStatus.mCardState = IccCardStatus.CardState.CARDSTATE_ABSENT;
+        mIccCardStatus.atr = "";
+        mIccCardStatus.mSlotPortMapping.mPhysicalSlotIndex = 0;
+        mIccCardStatus.mSlotPortMapping.mPortIndex = 0;
+        mUiccSlot.update(mSimulatedCommands, mIccCardStatus, 0, 0);
+
+        assertTrue(mUiccSlot.isEuicc());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_DISPOSE_STALE_UICC_PORTS)
+    public void testUpdateSlotStatus_shrinkNumberOfPorts_disposesStalePorts() {
+        // Mock the feature flag to return true for this test
+        doReturn(true).when(mFeatureFlags).disposeStaleUiccPorts();
+
+        // 1. Setup slot status with 2 active ports (MEP mode)
+        IccSlotStatus iss2Ports = new IccSlotStatus();
+        IccSimPortInfo port0 = new IccSimPortInfo();
+        port0.mPortActive = true;
+        port0.mLogicalSlotIndex = 0;
+        port0.mIccId = "iccid-port-0";
+
+        IccSimPortInfo port1 = new IccSimPortInfo();
+        port1.mPortActive = true;
+        port1.mLogicalSlotIndex = 1;
+        port1.mIccId = "iccid-port-1";
+
+        iss2Ports.mSimPortInfos = new IccSimPortInfo[] {port0, port1};
+        iss2Ports.cardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        iss2Ports.mSupportedMepMode = IccSlotStatus.MultipleEnabledProfilesMode.MEP_B;
+
+        mUiccSlot.update(new CommandsInterface[] {mSimulatedCommands, mSimulatedCommands},
+                iss2Ports, 0 /* slotIndex */);
+
+        assertEquals(IccCardStatus.CardState.CARDSTATE_PRESENT, mUiccSlot.getCardState());
+        assertEquals("iccid-port-0", mUiccSlot.getIccId(0));
+        assertEquals("iccid-port-1", mUiccSlot.getIccId(1));
+        assertArrayEquals(new int[] {0, 1}, mUiccSlot.getPortList());
+
+        // 2. Update slot status with only 1 port (Single port / pSIM mode)
+        IccSlotStatus iss1Port = new IccSlotStatus();
+        iss1Port.mSimPortInfos = new IccSimPortInfo[] {port0};
+        iss1Port.cardState = IccCardStatus.CardState.CARDSTATE_PRESENT;
+        iss1Port.mSupportedMepMode = IccSlotStatus.MultipleEnabledProfilesMode.NONE;
+
+        mUiccSlot.update(new CommandsInterface[] {mSimulatedCommands},
+                iss1Port, 0 /* slotIndex */);
+
+        // 3. Verify port 1 is cleaned up and not lingering
+        assertEquals(IccCardStatus.CardState.CARDSTATE_PRESENT, mUiccSlot.getCardState());
+        assertEquals("iccid-port-0", mUiccSlot.getIccId(0));
+        assertNull(mUiccSlot.getIccId(1));
+        assertArrayEquals(new int[] {0}, mUiccSlot.getPortList());
+        if (mUiccSlot.getUiccCard() != null) {
+            assertNull(mUiccSlot.getUiccCard().getUiccPort(1));
+        }
     }
 }

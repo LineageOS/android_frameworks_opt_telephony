@@ -145,6 +145,7 @@ import com.android.internal.telephony.uicc.UiccSlot;
 import com.android.internal.telephony.util.WorkerThread;
 import com.android.server.pm.permission.LegacyPermissionManagerService;
 
+import org.junit.After;
 import org.mockito.Mockito;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.stubbing.Answer;
@@ -157,6 +158,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -574,15 +576,13 @@ public abstract class TelephonyTest {
         lenient().doReturn(true).when(mFeatureFlags).macroBasedOpportunisticNetworks();
         lenient().doReturn(true).when(mFeatureFlags).exposeOpptAutoDataSwitchPolicies();
         lenient().doReturn(true).when(mFeatureFlags)
-                .enableTrafficDescriptorConnectionCapability();
+                .enableTrafficDescriptorMcxConnectionCapability();
         lenient().doReturn(true).when(mFeatureFlags).supportPsimToEsimConversion();
         lenient().doReturn(true).when(mFeatureFlags).getPhoneNumberTs43Api();
         lenient().doReturn(true).when(mFeatureFlags).subscriptionPlanEnhancement();
-        lenient().doReturn(true).when(mFeatureFlags)
-                .removeTetheringConditionWhenEnablingIndications();
         lenient().doReturn(true).when(mFeatureFlags).enableDataStallRecoveryRandomization();
-        lenient().doReturn(true).when(mFeatureFlags).adsRespectOwnersPreference();
         lenient().doReturn(true).when(mFeatureFlags).allowNonStandaloneOpportunisticAdsPolicy();
+        lenient().doReturn(true).when(mFeatureFlags).key2gToggleEmergency();
 
         WorkerThread.reset();
         TelephonyManager.disableServiceHandleCaching();
@@ -751,6 +751,11 @@ public abstract class TelephonyTest {
         lenient().doReturn(1).when(mPhone2).getPhoneId();
         lenient().doReturn(true).when(mPhone).hasCalling();
         lenient().doReturn(true).when(mPhone2).hasCalling();
+        lenient().doAnswer(invocation -> {
+            String capability = invocation.getArgument(0);
+            return CompletableFuture.completedFuture(
+                    mTelephonyManager.isRadioInterfaceCapabilitySupported(capability));
+        }).when(mPhone).isRadioInterfaceCapabilitySupportedAsync(anyString());
 
         //mUiccController
         lenient().doReturn(mUiccCardApplication3gpp).when(mUiccController).getUiccCardApplication(
@@ -918,7 +923,7 @@ public abstract class TelephonyTest {
         lenient().doReturn(60000).when(mDataConfigManager).getAnomalyNetworkConnectingTimeoutMs();
         lenient().doReturn(60000).when(mDataConfigManager)
                 .getAnomalyNetworkDisconnectingTimeoutMs();
-        lenient().doReturn(60000).when(mDataConfigManager).getNetworkHandoverTimeoutMs();
+        lenient().doReturn(90000).when(mDataConfigManager).getNetworkHandoverTimeoutMs();
         lenient().doReturn(new DataConfigManager.EventFrequency(300000, 12))
                 .when(mDataConfigManager).getAnomalySetupDataCallThreshold();
         lenient().doReturn(new DataConfigManager.EventFrequency(0, 2))
@@ -990,7 +995,8 @@ public abstract class TelephonyTest {
         }
     }
 
-    protected void tearDown() throws Exception {
+    @After
+    public void tearDown() throws Exception {
         // Clear all remaining messages
         if (!mTestableLoopers.isEmpty()) {
             for (TestableLooper looper : mTestableLoopers) {
@@ -1410,6 +1416,8 @@ public abstract class TelephonyTest {
                     TrafficDescriptor.CONNECTION_CAPABILITY_DOWNLINK_STREAMING;
             case DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS ->
                     TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS;
+            case NetworkCapabilities.NET_CAPABILITY_MCX ->
+                    TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS;
             default -> TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
         };
     }
@@ -1434,6 +1442,8 @@ public abstract class TelephonyTest {
                     NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH;
             case TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS ->
                     DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS;
+            case TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS ->
+                    NetworkCapabilities.NET_CAPABILITY_MCX;
             default -> -1; // Corresponds to no capability
         };
     }

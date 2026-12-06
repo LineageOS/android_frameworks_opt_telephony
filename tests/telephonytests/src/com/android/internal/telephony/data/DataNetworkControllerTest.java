@@ -64,6 +64,7 @@ import android.os.RegistrantList;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Telephony;
+import android.telecom.TelecomManager;
 import android.telephony.AccessNetworkConstants;
 import android.telephony.AccessNetworkConstants.AccessNetworkType;
 import android.telephony.AccessNetworkConstants.TransportType;
@@ -144,6 +145,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.Predicate;
 
 import javax.annotation.Nullable;
 
@@ -904,6 +906,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
                 .when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());
         doReturn(true).when(mFeatureFlags).incallHandoverPolicy();
         doReturn(true).when(mFeatureFlags).keepWfcOnApm();
+        doReturn(true).when(mFeatureFlags).fixImsPdnDisconnectUponSimRemoval();
 
         when(mContext.getPackageManager()).thenReturn(mMockPackageManager);
         doReturn(true).when(mMockPackageManager).hasSystemFeature(anyString());
@@ -1068,7 +1071,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
                 for (DataProfile dataProfile : profiles) {
                     ApnSetting apnSetting = dataProfile.getApnSetting();
                     if (apnSetting != null
-                            && dataProfile.canSatisfy(networkRequest.getCapabilities())
+                            && networkRequest.canBeSatisfiedBy(dataProfile)
                             && (apnSetting.getNetworkTypeBitmask() == 0
                             || (apnSetting.getNetworkTypeBitmask()
                             & ServiceState.getBitmaskForTech(networkType)) != 0)
@@ -1085,15 +1088,9 @@ public class DataNetworkControllerTest extends TelephonyTest {
                 }
             }
 
-            doAnswer(inv -> getTestConnectionCapability(inv.getArgument(0)))
-                    .when(mDataConfigManager).networkCapabilityToConnectionCapability(anyInt());
-            doAnswer(inv -> getTestNetworkCapability(inv.getArgument(0)))
-                    .when(mDataConfigManager).connectionCapabilityToNetworkCapability(anyInt());
-
             boolean hasConnectionCapabilityAttribute = networkRequest.hasAttribute(
                     TelephonyNetworkRequest
                             .CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY);
-            hasConnectionCapabilityAttribute &= Flags.enableTrafficDescriptorConnectionCapability();
             boolean hasOsAppIdAttribute = networkRequest.hasAttribute(
                     TelephonyNetworkRequest
                             .CAPABILITY_ATTRIBUTE_TRAFFIC_DESCRIPTOR_OS_APP_ID);
@@ -1108,12 +1105,13 @@ public class DataNetworkControllerTest extends TelephonyTest {
                 }
                 if (hasConnectionCapabilityAttribute) {
                     trafficDescriptorBuilder.setConnectionCapability(
-                            mDataConfigManager.networkCapabilityToConnectionCapability(
+                            mDataNetworkControllerUT.getDataConfigManager()
+                                    .networkCapabilityToConnectionCapability(
                                     networkRequest.getHighestPrioritySupportedNetworkCapability()));
                 }
 
                 TrafficDescriptor trafficDescriptor = trafficDescriptorBuilder.build();
-                if (mDataConfigManager.isApnMatchedRequired()) {
+                if (mDataNetworkControllerUT.getDataConfigManager().isApnMatchedRequired()) {
                     if (trafficDescriptor.getDataNetworkName() == null
                             && trafficDescriptor.getOsAppId() == null
                             && trafficDescriptor.getConnectionCapability()
@@ -1136,6 +1134,49 @@ public class DataNetworkControllerTest extends TelephonyTest {
         }).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), anyInt(), anyBoolean(), anyBoolean(),
                 anyBoolean());
+
+        doAnswer(invocation -> {
+            Predicate<DataProfile> candidateFilter =
+                    (Predicate<DataProfile>) invocation.getArguments()[5];
+            if (candidateFilter == null) {
+                return mDataProfileManager.getDataProfileForNetworkRequest(
+                        invocation.getArgument(0), invocation.getArgument(1),
+                        invocation.getArgument(2), invocation.getArgument(3),
+                        invocation.getArgument(4));
+            }
+
+            // If filter is provided, we implement the matching logic with filtering.
+            TelephonyNetworkRequest networkRequest = invocation.getArgument(0);
+            int networkType = invocation.getArgument(1);
+            boolean isNtn = invocation.getArgument(2);
+            boolean isEsim = (boolean) invocation.getArguments()[3];
+            boolean ignorePerm = (boolean) invocation.getArguments()[4];
+
+            if (networkRequest.hasAttribute(
+                    TelephonyNetworkRequest.CAPABILITY_ATTRIBUTE_APN_SETTING)) {
+                for (DataProfile dataProfile : profiles) {
+                    if (!candidateFilter.test(dataProfile)) continue;
+
+                    ApnSetting apnSetting = dataProfile.getApnSetting();
+                    if (apnSetting != null
+                            && networkRequest.canBeSatisfiedBy(dataProfile)
+                            && (apnSetting.getNetworkTypeBitmask() == 0
+                            || (apnSetting.getNetworkTypeBitmask()
+                            & ServiceState.getBitmaskForTech(networkType)) != 0)
+                            && (isEsim == apnSetting.isEsimBootstrapProvisioning())
+                            && ((isNtn && apnSetting.isForInfrastructure(
+                            ApnSetting.INFRASTRUCTURE_SATELLITE))
+                            || (!isNtn && apnSetting.isForInfrastructure(
+                            ApnSetting.INFRASTRUCTURE_CELLULAR)))
+                            && (ignorePerm || !apnSetting.getPermanentFailed())) {
+                        return dataProfile;
+                    }
+                }
+            }
+            return null;
+        }).when(mDataProfileManager).getDataProfileForNetworkRequest(
+                any(TelephonyNetworkRequest.class), anyInt(), anyBoolean(), anyBoolean(),
+                anyBoolean(), any());
 
         doReturn(AccessNetworkConstants.TRANSPORT_TYPE_WWAN).when(mAccessNetworksManager)
                 .getPreferredTransportByNetworkCapability(anyInt());
@@ -1208,6 +1249,31 @@ public class DataNetworkControllerTest extends TelephonyTest {
         logd("DataNetworkControllerTest -Setup!");
     }
 
+    private @NonNull TelephonyNetworkRequest createImsNetworkRequest() {
+        return createNetworkRequestWithPackage(FAKE_MMTEL_PACKAGE,
+                NetworkCapabilities.NET_CAPABILITY_IMS);
+    }
+
+    private @NonNull TelephonyNetworkRequest createNetworkRequestWithPackage(String packageName,
+            Integer... capabilities) {
+        NetworkCapabilities netCaps = new NetworkCapabilities();
+        for (int networkCapability : capabilities) {
+            netCaps.addCapability(networkCapability);
+        }
+        netCaps.maybeMarkCapabilitiesRestricted();
+        netCaps.setRequestorPackageName(packageName);
+
+        NetworkRequest nativeNetworkRequest = new NetworkRequest(netCaps,
+                ConnectivityManager.TYPE_MOBILE, ++mNetworkRequestId, NetworkRequest.Type.REQUEST);
+        return new TelephonyNetworkRequest(nativeNetworkRequest, mPhone, mFeatureFlags);
+    }
+
+    private void verifyNetworkHasCapabilities(int capability) throws Exception {
+        List<DataNetwork> networks = getDataNetworks();
+        assertThat(networks).isNotEmpty();
+        assertThat(networks.get(0).getNetworkCapabilities().hasCapability(capability)).isTrue();
+    }
+
     @After
     public void tearDown() throws Exception {
         logd("tearDown");
@@ -1216,6 +1282,46 @@ public class DataNetworkControllerTest extends TelephonyTest {
         mDataNetworkControllerUT = null;
         mCarrierConfig = null;
         super.tearDown();
+    }
+
+    @Test
+    public void testLoadSystemServices_calledAsynchronously() throws Exception {
+        clearInvocations(mContext);
+
+        mDataNetworkControllerUT = new DataNetworkController(
+                mPhone, Looper.myLooper(), mFeatureFlags);
+
+        // Verify services are NOT fetched synchronously during constructor execution
+        verify(mContext, never()).getSystemService(ImsManager.class);
+        verify(mContext, never()).getSystemService(TelecomManager.class);
+        verify(mContext, never()).getSystemService(NetworkPolicyManager.class);
+
+        processAllMessages();
+
+        // Verify services ARE fetched asynchronously on the handler thread
+        // (Using times(1) since it is already imported in this test file)
+        verify(mContext, times(1)).getSystemService(ImsManager.class);
+        verify(mContext, times(1)).getSystemService(TelecomManager.class);
+        verify(mContext, times(1)).getSystemService(NetworkPolicyManager.class);
+    }
+
+    @Test
+    public void testSystemServicesAreNull_doesNotCrash() throws Exception {
+        doReturn(null).when(mContext).getSystemService(ImsManager.class);
+        doReturn(null).when(mContext).getSystemService(TelecomManager.class);
+        doReturn(null).when(mContext).getSystemService(NetworkPolicyManager.class);
+
+        mDataNetworkControllerUT = new DataNetworkController(
+                mPhone, Looper.myLooper(), mFeatureFlags);
+
+        // Should not throw NPE during onRegisterAllEvents when NetworkPolicyManager is null
+        processAllMessages();
+
+        // Should not throw NPE when TelecomManager is null during network evaluation
+        mDataNetworkControllerUT.isInternetDataAllowed(false);
+
+        doReturn(true).when(mPhone).isInEcm();
+        mDataNetworkControllerUT.isInternetDataAllowed(false);
     }
 
     private @NonNull TelephonyNetworkRequest createNetworkRequest(Integer... capabilities) {
@@ -1466,7 +1572,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
             return null;
         }).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), anyInt(), anyBoolean(), anyBoolean(),
-                anyBoolean());
+                anyBoolean(), any());
 
         // verify the network still connects
         verify(mMockedDataNetworkControllerCallback).onConnectedInternetDataNetworksChanged(any());
@@ -1844,7 +1950,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // Now RAT changes from UMTS to GSM
         doReturn(null).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), eq(TelephonyManager.NETWORK_TYPE_GSM),
-                anyBoolean(), anyBoolean(), anyBoolean());
+                anyBoolean(), anyBoolean(), anyBoolean(), any());
         serviceStateChanged(TelephonyManager.NETWORK_TYPE_GSM,
                 NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
         verifyAllDataDisconnected();
@@ -1858,14 +1964,14 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // Now RAT changes from GSM to UMTS
         doReturn(null).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), eq(TelephonyManager.NETWORK_TYPE_UMTS),
-                anyBoolean(), anyBoolean(), anyBoolean());
+                anyBoolean(), anyBoolean(), anyBoolean(), any());
         serviceStateChanged(TelephonyManager.NETWORK_TYPE_UMTS,
                 NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
         verifyNoConnectedNetworkHasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
 
         doReturn(mGeneralPurposeDataProfile).when(mDataProfileManager)
                 .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class), anyInt(),
-                        anyBoolean(), anyBoolean(), anyBoolean());
+                        anyBoolean(), anyBoolean(), anyBoolean(), any());
         // Now RAT changes from UMTS to LTE
         serviceStateChanged(TelephonyManager.NETWORK_TYPE_LTE,
                 NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
@@ -3735,7 +3841,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
 
         doReturn(mDuplicatedGeneralPurposeDataProfile).when(mDataProfileManager)
                 .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class),
-                anyInt(), anyBoolean(), anyBoolean(), anyBoolean());
+                anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), any());
 
         setSuccessfulSetupDataResponse(mMockedWwanDataServiceManager, 2);
 
@@ -3858,6 +3964,90 @@ public class DataNetworkControllerTest extends TelephonyTest {
 
         // Should not retry again after retry failure
         processAllFutureMessages();
+        verify(mMockedWwanDataServiceManager, times(2)).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+    }
+
+    @Test
+    public void testSetupDataNetworkRetryPreferredApnChanged() throws Exception {
+        doReturn(true).when(mFeatureFlags).cancelObsoleteDataRetryOnApnChange();
+        mDataNetworkControllerUT.getDataRetryManager()
+                .registerCallback(mMockedDataRetryManagerCallback);
+        setFailedSetupDataResponse(mMockedWwanDataServiceManager,
+                DataFailCause.ONLY_IPV4_ALLOWED, 2500 /* mSec */, false);
+        mDataNetworkControllerUT.addNetworkRequest(
+                createNetworkRequest(NetworkCapabilities.NET_CAPABILITY_INTERNET));
+        processAllMessages();
+        verify(mMockedWwanDataServiceManager, times(1)).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+
+        // Mock that preferred APN changed. The candidate profile is now different.
+        doReturn(mGeneralPurposeDataProfileAlternative).when(mDataProfileManager)
+                .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class),
+                        anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), any());
+        doReturn(false).when(mDataProfileManager).areDataProfilesSharingApn(
+                eq(mGeneralPurposeDataProfile), eq(mGeneralPurposeDataProfileAlternative));
+        doReturn(true).when(mDataProfileManager)
+                .isDataProfilePreferred(mGeneralPurposeDataProfileAlternative);
+
+        moveTimeForward(2500);
+        processAllMessages();
+
+        ArgumentCaptor<DataRetryManager.DataSetupRetryEntry> retryEntry =
+                ArgumentCaptor.forClass(DataRetryManager.DataSetupRetryEntry.class);
+        verify(mMockedDataRetryManagerCallback, times(1))
+                .onDataNetworkSetupRetry(retryEntry.capture());
+
+        // Verify the retry was cancelled
+        assertThat(retryEntry.getValue().getState()).isEqualTo(
+                DataRetryManager.DataRetryEntry.RETRY_STATE_CANCELLED);
+
+        // Verify setupDataCall was NOT called again
+        verify(mMockedWwanDataServiceManager, times(1)).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+    }
+
+    @Test
+    public void testSetupDataNetworkRetryPreferredApnChanged_FlagDisabled() throws Exception {
+        doReturn(false).when(mFeatureFlags).cancelObsoleteDataRetryOnApnChange();
+        mDataNetworkControllerUT.getDataRetryManager()
+                .registerCallback(mMockedDataRetryManagerCallback);
+        setFailedSetupDataResponse(mMockedWwanDataServiceManager,
+                DataFailCause.ONLY_IPV4_ALLOWED, 2500 /* mSec */, false);
+        mDataNetworkControllerUT.addNetworkRequest(
+                createNetworkRequest(NetworkCapabilities.NET_CAPABILITY_INTERNET));
+        processAllMessages();
+        verify(mMockedWwanDataServiceManager, times(1)).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
+
+        // Mock that preferred APN changed. The candidate profile is now different.
+        doReturn(mGeneralPurposeDataProfileAlternative).when(mDataProfileManager)
+                .getDataProfileForNetworkRequest(any(TelephonyNetworkRequest.class),
+                        anyInt(), anyBoolean(), anyBoolean(), anyBoolean(), any());
+        doReturn(false).when(mDataProfileManager).areDataProfilesSharingApn(
+                eq(mGeneralPurposeDataProfile), eq(mGeneralPurposeDataProfileAlternative));
+        doReturn(true).when(mDataProfileManager)
+                .isDataProfilePreferred(mGeneralPurposeDataProfileAlternative);
+
+        setSuccessfulSetupDataResponse(mMockedWwanDataServiceManager, 2);
+
+        moveTimeForward(2500);
+        processAllMessages();
+
+        ArgumentCaptor<DataRetryManager.DataSetupRetryEntry> retryEntry =
+                ArgumentCaptor.forClass(DataRetryManager.DataSetupRetryEntry.class);
+        verify(mMockedDataRetryManagerCallback, times(1))
+                .onDataNetworkSetupRetry(retryEntry.capture());
+
+        // Verify the retry was NOT cancelled
+        assertThat(retryEntry.getValue().getState()).isNotEqualTo(
+                DataRetryManager.DataRetryEntry.RETRY_STATE_CANCELLED);
+
+        // Verify setupDataCall WAS called again (with alternative profile)
         verify(mMockedWwanDataServiceManager, times(2)).setupDataCall(anyInt(),
                 any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
                 any(), any(), anyBoolean(), any(Message.class));
@@ -4114,6 +4304,25 @@ public class DataNetworkControllerTest extends TelephonyTest {
         // But DNC should re-evaluate unsatisfied request and setup IMS again.
         verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS,
                 NetworkCapabilities.NET_CAPABILITY_MMTEL);
+    }
+
+    @Test
+    public void testTacChangesWhenUnthrottleOnTacDisabled_doesNotInjectRedundantSetup()
+            throws Exception {
+        doReturn(false).when(mDataConfigManager).shouldResetDataThrottlingWhenTacChanges();
+
+        testSetupDataNetworkNetworkSuggestedRetryTimerDataThrottled();
+        processAllFutureMessages();
+
+        clearInvocations(mMockedWwanDataServiceManager);
+
+        logd("Sending TAC_CHANGED event when unthrottle on TAC is false");
+        mDataNetworkControllerUT.obtainMessage(25/*EVENT_TAC_CHANGED*/).sendToTarget();
+        processAllFutureMessages();
+
+        verify(mMockedWwanDataServiceManager, never()).setupDataCall(anyInt(),
+                any(DataProfile.class), anyBoolean(), anyBoolean(), anyInt(), any(), anyInt(),
+                any(), any(), anyBoolean(), any(Message.class));
     }
 
     @Test
@@ -6611,7 +6820,6 @@ public class DataNetworkControllerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testIntentionalCidReuse() throws Exception {
         // 1. Set up the initial NET_CAPABILITY_PRIORITIZE_BANDWIDTH network.
         mDataNetworkControllerUT.addNetworkRequest(new TelephonyNetworkRequest(
@@ -6768,7 +6976,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
 
             TrafficDescriptor td = new TrafficDescriptor.Builder()
                     .setConnectionCapability(newSliceId)
-                    .setOsAppId(osAppId.getBytes()) // <--- ADD THIS
+                    .setOsAppId(osAppId.getBytes())
                     .build();
 
             return new DataProfile.Builder()
@@ -6781,7 +6989,7 @@ public class DataNetworkControllerTest extends TelephonyTest {
                     .build();
         }).when(mDataProfileManager).getDataProfileForNetworkRequest(
                 any(TelephonyNetworkRequest.class), anyInt(),
-                anyBoolean(), anyBoolean(), anyBoolean());
+                anyBoolean(), anyBoolean(), anyBoolean(), any());
 
 
         // 5. Trigger the Dynamic Update Event
@@ -6813,5 +7021,366 @@ public class DataNetworkControllerTest extends TelephonyTest {
         assertThat(currentNetworks).hasSize(1);
         assertThat(currentNetworks.get(0).isConnected()).isTrue();
         assertThat(currentNetworks.get(0)).isNotEqualTo(initialNetwork);
+    }
+
+    @Test
+    public void testGracefulTearDown_SimRemoval_ImsRegistered() throws Exception {
+        // Setup IMS network
+        TelephonyNetworkRequest imsRequest = createImsNetworkRequest();
+        mDataNetworkControllerUT.addNetworkRequest(imsRequest);
+        processAllMessages();
+
+        verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        // IMS registered
+        setImsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // 1. SIM removed (Subscription changed)
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+        mDataNetworkControllerUT.obtainMessage(15/*EVENT_SUBSCRIPTION_CHANGED*/).sendToTarget();
+        processAllMessages();
+
+        // 2. Sim state changed to ABSENT. This triggers re-evaluation and graceful teardown.
+        mDataNetworkControllerUT.obtainMessage(9/*EVENT_SIM_STATE_CHANGED*/,
+                TelephonyManager.SIM_STATE_ABSENT, 0).sendToTarget();
+        processAllMessages();
+        processAllMessages();
+
+        // Network should enter DisconnectingState (waiting for dereg)
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // IMS deregistered (both MMTEL and RCS)
+        setImsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // Now network should be torn down
+        verifyAllDataDisconnected();
+    }
+
+    @Test
+    public void testGracefulTearDown_SimRemoval_MultiImsFeatures() throws Exception {
+        // Setup IMS network with MMTEL and RCS
+        TelephonyNetworkRequest imsRequest = createImsNetworkRequest();
+        TelephonyNetworkRequest rcsRequest = createNetworkRequestWithPackage(FAKE_RCS_PACKAGE,
+                NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        mDataNetworkControllerUT.addNetworkRequest(imsRequest);
+        mDataNetworkControllerUT.addNetworkRequest(rcsRequest);
+        processAllMessages();
+
+        verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        // IMS registered (both MMTEL and RCS)
+        setImsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // 1. SIM removed
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+        mDataNetworkControllerUT.obtainMessage(15/*EVENT_SUBSCRIPTION_CHANGED*/).sendToTarget();
+        processAllMessages();
+
+        // 2. Sim state changed
+        mDataNetworkControllerUT.obtainMessage(9/*EVENT_SIM_STATE_CHANGED*/,
+                TelephonyManager.SIM_STATE_ABSENT, 0).sendToTarget();
+        processAllMessages();
+        processAllMessages();
+        processAllMessages();
+
+        // Network should enter DisconnectingState
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // MMTEL deregistered
+        setImsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+        processAllMessages();
+
+        // Network should still be there because RCS is still registered
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // RCS deregistered
+        setRcsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+        processAllMessages();
+
+        // Now network should be torn down
+        verifyAllDataDisconnected();
+    }
+
+    @Test
+    public void testGracefulTearDown_SimRemoval_Timeout() throws Exception {
+        // Setup IMS network
+        mDataNetworkControllerUT.addNetworkRequest(createImsNetworkRequest());
+        processAllMessages();
+
+        verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        // IMS registered
+        setImsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // 1. SIM removed
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+        mDataNetworkControllerUT.obtainMessage(15/*EVENT_SUBSCRIPTION_CHANGED*/).sendToTarget();
+        processAllMessages();
+
+        // 2. Sim state changed
+        mDataNetworkControllerUT.obtainMessage(9/*EVENT_SIM_STATE_CHANGED*/,
+                TelephonyManager.SIM_STATE_ABSENT, 0).sendToTarget();
+        processAllMessages();
+        processAllMessages();
+        processAllMessages();
+
+        // Network should enter DisconnectingState
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // Wait for timeout (default 3 seconds)
+        moveTimeForward(5000);
+        processAllMessages();
+        processAllMessages();
+
+        // Network should be torn down after timeout
+        verifyAllDataDisconnected();
+    }
+
+    @Test
+    public void testSimSwap_WaitDeregistration_Cleanup() throws Exception {
+        // Setup IMS network with sub 1
+        mDataNetworkControllerUT.addNetworkRequest(createImsNetworkRequest());
+        processAllMessages();
+        verifyConnectedNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        // IMS registered
+        setImsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(true, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+
+        // 1. SIM swapped: sub 1 -> sub 2
+        doReturn(2).when(mPhone).getSubId();
+        mDataNetworkControllerUT.obtainMessage(15/*EVENT_SUBSCRIPTION_CHANGED*/).sendToTarget();
+        processAllMessages();
+
+        // 2. Sim state changed (Triggers evaluation)
+        mDataNetworkControllerUT.obtainMessage(9/*EVENT_SIM_STATE_CHANGED*/,
+                TelephonyManager.SIM_STATE_ABSENT, 0).sendToTarget();
+        processAllMessages();
+        processAllMessages();
+        processAllMessages();
+
+        // Should still be waiting for sub 1 deregistration, network entering disconnecting
+        verifyNetworkHasCapabilities(NetworkCapabilities.NET_CAPABILITY_IMS);
+        assertThat(getDataNetworks().get(0).isDisconnecting()).isTrue();
+
+        // Sub 1 deregistered
+        setImsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        setRcsRegistered(false, ImsRegistrationImplBase.REGISTRATION_TECH_LTE);
+        processAllMessages();
+        processAllMessages();
+
+        // Now it should be torn down
+        verifyAllDataDisconnected();
+    }
+
+    @Test
+    public void testDataNetworkTearDownRequested_DdsSwitch() throws Exception {
+        ServiceState ss = new ServiceState();
+        ss.addNetworkRegistrationInfo(new NetworkRegistrationInfo.Builder()
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_LTE)
+                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                .build());
+        doReturn(ss).when(mSST).getServiceState();
+        doReturn(0).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        mDataNetworkControllerUT.addNetworkRequest(createNetworkRequest(
+                NetworkCapabilities.NET_CAPABILITY_INTERNET));
+        processAllMessages();
+
+        DataNetwork dataNetwork = getDataNetworks().get(0);
+        assertThat(dataNetwork.getAttachedNetworkRequestList()).hasSize(1);
+
+        // Switch DDS
+        doReturn(mPhone.getPhoneId() + 1).when(mPhoneSwitcher).getPreferredDataPhoneId();
+
+        // This should trigger detach and then onTearDownRequested callback
+        mDataNetworkControllerUT.removeNetworkRequest(
+                dataNetwork.getAttachedNetworkRequestList().get(0));
+        processAllMessages();
+
+        // Verify that tearDownGracefully was called (which eventually leads to deactivating
+        // data call)
+        verify(mMockedWwanDataServiceManager).deactivateDataCall(anyInt(),
+                eq(DataService.REQUEST_REASON_NORMAL), any(Message.class));
+    }
+
+    @Test
+    public void testHandoverFailure_retryEntryRequestListNotCleared() throws Exception {
+        mDataNetworkControllerUT.getDataRetryManager()
+                .registerCallback(mMockedDataRetryManagerCallback);
+        testSetupDataNetwork();
+
+        DataNetwork dataNetwork = getDataNetworks().get(0);
+        NetworkRequestList originalList = new NetworkRequestList(
+                dataNetwork.getAttachedNetworkRequestList());
+        assertThat(originalList).isNotEmpty();
+
+        // Simulate handover failure with a delay
+        doAnswer(invocation -> {
+            final Message msg = (Message) invocation.getArguments()[10];
+            DataCallResponse response = new DataCallResponse.Builder()
+                    .setCause(DataFailCause.HANDOVER_FAILED)
+                    .setRetryDurationMillis(100)
+                    .setHandoverFailureMode(
+                            DataCallResponse.HANDOVER_FAILURE_MODE_NO_FALLBACK_RETRY_SETUP_NORMAL)
+                    .build();
+            msg.getData().putParcelable("data_call_response", response);
+            msg.arg1 = DataServiceCallback.RESULT_SUCCESS;
+            msg.getTarget().sendMessage(msg);
+            return null;
+        }).when(mMockedWlanDataServiceManager).setupDataCall(anyInt(), any(DataProfile.class),
+                anyBoolean(), anyBoolean(), eq(DataService.REQUEST_REASON_HANDOVER), any(),
+                anyInt(), any(), any(), anyBoolean(), any(Message.class));
+
+        updateTransport(NetworkCapabilities.NET_CAPABILITY_INTERNET,
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN);
+
+        // This schedules the retry and also calls tearDownGracefully
+        processAllMessages();
+
+        // Clear the original list in data network (simulate teardown reference sharing issue)
+        Field field = DataNetwork.class.getDeclaredField("mAttachedNetworkRequestList");
+        field.setAccessible(true);
+        ((NetworkRequestList) field.get(dataNetwork)).clear();
+
+        // Verify that the list in data network is cleared
+        assertThat(dataNetwork.getAttachedNetworkRequestList()).isEmpty();
+
+        // Now move time forward to trigger the retry callback
+        moveTimeForward(100);
+        processAllMessages();
+
+        // Capture the retry entry
+        ArgumentCaptor<DataRetryManager.DataSetupRetryEntry> retryEntryCaptor =
+                ArgumentCaptor.forClass(DataRetryManager.DataSetupRetryEntry.class);
+        verify(mMockedDataRetryManagerCallback).onDataNetworkSetupRetry(retryEntryCaptor.capture());
+
+        DataRetryManager.DataSetupRetryEntry retryEntry = retryEntryCaptor.getValue();
+
+        // Verify that the captured list in retryEntry is NOT cleared
+        assertThat(retryEntry.networkRequestList).containsExactlyElementsIn(originalList);
+        assertThat(retryEntry.networkRequestList).isNotEmpty();
+    }
+
+    @Test
+    public void testDataSetupFallbackToNextApnWhenBestApnIsThrottled() throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreNetworkSuggestedRetryFallback();
+
+        // 1. Replace the internal DataRetryManager with a spy so we can safely mock throttling
+        // without affecting other internal initializations.
+        DataRetryManager spyRetryManager = org.mockito.Mockito.spy(
+                                            mDataNetworkControllerUT.getDataRetryManager());
+        try {
+            replaceInstance(DataNetworkController.class,
+                            "mDataRetryManager", mDataNetworkControllerUT, spyRetryManager);
+        } catch (Exception e) {
+            java.lang.reflect.Field field =
+                            DataNetworkController.class.getDeclaredField("mDataRetryManager");
+            field.setAccessible(true);
+            field.set(mDataNetworkControllerUT, spyRetryManager);
+        }
+
+        // 2. Mock throttling so that ONLY the primary profile (ID 2163) is throttled.
+        doAnswer(inv -> {
+            DataProfile dp = inv.getArgument(0);
+            return dp != null && dp.getApnSetting() != null && dp.getApnSetting().getId() == 2163;
+        }).when(spyRetryManager).isDataProfileThrottled(any(), anyInt());
+
+        doAnswer(inv -> {
+            DataProfile dp = inv.getArgument(0);
+            return dp != null && dp.getApnSetting() != null && dp.getApnSetting().getId() == 2163;
+        }).when(spyRetryManager).isDataProfileThrottledByIgnoredCauses(any(), anyInt());
+
+        // 3. Override DataProfileManager to return the fallback profile WITH a
+        // valid TrafficDescriptor. A valid TrafficDescriptor is required for the simulated
+        // modem to accept the connection.
+        doAnswer(inv -> {
+            Predicate<DataProfile> candidateFilter = inv.getArgument(5);
+            if (candidateFilter != null && !candidateFilter.test(mGeneralPurposeDataProfile)) {
+                return new DataProfile.Builder()
+                        .setApnSetting(mDuplicatedGeneralPurposeDataProfile.getApnSetting())
+                        .setTrafficDescriptor(mGeneralPurposeDataProfile.getTrafficDescriptor())
+                        .build();
+            }
+            return mGeneralPurposeDataProfile;
+        }).when(mDataProfileManager).getDataProfileForNetworkRequest(
+                any(TelephonyNetworkRequest.class), anyInt(), anyBoolean(), anyBoolean(),
+                anyBoolean(), any());
+
+        // 4. Tear down existing networks that were auto-connected in setUp() to ensure
+        // a clean slate.
+        for (DataNetwork dn : getDataNetworks()) {
+            dn.tearDown(DataNetwork.TEAR_DOWN_REASON_CONNECTIVITY_SERVICE_UNWANTED);
+        }
+        processAllMessages();
+
+        // 5. Request INTERNET. The primary profile is throttled, so it falls back
+        // to the alternative.
+        TelephonyNetworkRequest tnr = createNetworkRequest(
+                                                NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        mDataNetworkControllerUT.addNetworkRequest(tnr);
+        processAllMessages();
+
+        // 6. Verify the network connected successfully and uses the fallback APN ID.
+        assertThat(getDataNetworks()).hasSize(1);
+        assertThat(getDataNetworks().get(0).getDataProfile().getApnSetting().getId())
+                .isEqualTo(mDuplicatedGeneralPurposeDataProfile.getApnSetting().getId());
+    }
+
+    @Test
+    public void testDataSetupNoFallbackForImsWhenBestApnIsThrottled() throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreNetworkSuggestedRetryFallback();
+
+        // 1. Replace the internal DataRetryManager with a spy
+        DataRetryManager spyRetryManager = org.mockito.Mockito.spy(
+                                              mDataNetworkControllerUT.getDataRetryManager());
+        try {
+            replaceInstance(DataNetworkController.class,
+                              "mDataRetryManager", mDataNetworkControllerUT, spyRetryManager);
+        } catch (Exception e) {
+            java.lang.reflect.Field field =
+                            DataNetworkController.class.getDeclaredField("mDataRetryManager");
+            field.setAccessible(true);
+            field.set(mDataNetworkControllerUT, spyRetryManager);
+        }
+
+        // 2. Throttle everything so no profile is deemed available
+        doReturn(true).when(spyRetryManager).isDataProfileThrottled(any(), anyInt());
+
+        // 3. Tear down existing networks to ensure a clean slate
+        for (DataNetwork dn : getDataNetworks()) {
+            dn.tearDown(DataNetwork.TEAR_DOWN_REASON_CONNECTIVITY_SERVICE_UNWANTED);
+        }
+        processAllMessages();
+
+        // 4. Request IMS explicitly
+        mDataNetworkControllerUT.addNetworkRequest(
+                createNetworkRequest(NetworkCapabilities.NET_CAPABILITY_IMS));
+        processAllMessages();
+
+        // 5. Verify: IMS should NOT be connected because it hit DATA_THROTTLED
+        // and proactive fallback is exclusively for INTERNET requests.
+        boolean hasIms = getDataNetworks().stream()
+                .anyMatch(dn -> dn.getNetworkCapabilities()
+                                .hasCapability(NetworkCapabilities.NET_CAPABILITY_IMS));
+        assertThat(hasIms).isFalse();
     }
 }

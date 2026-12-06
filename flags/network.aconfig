@@ -40,6 +40,18 @@ flag {
     }
 }
 
+# OWNER=nharold TARGET=26Q4
+flag {
+    name: "request_signal_strength"
+    is_exported: true
+    namespace: "telephony"
+    description: "Allows a caller to request an update to signal strength"
+    bug: "462757459"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
 # OWNER=jhyoon TARGET=26Q2
 flag {
     name: "get_service_state_for_slot"
@@ -66,17 +78,6 @@ flag {
 
 # OWNER=yomna TARGET=26Q2
 flag {
-    name: "key_carrier_2g_toggle"
-    namespace: "telephony"
-    description: "Guard carrier key API KEY_CARRIER_DEFAULT_2G_PROTECTION_ENABLED_BOOL"
-    bug: "411183432"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=yomna TARGET=26Q2
-flag {
     name: "drb_security_transparency"
     is_exported: true
     namespace: "telephony"
@@ -98,3 +99,69 @@ flag {
     }
 }
 
+# OWNER=yomna TARGET=26Q3
+flag {
+    name: "key_2g_toggle_emergency"
+    namespace: "telephony"
+    description: "Guard new emergency fallback fixed related to 2G toggle"
+    bug: "411183432"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=yadavabhinav TARGET=26Q4
+flag {
+    name: "customize_lte_plus_icon"
+    namespace: "telephony"
+    description: "Allow carrier to customize whether to always show LTE+ icon when in LTE network."
+    bug: "376470641"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
+# OWNER=talreja TARGET=26Q4
+flag {
+    name: "key_enable_cellular_security_api"
+    is_exported: true
+    namespace: "telephony"
+    description: "Guard for integrating a new API to exchange cellular security data."
+    bug: "481746728"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
+# OWNER=arunrajms TARGET=26Q4
+flag {
+    name: "poll_signal_strength_on_wake"
+    namespace: "telephony"
+    description: "Poll signal strength when device leaves idle state to ensure signal bars are updated."
+    bug: "504867959"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=melhuishj TARGET=27Q1
+flag {
+    name: "return_signal_strength_copy"
+    namespace: "telephony"
+    description: "Return a copy of SignalStrength from SignalStrengthController to avoid unexpected data mutations."
+    bug: "540920817"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=sangyun TARGET=26Q4
+flag {
+    name: "use_slot_default_network_type"
+    namespace: "telephony"
+    description: "Calculate default allowed network types per slot using TelephonyProperties."
+    bug: "546223739"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}

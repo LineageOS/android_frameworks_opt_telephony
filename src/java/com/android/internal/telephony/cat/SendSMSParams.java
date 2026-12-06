@@ -23,7 +23,7 @@ public class SendSMSParams extends CommandParams {
     TextMessage mTextSmsMsg;
     TextMessage mDestAddress;
     DisplayTextParams mDisplayText;
-    @Nullable byte[] mRawTpdu;
+    @Nullable public byte[] mRawTpdu;
     @Nullable String mSmscAddress;
 
     public SendSMSParams(CommandDetails cmdDet, TextMessage textMsg, TextMessage destAddress,

@@ -51,6 +51,9 @@ import com.android.internal.telephony.IWwanSelectorCallback;
 import com.android.internal.telephony.IWwanSelectorResultCallback;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.data.AccessNetworksManager.QualifiedNetworks;
+import com.android.internal.telephony.emergency.EmergencyStateTracker;
+import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.FeatureFlagsImpl;
 import com.android.internal.telephony.util.TelephonyUtils;
 
 import java.io.PrintWriter;
@@ -259,6 +262,12 @@ public class DomainSelectionConnection {
                     if (DBG) logd("EVENT_EMERGENCY_NETWORK_SCAN_RESULT result=" + regResult);
                     synchronized (mLock) {
                         clearState(STATUS_WAIT_SCAN_RESULT);
+                        if (mFeatureFlags.updateEmergencyRegistrationResultWithScanResults()
+                                && ar.exception == null && regResult != null) {
+                            EmergencyStateTracker.getInstance()
+                                    .updateEmergencyRegistrationResult(regResult);
+                        }
+
                         if (mResultCallback != null) {
                             try {
                                 mResultCallback.onComplete(regResult);
@@ -375,6 +384,7 @@ public class DomainSelectionConnection {
 
     private boolean mIsTestMode = false;
 
+    private @NonNull FeatureFlags mFeatureFlags = new FeatureFlagsImpl();
     private int mDisconnectCause = DisconnectCause.NOT_VALID;
     private int mPreciseDisconnectCause = PreciseDisconnectCause.NOT_VALID;
     private String mReasonMessage = null;
@@ -791,7 +801,7 @@ public class DomainSelectionConnection {
 
             if (mHandler != null) {
                 Message msg = mHandler.obtainMessage(EVENT_EMERGENCY_NETWORK_SCAN_RESULT,
-                        new AsyncResult(null, result, null));
+                        new AsyncResult(null, result, new CommandException(error)));
                 msg.sendToTarget();
             }
         }
@@ -860,6 +870,16 @@ public class DomainSelectionConnection {
     @VisibleForTesting
     public void setTestMode(boolean testMode) {
         mIsTestMode = testMode;
+    }
+
+    /**
+     * Set the feature flags.
+     *
+     * @param featureFlags The feature flags.
+     */
+    @VisibleForTesting
+    public void setFeatureFlags(@NonNull FeatureFlags featureFlags) {
+        mFeatureFlags = featureFlags;
     }
 
     /**

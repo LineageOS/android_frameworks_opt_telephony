@@ -18,7 +18,6 @@ package com.android.internal.telephony;
 
 import static android.telephony.NetworkRegistrationInfo.DOMAIN_PS;
 import static android.telephony.TelephonyManager.ACTION_2G_DISABLED_BY_CARRIER;
-import static android.telephony.TelephonyManager.EXTRA_SUBSCRIPTION_ID;
 
 import static com.android.internal.telephony.CommandException.Error.GENERIC_FAILURE;
 import static com.android.internal.telephony.CommandException.Error.SIM_BUSY;
@@ -70,9 +69,11 @@ import android.provider.Telephony;
 import android.sysprop.TelephonyProperties;
 import android.telecom.TelecomManager;
 import android.telecom.VideoProfile;
+import android.telephony.AccessNetworkConstants;
 import android.telephony.AccessNetworkConstants.TransportType;
 import android.telephony.Annotation.DataActivityType;
 import android.telephony.Annotation.RadioPowerState;
+import android.telephony.AnomalyReporter;
 import android.telephony.BarringInfo;
 import android.telephony.CarrierConfigManager;
 import android.telephony.CellBroadcastIdRange;
@@ -80,6 +81,7 @@ import android.telephony.CellIdentity;
 import android.telephony.CellularIdentifierDisclosure;
 import android.telephony.ImsiEncryptionInfo;
 import android.telephony.LinkCapacityEstimate;
+import android.telephony.NetworkRegistrationInfo;
 import android.telephony.NetworkScanRequest;
 import android.telephony.NetworkSecurityEvent;
 import android.telephony.PhoneNumberUtils;
@@ -107,7 +109,6 @@ import com.android.internal.telephony.domainselection.DomainSelectionResolver;
 import com.android.internal.telephony.emergency.EmergencyNumberTracker;
 import com.android.internal.telephony.emergency.EmergencyStateTracker;
 import com.android.internal.telephony.flags.FeatureFlags;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.gsm.GsmMmiCode;
 import com.android.internal.telephony.gsm.SsData;
 import com.android.internal.telephony.imsphone.ImsPhone;
@@ -145,6 +146,7 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 
 /**
@@ -231,6 +233,9 @@ public class GsmCdmaPhone extends Phone {
     private final RegistrantList mVolteSilentRedialRegistrants = new RegistrantList();
     private DialArgs mDialArgs = null;
     private final RegistrantList mEmergencyDomainSelectedRegistrants = new RegistrantList();
+    private static final UUID UUID_INVALID_IMEI_DETECTED =
+            UUID.fromString("0400874e-5c46-444f-83f5-62d4e9c78759");
+
     private String mImei;
     private String mImeiSv;
     private String mVmNumber;
@@ -399,6 +404,12 @@ public class GsmCdmaPhone extends Phone {
             public void onUiccApplicationsEnabledChanged(int subId) {
                 reapplyUiccAppsEnablementIfNeeded(ENABLE_UICC_APPS_MAX_RETRIES);
             }
+            @Override
+            public void onSubscriptionChanged(int subId) {
+                if (SubscriptionManager.isValidSubscriptionId(subId) && subId == getSubId()) {
+                    loadAllowedNetworksFromSubscriptionDatabase();
+                }
+            }
         });
 
         mLinkBandwidthEstimator = mTelephonyComponentFactory
@@ -530,9 +541,7 @@ public class GsmCdmaPhone extends Phone {
         filter.addAction(TelecomManager.ACTION_CURRENT_TTY_MODE_CHANGED);
         filter.addAction(TelecomManager.ACTION_TTY_PREFERRED_MODE_CHANGED);
         filter.addAction(TelephonyManager.ACTION_SIM_APPLICATION_STATE_CHANGED);
-        if (mFeatureFlags.allowedServices()) {
-            filter.addAction(TelephonyManager.ACTION_SIM_CARD_STATE_CHANGED);
-        }
+        filter.addAction(TelephonyManager.ACTION_SIM_CARD_STATE_CHANGED);
         mContext.registerReceiver(mBroadcastReceiver, filter,
                 android.Manifest.permission.MODIFY_PHONE_STATE, null, Context.RECEIVER_EXPORTED);
 
@@ -969,11 +978,13 @@ public class GsmCdmaPhone extends Phone {
         // in PhoneInterfaceManager.answerRingingCallInternal() could not get the correct ringing
         // call from CallManager. So we check the ringing call state of imsPhone first as
         // accpetCall() does.
-        if ( imsPhone != null && imsPhone.getRingingCall().isRinging()) {
+        if (imsPhone != null && imsPhone.getRingingCall() != null
+                && imsPhone.getRingingCall().isRinging()) {
             return imsPhone.getRingingCall();
         }
         //It returns the ringing connections which during SRVCC handover
-        if (!mCT.mRingingCall.isRinging()
+        if (mCT.mRingingCall != null
+                && !mCT.mRingingCall.isRinging()
                 && mCT.getRingingHandoverConnection() != null
                 && mCT.getRingingHandoverConnection().getCall() != null
                 && mCT.getRingingHandoverConnection().getCall().isRinging()) {
@@ -1178,17 +1189,27 @@ public class GsmCdmaPhone extends Phone {
     @Override
     public boolean handleInCallMmiCommands(String dialString) throws CallStateException {
         Phone imsPhone = mImsPhone;
-        if (imsPhone != null
-                && imsPhone.getServiceState().getState() == ServiceState.STATE_IN_SERVICE) {
-            return imsPhone.handleInCallMmiCommands(dialString);
-        }
+        if (!mFeatureFlags.ignoreIncallMmiForEmergency()) {
+            if (imsPhone != null
+                    && imsPhone.getServiceState().getState() == ServiceState.STATE_IN_SERVICE) {
+                return imsPhone.handleInCallMmiCommands(dialString);
+            }
 
-        if (!isInCall()) {
-            return false;
-        }
+            if (!isInCall()) {
+                return false;
+            }
 
-        if (TextUtils.isEmpty(dialString)) {
-            return false;
+            if (TextUtils.isEmpty(dialString)) {
+                return false;
+            }
+        } else {
+            if (imsPhone != null && imsPhone.handleInCallMmiCommands(dialString)) {
+                return true;
+            }
+
+            if (!isDialStringInCallMmiCode(dialString)) {
+                return false;
+            }
         }
 
         boolean result = false;
@@ -1223,9 +1244,16 @@ public class GsmCdmaPhone extends Phone {
     public boolean isInCall() {
         if (!hasCalling()) return false;
 
-        GsmCdmaCall.State foregroundCallState = getForegroundCall().getState();
-        GsmCdmaCall.State backgroundCallState = getBackgroundCall().getState();
-        GsmCdmaCall.State ringingCallState = getRingingCall().getState();
+        Call foregroundCall = getForegroundCall();
+        Call backgroundCall = getBackgroundCall();
+        Call ringingCall = getRingingCall();
+
+        Call.State foregroundCallState = (foregroundCall != null)
+                ? foregroundCall.getState() : Call.State.IDLE;
+        Call.State backgroundCallState = (backgroundCall != null)
+                ? backgroundCall.getState() : Call.State.IDLE;
+        Call.State ringingCallState = (ringingCall != null)
+                ? ringingCall.getState() : Call.State.IDLE;
 
        return (foregroundCallState.isAlive() ||
                 backgroundCallState.isAlive() ||
@@ -1401,7 +1429,7 @@ public class GsmCdmaPhone extends Phone {
 
         // Perform FDN check for non-emergency calls - shouldn't dial if number is blocked by FDN
         if (!isEmergency
-                && (!Flags.supportStkCommandUssdAndCall() || !dialArgs.skipFdnCheck)
+                && !dialArgs.skipFdnCheck
                 && FdnUtils.isNumberBlockedByFDN(mPhoneId, dialString, getCountryIso())) {
             throw new CallStateException(CallStateException.ERROR_FDN_BLOCKED,
                     "cannot dial number blocked by FDN");
@@ -1458,13 +1486,32 @@ public class GsmCdmaPhone extends Phone {
                 CallStateException.ERROR_POWER_OFF,
                 "cannot dial voice call in airplane mode");
         }
+
+        boolean isPsOnlyTech = false;
+        if (mSST != null) {
+            // Check if the fix flag is enabled
+            if (mFeatureFlags.fixCsFallbackSsOnVowifi()) {
+                NetworkRegistrationInfo wwanPsNri = mSST.mSS.getNetworkRegistrationInfo(
+                        NetworkRegistrationInfo.DOMAIN_PS,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
+
+                boolean isWwanPsInService = wwanPsNri != null && wwanPsNri.isInService();
+                if (isWwanPsInService) {
+                    int wwanDataRat = wwanPsNri.getAccessNetworkTechnology();
+                    int wwanRilRat = ServiceState.networkTypeToRilRadioTechnology(wwanDataRat);
+                    isPsOnlyTech = ServiceState.isPsOnlyTech(wwanRilRat);
+                }
+            } else {
+                // Fallback to the old logic if the flag is disabled
+                isPsOnlyTech = mSST.mSS.getDataRegistrationState() == ServiceState.STATE_IN_SERVICE
+                        && ServiceState.isPsOnlyTech(mSST.mSS.getRilDataRadioTechnology());
+            }
+        }
         // Check for service before placing non emergency CS voice call.
         // Allow dial only if either CS is camped on any RAT (or) PS is in LTE/NR service.
         if (mSST != null
                 && mSST.mSS.getState() == ServiceState.STATE_OUT_OF_SERVICE /* CS out of service */
-                && !(mSST.mSS.getDataRegistrationState() == ServiceState.STATE_IN_SERVICE
-                && ServiceState.isPsOnlyTech(
-                        mSST.mSS.getRilDataRadioTechnology())) /* PS not in LTE/NR */
+                && !isPsOnlyTech /* PS not in LTE/NR */
                 && !VideoProfile.isVideo(dialArgs.videoState) /* voice call */
                 && !isEmergency /* non-emergency call */
                 /* If config_allow_ussd_over_ims is false, USSD is sent over the CS pipe instead */
@@ -1540,12 +1587,20 @@ public class GsmCdmaPhone extends Phone {
 
         // If not emergency number, handle in-call MMI first if applicable
         if (!dialArgs.isEmergency && wrappedCallback == null) {
-            if (mFeatureFlags.ignoreIncallMmiForEmergency() && isInEmergencyCall()) {
-                logd("dialInternal: ignore InCall MMI command during emergency call");
-                return null;
-            }
-            if (handleInCallMmiCommands(newDialString)) {
-                return null;
+            if (mFeatureFlags.ignoreIncallMmiForEmergency()) {
+                if (isInCallMmiCode(newDialString)) {
+                    if (isInEmergencyCall()) {
+                        logd("dialInternal: ignore InCall MMI command during emergency call");
+                        return null;
+                    }
+                    if (handleInCallMmiCommands(newDialString)) {
+                        return null;
+                    }
+                }
+            } else {
+                if (handleInCallMmiCommands(newDialString)) {
+                    return null;
+                }
             }
         }
 
@@ -1554,6 +1609,12 @@ public class GsmCdmaPhone extends Phone {
         GsmMmiCode mmi = GsmMmiCode.newFromDialString(networkPortion, this,
                 mUiccApplication.get(), wrappedCallback);
         if (DBG) logd("dialInternal: dialing w/ mmi '" + mmi + "'...");
+
+        if (wrappedCallback != null && (mmi == null || mmi.isTemporaryModeCLIR())) {
+            sendUssdResponse(dialString, null, TelephonyManager.USSD_RETURN_FAILURE,
+                    wrappedCallback);
+            return null;
+        }
 
         if (mmi == null) {
             return mCT.dialGsm(newDialString, dialArgs);
@@ -1598,6 +1659,11 @@ public class GsmCdmaPhone extends Phone {
 
     @Override
     public boolean handleUssdRequest(String ussdRequest, ResultReceiver wrappedCallback) {
+        if (wrappedCallback == null) {
+            logd("handleUssdRequest: wrappedCallback is null");
+            return false;
+        }
+
         if (mPendingMMIs.size() > 0) {
             //todo: replace the generic failure with specific error code.
             sendUssdResponse(ussdRequest, null, TelephonyManager.USSD_RETURN_FAILURE,
@@ -2160,11 +2226,13 @@ public class GsmCdmaPhone extends Phone {
 
     /** Only called on the handler thread. */
     private void updateCarrierN1ModeSupported(@NonNull PersistableBundle b) {
-        if (!CarrierConfigManager.isConfigForIdentifiedCarrier(b)) return;
+        if (!CarrierConfigManager.isConfigForIdentifiedCarrier(b)
+                || getIccCard().getState() != IccCardConstants.State.LOADED) {
+            return;
+        }
 
         final int[] supportedNrModes = b.getIntArray(
                 CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY);
-
 
         if (ArrayUtils.contains(
                 supportedNrModes,
@@ -2793,6 +2861,7 @@ public class GsmCdmaPhone extends Phone {
                     mImei = respId[0];
                     mImeiSv = respId[1];
                 }
+                sanitizeImei();
                 mEsn  =  respId[2];
                 mMeid =  respId[3];
                 // some modems return all 0's instead of null/empty string when MEID is unavailable
@@ -2887,7 +2956,7 @@ public class GsmCdmaPhone extends Phone {
                 }
                 loadAllowedNetworksFromSubscriptionDatabase();
 
-                if (b != null && mFeatureFlags.keyCarrier2gToggle()) {
+                if (b != null) {
                     updateDefaultEnable2gSettings(b);
                 }
                 // Obtain new radio capabilities from the modem, since some are SIM-dependent
@@ -3335,6 +3404,13 @@ public class GsmCdmaPhone extends Phone {
                     loge("Failed to execute setAllowedNetworkTypesForReason:" + ar.exception);
                 }
                 break;
+            case EVENT_TIMEOUT_EMERGENCY_CALLS:
+                logd("EVENT_TIMEOUT_EMERGENCY_CALLS");
+                mUse2gForEmergencyCalls = false;
+                if (mIsAllowedNetworkTypesLoadedFromDb) {
+                    disable2gNetworkType(null);
+                }
+                break;
 
             default:
                 super.handleMessage(msg);
@@ -3358,6 +3434,26 @@ public class GsmCdmaPhone extends Phone {
         return (ar == null || ar.exception == null);
     }
 
+    private void sanitizeImei() {
+        if (TextUtils.isEmpty(mImei)) return;
+
+        boolean allZeros = true;
+        for (int i = 0; i < mImei.length(); i++) {
+            if (mImei.charAt(i) != '0') {
+                allZeros = false;
+                break;
+            }
+        }
+
+        if (allZeros) {
+            loge("Invalid IMEI detected (all zeros). Nulling out.");
+            mImei = null;
+            mImeiSv = null;
+            mImeiType = IMEI_TYPE_UNKNOWN;
+            AnomalyReporter.reportAnomaly(UUID_INVALID_IMEI_DETECTED, "Invalid IMEI (all zeros)");
+        }
+    }
+
     private void parseImeiInfo(Message msg) {
         AsyncResult ar = (AsyncResult)msg.obj;
         if (ar.exception != null || ar.result == null) {
@@ -3372,6 +3468,7 @@ public class GsmCdmaPhone extends Phone {
         } else {
             loge("parseImeiInfo :: IMEI value is empty");
         }
+        sanitizeImei();
     }
 
     /**
@@ -3851,15 +3948,23 @@ public class GsmCdmaPhone extends Phone {
         try {
             mCallWaitingController.dump(pw);
         } catch (Exception e) {
-            e.printStackTrace();
+            Rlog.e(LOG_TAG, "Exception in dump", e);
         }
         pw.flush();
         try {
             mCellBroadcastConfigTracker.dump(fd, pw, args);
         } catch (Exception e) {
-            e.printStackTrace();
+            Rlog.e(LOG_TAG, "Exception in dump", e);
         }
         pw.flush();
+        if (mSignalStrengthController != null) {
+            try {
+                mSignalStrengthController.dump(fd, pw, args);
+            } catch (Exception e) {
+                Rlog.e(LOG_TAG, "Exception in SignalStrengthController dump", e);
+            }
+            pw.flush();
+        }
     }
 
     @Override
@@ -4267,20 +4372,36 @@ public class GsmCdmaPhone extends Phone {
 
         boolean mIsVonrEnabledByCarrier =
                 config.getBoolean(CarrierConfigManager.KEY_VONR_ENABLED_BOOL);
+        boolean mIsVonrVisibleByCarrier =
+                config.getBoolean(CarrierConfigManager.KEY_VONR_SETTING_VISIBILITY_BOOL);
         boolean mDefaultVonr =
                 config.getBoolean(CarrierConfigManager.KEY_VONR_ON_BY_DEFAULT_BOOL);
 
         int setting = -1;
-        SubscriptionInfoInternal subInfo = mSubscriptionManagerService
-                .getSubscriptionInfoInternal(getSubId());
-        if (subInfo != null) {
-            setting = subInfo.getNrAdvancedCallingEnabled();
+        if (mFeatureFlags.ignoreVonrUserPreferenceWhenToggleHidden()) {
+            if (mIsVonrEnabledByCarrier && mIsVonrVisibleByCarrier) {
+                SubscriptionInfoInternal subInfo = mSubscriptionManagerService
+                        .getSubscriptionInfoInternal(getSubId());
+                if (subInfo != null) {
+                    setting = subInfo.getNrAdvancedCallingEnabled();
+                }
+            } else if (mIsVonrEnabledByCarrier && !mIsVonrVisibleByCarrier) {
+                logd("updateVoNrSettings: visibility is false, skip reading user preference");
+            }
+        } else {
+            SubscriptionInfoInternal subInfo = mSubscriptionManagerService
+                    .getSubscriptionInfoInternal(getSubId());
+            if (subInfo != null) {
+                setting = subInfo.getNrAdvancedCallingEnabled();
+            }
         }
 
-        logd("VoNR setting from telephony.db:"
+        logd("VoNR setting:"
                 + setting
                 + " ,vonr_enabled_bool:"
                 + mIsVonrEnabledByCarrier
+                + " ,vonr_setting_visibility_bool:"
+                + mIsVonrVisibleByCarrier
                 + " ,vonr_on_by_default_bool:"
                 + mDefaultVonr);
 
@@ -4309,22 +4430,21 @@ public class GsmCdmaPhone extends Phone {
                 // To handle this race condition, SharedPreferences is updated before updating the
                 // network allowed type.
                 set2gProtectionDefaultUpdated(true);
-                long currentlyAllowedNetworkTypes = getAllowedNetworkTypes(
-                        TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G);
-
-                if ((currentlyAllowedNetworkTypes & TelephonyManager.NETWORK_CLASS_BITMASK_2G)
-                        != 0) {
-                    disable2gNetworkType(currentlyAllowedNetworkTypes);
-                }
+                disable2gNetworkType(
+                        obtainMessage(EVENT_SET_ALLOWED_NETWORK_TYPES_FOR_2G_DISABLED_DONE));
             }
         }
     }
 
-    private void disable2gNetworkType(long currentlyAllowedNetworkTypes) {
-        setAllowedNetworkTypes(TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G,
-                currentlyAllowedNetworkTypes & ~TelephonyManager.NETWORK_CLASS_BITMASK_2G,
-                obtainMessage(EVENT_SET_ALLOWED_NETWORK_TYPES_FOR_2G_DISABLED_DONE));
-        logi("2G is disabled by carrier.");
+    private void disable2gNetworkType(Message message) {
+        long currentlyAllowedNetworkTypes = getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G);
+        if ((currentlyAllowedNetworkTypes & TelephonyManager.NETWORK_CLASS_BITMASK_2G) != 0) {
+            setAllowedNetworkTypes(TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G,
+                    currentlyAllowedNetworkTypes & ~TelephonyManager.NETWORK_CLASS_BITMASK_2G,
+                    message);
+            logi("2G is disabled by carrier.");
+        }
     }
 
     private void sendNotification2gDisabledByCarrier() {
@@ -4335,7 +4455,7 @@ public class GsmCdmaPhone extends Phone {
             final Intent intent = new Intent();
             intent.setAction(ACTION_2G_DISABLED_BY_CARRIER);
             intent.setComponent(componentName);
-            intent.putExtra(EXTRA_SUBSCRIPTION_ID, getSubId());
+            SubscriptionManager.putSubscriptionIdExtra(intent, getSubId());
             if (mContext.getPackageManager().queryBroadcastReceivers(intent, 0).size() > 0) {
                 mContext.sendBroadcastAsUser(intent, UserHandle.ALL);
             }
@@ -4434,6 +4554,9 @@ public class GsmCdmaPhone extends Phone {
             mIdentifierDisclosureNotifier.disable(mContext);
         }
 
+        if (mFeatureFlags.keyEnableCellularSecurityApi()) {
+            prefEnabled = true;
+        }
         mCi.setCellularIdentifierTransparencyEnabled(prefEnabled,
                 obtainMessage(EVENT_SET_IDENTIFIER_DISCLOSURE_ENABLED_DONE));
     }
@@ -4450,6 +4573,9 @@ public class GsmCdmaPhone extends Phone {
             mNullCipherNotifier.disable(mContext);
         }
 
+        if (mFeatureFlags.keyEnableCellularSecurityApi()) {
+            prefEnabled = true;
+        }
         mCi.setSecurityAlgorithmsUpdatedEnabled(prefEnabled,
                 obtainMessage(EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE));
     }
@@ -4496,5 +4622,14 @@ public class GsmCdmaPhone extends Phone {
     @Nullable
     public SmsDispatchersController getSmsDispatchersController() {
         return mIccSmsInterfaceManager.mDispatchersController;
+    }
+
+    @Override
+    public void dispose() {
+        if (mCellBroadcastConfigTracker != null) {
+            mCellBroadcastConfigTracker.quitNow();
+            mCellBroadcastConfigTracker = null;
+        }
+        super.dispose();
     }
 }

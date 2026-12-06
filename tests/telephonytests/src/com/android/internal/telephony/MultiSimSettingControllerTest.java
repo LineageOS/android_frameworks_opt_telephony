@@ -262,6 +262,8 @@ public class MultiSimSettingControllerTest extends TelephonyTest {
 
     @After
     public void tearDown() throws Exception {
+        Settings.Global.putInt(mContext.getContentResolver(), "user_preferred_data_sub",
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
         mPhones = null;
         mGroupUuid1 = null;
         mMultiSimSettingControllerUT = null;
@@ -1069,4 +1071,106 @@ public class MultiSimSettingControllerTest extends TelephonyTest {
         verify(mContext, never()).sendBroadcast(any());
     }
 
+    @Test
+    @SmallTest
+    public void testRestoreDds() throws Exception {
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
+                .getDefaultDataSubId();
+        doReturn(2).when(mSubscriptionManagerService).getLastActiveDefaultDataSubId();
+
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        verify(mSubscriptionManagerService).setDefaultDataSubId(2);
+    }
+
+    @Test
+    @SmallTest
+    public void testRestoreDds_otaFallback() throws Exception {
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
+                .getDefaultDataSubId();
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
+                .getLastActiveDefaultDataSubId();
+
+        // Set user preferences in global settings as the legacy DB fallback
+        Settings.Global.putInt(mContext.getContentResolver(),
+                "user_preferred_data_sub", 2);
+
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        verify(mSubscriptionManagerService).setDefaultDataSubId(2);
+    }
+
+
+    @Test
+    @SmallTest
+    public void testRestoreDds_notInPrimarySubList() throws Exception {
+        Settings.Global.putInt(mContext.getContentResolver(), "user_preferred_data_sub",
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
+                .getDefaultDataSubId();
+        doReturn(3).when(mSubscriptionManagerService).getLastActiveDefaultDataSubId();
+
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        verify(mSubscriptionManagerService, never()).setDefaultDataSubId(3);
+        verify(mSubscriptionManagerService, never()).setDefaultDataSubId(2);
+    }
+
+    @Test
+    @SmallTest
+    public void testRestoreDds_ddsNotInvalid() throws Exception {
+        doReturn(1).when(mSubscriptionManagerService).getDefaultDataSubId();
+        doReturn(2).when(mSubscriptionManagerService).getLastActiveDefaultDataSubId();
+
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        verify(mSubscriptionManagerService, never()).setDefaultDataSubId(2);
+    }
+    @Test
+    @SmallTest
+    public void testEventProvisionedChangedTrigger() throws Exception {
+        // 1. Mock DDS as -1 (No data preference selected)
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID)
+                .when(mSubscriptionManagerService).getDefaultDataSubId();
+
+        // 2. Mock Setup Wizard running (DEVICE_PROVISIONED = 0)
+        Settings.Global.putInt(mContext.getContentResolver(),
+                Settings.Global.DEVICE_PROVISIONED, 0);
+
+        // 3. Setup device with 2 SIMs
+        mMultiSimSettingControllerUT.notifyAllSubscriptionLoaded();
+        sendCarrierConfigChanged(0, 1);
+        sendCarrierConfigChanged(1, 2);
+        processAllMessages();
+
+        // Clear trackers. No broadcast should have been sent because SUW suppresses it.
+        clearInvocations(mContext);
+
+        // 4. SUW finishes (DEVICE_PROVISIONED = 1)
+        Settings.Global.putInt(mContext.getContentResolver(),
+                Settings.Global.DEVICE_PROVISIONED, 1);
+
+        // 5. Fire EVENT_PROVISIONED_CHANGED (10)
+        mMultiSimSettingControllerUT.obtainMessage(10).sendToTarget();
+        processAllMessages();
+
+        // 6. Verify that updateDefaults() call successfully catches the -1 DDS and fires the intent
+        Intent intent = captureBroadcastIntent();
+        assertEquals(ACTION_PRIMARY_SUBSCRIPTION_LIST_CHANGED, intent.getAction());
+        assertEquals(EXTRA_DEFAULT_SUBSCRIPTION_SELECT_TYPE_DATA,
+                intent.getIntExtra(EXTRA_DEFAULT_SUBSCRIPTION_SELECT_TYPE, -1));
+    }
 }

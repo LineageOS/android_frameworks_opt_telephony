@@ -33,6 +33,7 @@ import com.android.internal.annotations.VisibleForTesting;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.Set;
 
 /**
  * Representation of an {@link EuiccController} operation which failed with a resolvable error.
@@ -391,7 +392,16 @@ public class EuiccOperation implements Parcelable {
                 // Action {@link #ACTION_DOWNLOAD_NO_PRIVILEGES} is no more used in platform,this
                 // method will never get called, pass {@link TelephonyManager#DEFAULT_PORT_INDEX}
                 // as portIndex.
-                EuiccController.get().downloadSubscriptionPrivileged(
+
+                EuiccController euiccController = EuiccController.get();
+                Set<Integer> existingSubscriptions  =
+                        euiccController.getCurrentEmbeddedSubscriptionIds(cardId);
+                boolean callerIsAdmin =
+                        euiccController.callerCanManageDevicePolicyManagedSubscriptions(
+                                mCallingPackage, mCallingToken);
+
+
+                euiccController.downloadSubscriptionPrivileged(
                         cardId,
                         TelephonyManager.DEFAULT_PORT_INDEX,
                         token,
@@ -400,7 +410,10 @@ public class EuiccOperation implements Parcelable {
                         true /* forceDeactivateSim */,
                         mCallingPackage,
                         null /* resolvedBundle */,
-                        callbackIntent);
+                        callbackIntent,
+                        callerIsAdmin,
+                        existingSubscriptions
+                );
             } finally {
                 Binder.restoreCallingIdentity(token);
             }

@@ -22,6 +22,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.UserManager;
 import android.telephony.Rlog;
+import android.telephony.TelephonyManager;
 
 /**
  * A BroadcastReceiver for device administration events.
@@ -66,7 +67,19 @@ public class TelephonyAdminReceiver extends BroadcastReceiver {
                     "Updating allowed network types with new admin 2g restriction. no_cellular_2g: "
                             + shouldDisallow2g);
             mDisallowCellular2gRestriction = shouldDisallow2g;
-            mPhone.sendSubscriptionSettings(false);
+            if (shouldDisallow2g) {
+                long currentlyAllowedNetworkTypes = mPhone.getAllowedNetworkTypes(
+                        TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G);
+                if ((currentlyAllowedNetworkTypes & TelephonyManager.NETWORK_CLASS_BITMASK_2G)
+                        !=  0) {
+                    mPhone.setAllowedNetworkTypes(
+                            TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G,
+                            currentlyAllowedNetworkTypes
+                            & ~TelephonyManager.NETWORK_CLASS_BITMASK_2G, null);
+                    Rlog.i(TAG, "2G is disabled by User Restriction.");
+                }
+            }
+            mPhone.updateUsageSetting();
         } else {
             Rlog.i(TAG, "Skipping update of allowed network types. Restriction no_cellular_2g "
                     + "unchanged: " + mDisallowCellular2gRestriction);

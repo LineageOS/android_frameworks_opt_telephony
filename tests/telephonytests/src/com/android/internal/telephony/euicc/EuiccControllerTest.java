@@ -84,7 +84,6 @@ import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.euicc.EuiccConnector.GetOtaStatusCommandCallback;
 import com.android.internal.telephony.euicc.EuiccConnector.OtaStatusChangedCallback;
 import com.android.internal.telephony.flags.FeatureFlags;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.UiccSlot;
 
 import libcore.junit.util.compat.CoreCompatChangeRule.DisableCompatChanges;
@@ -1868,11 +1867,6 @@ public class EuiccControllerTest extends TelephonyTest {
 
     @Test
     public void testIsPrivilegedFromCarrierIdentifier_success() {
-        mSetFlagsRule.enableFlags(
-                Flags.FLAG_DOWNLOADABLE_SUBSCRIPTION_INCLUDE_CARRIER_IDENTIFIER_INTERNAL);
-        when(mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal())
-                .thenReturn(true);
-
         String mcc = "123";
         String mnc = "456";
         int carrierId = 1;
@@ -1893,11 +1887,6 @@ public class EuiccControllerTest extends TelephonyTest {
 
     @Test
     public void testIsPrivilegedFromCarrierIdentifier_mismatch() {
-        mSetFlagsRule.enableFlags(
-                Flags.FLAG_DOWNLOADABLE_SUBSCRIPTION_INCLUDE_CARRIER_IDENTIFIER_INTERNAL);
-        when(mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal())
-                .thenReturn(true);
-
         String mcc = "123";
         String mnc = "456";
         int carrierId = 1;
@@ -1919,11 +1908,6 @@ public class EuiccControllerTest extends TelephonyTest {
 
     @Test
     public void testIsPrivilegedFromCarrierIdentifier_noAccess() {
-        mSetFlagsRule.enableFlags(
-                Flags.FLAG_DOWNLOADABLE_SUBSCRIPTION_INCLUDE_CARRIER_IDENTIFIER_INTERNAL);
-        when(mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal())
-                .thenReturn(true);
-
         String mcc = "123";
         String mnc = "456";
         int carrierId = 1;
@@ -1943,12 +1927,29 @@ public class EuiccControllerTest extends TelephonyTest {
     }
 
     @Test
-    public void testCheckCarrierPrivilegeInMetadata() {
-        mSetFlagsRule.enableFlags(
-                Flags.FLAG_DOWNLOADABLE_SUBSCRIPTION_INCLUDE_CARRIER_IDENTIFIER_INTERNAL);
-        when(mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal())
-                .thenReturn(true);
+    public void testIsPrivilegedFromCarrierIdentifier_unknownCarrierId() {
+        String mcc = "123";
+        String mnc = "456";
+        CarrierIdentifier identifier = new CarrierIdentifier(mcc, mnc, null, null, null, null);
+        DownloadableSubscription sub =
+                new DownloadableSubscription.Builder("").setCarrierIdentifier(identifier).build();
 
+        // Configure the content provider to return UNKNOWN_CARRIER_ID
+        mCarrierIdContentProvider.setCarrierId(mcc + mnc, TelephonyManager.UNKNOWN_CARRIER_ID);
+
+        // Mock Phone to also return UNKNOWN_CARRIER_ID and package to have
+        // CARRIER_PRIVILEGE_STATUS_HAS_ACCESS. Even if they match, the method must return false
+        // due to UNKNOWN_CARRIER_ID short-circuit.
+        doReturn(TelephonyManager.UNKNOWN_CARRIER_ID).when(mPhone).getCarrierId();
+        doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS)
+                .when(mCarrierPrivilegesTracker)
+                .getCarrierPrivilegeStatusForPackage(PACKAGE_NAME);
+
+        assertFalse(mController.isPrivilegedFromCarrierIdentifier(sub, PACKAGE_NAME));
+    }
+
+    @Test
+    public void testCheckCarrierPrivilegeInMetadata() {
         String mcc = "123";
         String mnc = "456";
         int carrierId = 1;

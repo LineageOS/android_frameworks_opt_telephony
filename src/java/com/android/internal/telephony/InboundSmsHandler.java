@@ -72,6 +72,7 @@ import android.os.storage.StorageManager;
 import android.provider.Telephony;
 import android.provider.Telephony.Sms.Intents;
 import android.service.carrier.CarrierMessagingService;
+import android.telephony.NetworkSecurityEvent;
 import android.telephony.SmsManager;
 import android.telephony.SmsMessage;
 import android.telephony.SubscriptionManager;
@@ -89,7 +90,6 @@ import com.android.internal.telephony.SmsConstants.MessageClass;
 import com.android.internal.telephony.analytics.TelephonyAnalytics;
 import com.android.internal.telephony.analytics.TelephonyAnalytics.SmsMmsAnalytics;
 import com.android.internal.telephony.flags.FeatureFlags;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.metrics.PersistAtomsStorage;
 import com.android.internal.telephony.nano.PersistAtomsProto;
 import com.android.internal.telephony.satellite.SatelliteController;
@@ -118,7 +118,6 @@ import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * This class broadcasts incoming SMS messages to interested apps after storing them in the
@@ -930,6 +929,11 @@ public abstract class InboundSmsHandler extends StateMachine {
      */
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     protected int dispatchNormalMessage(SmsMessageBase sms, @SmsSource int smsSource) {
+        return dispatchNormalMessage(sms, smsSource, null /* securityEvent */);
+    }
+
+    protected int dispatchNormalMessage(SmsMessageBase sms, @SmsSource int smsSource,
+            @Nullable NetworkSecurityEvent securityEvent) {
         SmsHeader smsHeader = sms.getUserDataHeader();
         InboundSmsTracker tracker;
 
@@ -947,7 +951,7 @@ public abstract class InboundSmsHandler extends StateMachine {
                             sms.getTimestampMillis(), destPort, is3gpp2(), false,
                             sms.getOriginatingAddress(), sms.getDisplayOriginatingAddress(),
                             sms.getMessageBody(), sms.getMessageClass() == MessageClass.CLASS_0,
-                            mPhone.getSubId(), smsSource);
+                            mPhone.getSubId(), smsSource, securityEvent);
         } else {
             // Create a tracker for this message segment.
             SmsHeader.ConcatRef concatRef = smsHeader.concatRef;
@@ -960,7 +964,7 @@ public abstract class InboundSmsHandler extends StateMachine {
                             sms.getOriginatingAddress(), sms.getDisplayOriginatingAddress(),
                             concatRef.refNumber, concatRef.seqNumber, concatRef.msgCount, false,
                             sms.getMessageBody(), sms.getMessageClass() == MessageClass.CLASS_0,
-                            mPhone.getSubId(), smsSource);
+                            mPhone.getSubId(), smsSource, securityEvent);
         }
 
         if (VDBG) log("created tracker: " + tracker);
@@ -1242,7 +1246,8 @@ public abstract class InboundSmsHandler extends StateMachine {
             }
 
             dispatchSmsDeliveryIntent(pdus, format, destPort, resultReceiver,
-                    tracker.isClass0(), tracker.getSubId(), tracker.getMessageId());
+                    tracker.isClass0(), tracker.getSubId(), tracker.getMessageId(),
+                    tracker.getNetworkSecurityEvent());
         }
 
         return true;
@@ -1451,7 +1456,8 @@ public abstract class InboundSmsHandler extends StateMachine {
         if (Intents.SMS_DELIVER_ACTION.equals(action)
                 || Intents.SMS_RECEIVED_ACTION.equals(action)
                 || Intents.WAP_PUSH_DELIVER_ACTION.equals(action)
-                || Intents.WAP_PUSH_RECEIVED_ACTION.equals(action)) {
+                || Intents.WAP_PUSH_RECEIVED_ACTION.equals(action)
+                || Intents.ACTION_SMS_NETWORK_SECURITY_EVENT_RECEIVED.equals(action)) {
             // Some intents need to be delivered with high priority:
             // SMS_DELIVER, SMS_RECEIVED, WAP_PUSH_DELIVER, WAP_PUSH_RECEIVED
             // In some situations, like after boot up or system under load, normal
@@ -1894,7 +1900,11 @@ public abstract class InboundSmsHandler extends StateMachine {
 
     /**
      * Creates and dispatches the intent to the default SMS app, appropriate port or via the {@link
-     * AppSmsManager}.
+     * AppSmsManager}. If the NetworkSecurityEvent is present, the created SMS_DELIVER_ACTION intent
+     * will be dispatched with an extra containing the {@link NetworkSecurityEvent}
+     * and a separate ACTION_SMS_NETWORK_SECURITY_EVENT_RECEIVED intent
+     * will be dispatched to the Safety Center with the full {@link NetworkSecurityEvent} as an
+     * extra.
      *
      * @param pdus message pdus
      * @param format the message format, typically "3gpp" or "3gpp2"
@@ -1902,7 +1912,8 @@ public abstract class InboundSmsHandler extends StateMachine {
      * @param resultReceiver the receiver handling the delivery result
      */
     private void dispatchSmsDeliveryIntent(byte[][] pdus, String format, int destPort,
-            SmsBroadcastReceiver resultReceiver, boolean isClass0, int subId, long messageId) {
+            SmsBroadcastReceiver resultReceiver, boolean isClass0, int subId, long messageId,
+            @Nullable NetworkSecurityEvent securityEvent) {
         Intent intent = new Intent();
         intent.putExtra("pdus", pdus);
         intent.putExtra("format", format);
@@ -1919,6 +1930,8 @@ public abstract class InboundSmsHandler extends StateMachine {
             userHandle = mUserManager.getMainUser();
         }
 
+        handleNetworkSecurityEvent(intent, messageId, securityEvent, subId, isClass0, userHandle);
+
         if (destPort == -1) {
             intent.setAction(Intents.SMS_DELIVER_ACTION);
 
@@ -1934,7 +1947,6 @@ public abstract class InboundSmsHandler extends StateMachine {
             } else {
                 intent.setComponent(null);
             }
-
             // Handle app specific sms messages.
             AppSmsManager appManager = mPhone.getAppSmsManager();
             if (appManager.handleSmsReceivedIntent(intent)) {
@@ -1947,11 +1959,74 @@ public abstract class InboundSmsHandler extends StateMachine {
             Uri uri = Uri.parse("sms://localhost:" + destPort);
             intent.setData(uri);
             intent.setComponent(null);
+            // Only the main SMS app gets the full NetworkSecurityEvent extra
+            intent.removeExtra(TelephonyManager.EXTRA_NETWORK_SECURITY_EVENT);
         }
 
         Bundle options = handleSmsWhitelisting(intent.getComponent(), isClass0);
         dispatchIntent(intent, android.Manifest.permission.RECEIVE_SMS,
                 AppOpsManager.OPSTR_RECEIVE_SMS, options, resultReceiver, userHandle, subId);
+    }
+
+    private boolean shouldDispatchNetworkSecurityEventData(
+            @Nullable NetworkSecurityEvent securityEvent) {
+        if (securityEvent != null) {
+            log("InboundSmsHandler shouldDispatchNetworkSecurityEventData: flag="
+                    + mFeatureFlags.smsNetworkSecurityEvents()
+                    + " event=" + securityEvent
+                    + " alertStatus=" + securityEvent.getAlertStatus());
+        }
+        return mFeatureFlags.smsNetworkSecurityEvents()
+                && securityEvent != null
+                && securityEvent.getAlertStatus()
+                    != NetworkSecurityEvent.ALERT_STATUS_NOT_DETECTED;
+    }
+
+    private void handleNetworkSecurityEvent(Intent originalSmsIntent, Long messageId,
+            @Nullable NetworkSecurityEvent securityEvent, int subId, boolean isClass0,
+            UserHandle userHandle) {
+        if (!shouldDispatchNetworkSecurityEventData(securityEvent)) {
+            return;
+        }
+
+        // Dispatch separate intent to the Safety Center with the full NetworkSecurityEvent.
+        log("InboundSmsHandler handleNetworkSecurityEvent: DISPATCHING intent");
+        Intent safetyCenterIntent = new Intent();
+        if (messageId != 0L) {
+            safetyCenterIntent.putExtra("messageId", messageId);
+        }
+        safetyCenterIntent.putExtra(
+                TelephonyManager.EXTRA_NETWORK_SECURITY_EVENT, securityEvent);
+        safetyCenterIntent.setAction(Intents.ACTION_SMS_NETWORK_SECURITY_EVENT_RECEIVED);
+        safetyCenterIntent.setComponent(null);
+        Bundle safetyCenterOptions = handleSmsWhitelisting(null, isClass0);
+        dispatchIntent(safetyCenterIntent,
+                android.Manifest.permission.RECEIVE_RADIO_NETWORK_SECURITY_EVENT,
+                null, safetyCenterOptions,
+                null, UserHandle.ALL, subId);
+
+        ComponentName defaultSmsApp = SmsApplication
+                .getDefaultSmsApplicationAsUser(mContext, true, userHandle);
+        boolean defaultAppHasPermission = false;
+        if (defaultSmsApp != null) {
+            String defaultSmsPkg = defaultSmsApp.getPackageName();
+            PackageManager pm = mContext.getPackageManager();
+            // Check default app is granted privileged signature permission
+            defaultAppHasPermission = pm.checkPermission(
+                    android.Manifest.permission.RECEIVE_RADIO_NETWORK_SECURITY_EVENT,
+                    defaultSmsPkg) == PackageManager.PERMISSION_GRANTED;
+            if (defaultAppHasPermission) {
+                // Update original intent with the full NetworkSecurityEvent for the default SMS
+                // app, which is later stripped when the intent is downgraded to
+                // SMS_RECEIVED_ACTION to make sure non-default SMS app can access only
+                // EXTRA_NETWORK_SECURITY_EVENT_ALERT_CATEGORY
+                originalSmsIntent.putExtra(
+                        TelephonyManager.EXTRA_NETWORK_SECURITY_EVENT, securityEvent);
+            }
+            originalSmsIntent.putExtra(
+                    TelephonyManager.EXTRA_NETWORK_SECURITY_EVENT_ALERT_CATEGORY,
+                    securityEvent.getAlertCategory());
+        }
     }
 
     /**
@@ -2209,6 +2284,8 @@ public abstract class InboundSmsHandler extends StateMachine {
                 // Allow registered broadcast receivers to get this intent even
                 // when they are in the background.
                 intent.setComponent(null);
+                // Only the default SMS app gets the full NetworkSecurityEvent
+                intent.removeExtra(TelephonyManager.EXTRA_NETWORK_SECURITY_EVENT);
                 // All running users will be notified of the received sms.
                 Bundle options = handleSmsWhitelisting(null, false /* bgActivityStartAllowed */);
 
@@ -2341,9 +2418,11 @@ public abstract class InboundSmsHandler extends StateMachine {
 
             // Message matched no filters and is not blocked, so complete processing.
             if (mUserUnlocked) {
+                NetworkSecurityEvent securityEvent = mTracker != null
+                        ? mTracker.getNetworkSecurityEvent() : null;
                 dispatchSmsDeliveryIntent(
                         mPdus, mSmsFormat, mDestPort, mSmsBroadcastReceiver, mIsClass0, mSubId,
-                        mMessageId);
+                        mMessageId, securityEvent);
             } else {
                 // Don't do anything further, leave the message in the raw table if the
                 // credential-encrypted storage is still locked and show the new message

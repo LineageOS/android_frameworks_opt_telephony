@@ -169,6 +169,11 @@ public final class ImsPhoneMmiCode extends Handler implements MmiCode {
     // Using same value with CallForwardEditPreference#DEFAULT_NO_REPLY_TIMER_FOR_CFNRY
     private static final int DEFAULT_NO_REPLY_TIMER_FOR_CFNRY = 20;
 
+    /**
+     * The no reply timer is not specified in the MMI code and not supported by the carrier.
+     */
+    static final int NO_REPLY_TIMER_NOT_SPECIFIED = 0;
+
     //***** Supplementary Service Query Bundle Keys
     // Used by IMS Service layer to put supp. serv. query
     // responses into the ssInfo Bundle.
@@ -740,7 +745,6 @@ public final class ImsPhoneMmiCode extends Handler implements MmiCode {
      *       " # 31 # [called number] SEND "
      */
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    @VisibleForTesting
     public boolean isTemporaryModeCLIR() {
         return mSc != null && mSc.equals(SC_CLIR)
                 && mDialingNumber != null && (isActivate() || isDeactivate());
@@ -1175,7 +1179,8 @@ public final class ImsPhoneMmiCode extends Handler implements MmiCode {
         if (carrierConfig == null
                 || !carrierConfig.getBoolean(
                         CarrierConfigManager.KEY_SUPPORT_NO_REPLY_TIMER_FOR_CFNRY_BOOL, true)) {
-            return DEFAULT_NO_REPLY_TIMER_FOR_CFNRY;
+            return mFeatureFlags.fixGetCfnryTimeWhenTimerNotSupported()
+                    ? NO_REPLY_TIMER_NOT_SPECIFIED : DEFAULT_NO_REPLY_TIMER_FOR_CFNRY;
         }
 
         int time = carrierConfig.getInt(
@@ -1432,12 +1437,30 @@ public final class ImsPhoneMmiCode extends Handler implements MmiCode {
     }
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    private CharSequence getScString() {
+    @VisibleForTesting
+    public CharSequence getScString() {
         if (mSc != null) {
             if (isServiceCodeCallBarring(mSc)) {
                 return mContext.getText(com.android.internal.R.string.BaMmi);
             } else if (isServiceCodeCallForwarding(mSc)) {
-                return mContext.getText(com.android.internal.R.string.CfMmi);
+                if (mSc.equals(SC_CFB)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiBusy);
+                } else if (mSc.equals(SC_CFNRy)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiNoReply);
+                } else if (mSc.equals(SC_CFNR)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiNotReachable);
+                } else if (mSc.equals(SC_CF_All_Conditional)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiConditional);
+                } else if (mSc.equals(SC_CFU)) {
+                    return mContext.getResources().getText(
+                            com.android.internal.R.string.CfMmiAlwaysForward);
+                } else {
+                    return mContext.getText(com.android.internal.R.string.CfMmi);
+                }
             } else if (mSc.equals(SC_PWD)) {
                 return mContext.getText(com.android.internal.R.string.PwdMmi);
             } else if (mSc.equals(SC_WAIT)) {

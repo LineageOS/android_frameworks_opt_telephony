@@ -22,6 +22,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.anyInt;
 
 import android.net.NetworkCapabilities;
 import android.os.Looper;
@@ -29,6 +30,7 @@ import android.os.PersistableBundle;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.CarrierConfigManager;
+import android.telephony.DataFailCause;
 import android.telephony.SignalStrength;
 import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
@@ -51,6 +53,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
 
 @RunWith(AndroidTestingRunner.class)
@@ -180,7 +184,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_CarrierConfigFallback() {
         mBundle.putStringArray(CarrierConfigManager.KEY_CARRIER_METERED_APN_TYPES_STRINGS,
                 new String[]{ApnSetting.TYPE_MMS_STRING, ApnSetting.TYPE_DEFAULT_STRING});
@@ -250,7 +253,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testDynamicMapping_NetworkToConnection() {
         // Setup: Carrier 1 maps INTERNET(12) -> SUPL(2) (Just for testing override)
         // Also map a custom capability 99 -> 100
@@ -292,7 +294,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testDynamicMapping_ConnectionToNetwork() {
         // Setup: Carrier 1 maps INTERNET(12) -> SUPL(2)
         String rule = NetworkCapabilities.NET_CAPABILITY_INTERNET + ":"
@@ -323,7 +324,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testIsApnMatchedRequired() {
         // Rule: INTERNET -> INTERNET : ApnRequired = TRUE
         String rule = NetworkCapabilities.NET_CAPABILITY_INTERNET + ":"
@@ -354,7 +354,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_DynamicAndRoaming() {
         // Setup:
         // Home: INTERNET
@@ -394,7 +393,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_DefaultFallback() {
         // No update sent (DataConfig is null or empty)
 
@@ -405,7 +403,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_ExplicitEmpty() {
         // Setup: Carrier explicitly sets empty list for Home metering
         // This simulates a carrier wanting NO capabilities to be metered.
@@ -434,7 +431,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_NoConfigFallback() {
         // Setup: Proto has NO metered config sections
         // (simulate standard update without metered changes)
@@ -456,7 +452,6 @@ public class DataConfigManagerTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testGetMeteredNetworkCapabilities_CarrierVsDefaultProto() {
         // Setup:
         // Default in Proto: [MMS]
@@ -516,6 +511,10 @@ public class DataConfigManagerTest extends TelephonyTest {
         assertThat(mDataConfigManagerUT.networkCapabilityToConnectionCapability(
                 DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS))
                 .isEqualTo(TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS);
+        assertThat(mDataConfigManagerUT.networkCapabilityToConnectionCapability(
+                NetworkCapabilities.NET_CAPABILITY_MCX))
+                .isEqualTo(TrafficDescriptor
+                        .CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS);
 
         // Test a capability that is not explicitly mapped
         assertThat(mDataConfigManagerUT.networkCapabilityToConnectionCapability(
@@ -551,10 +550,24 @@ public class DataConfigManagerTest extends TelephonyTest {
         assertThat(mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
                 TrafficDescriptor.CONNECTION_CAPABILITY_UNIFIED_COMMUNICATIONS))
                 .isEqualTo(DataUtils.NET_CAPABILITY_PRIORITIZE_UNIFIED_COMMUNICATIONS);
+        assertThat(mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
+                TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS))
+                .isEqualTo(NetworkCapabilities.NET_CAPABILITY_MCX);
 
         // Test the default unknown case
         assertThat(mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
                 TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN))
+                .isEqualTo(-1);
+    }
+
+    @Test
+    public void testNetworkCapabilityToConnectionCapabilityStatic_mcxFlagDisabled() {
+        doReturn(false).when(mFeatureFlags).enableTrafficDescriptorMcxConnectionCapability();
+        assertThat(mDataConfigManagerUT.networkCapabilityToConnectionCapability(
+                NetworkCapabilities.NET_CAPABILITY_MCX))
+                .isEqualTo(TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN);
+        assertThat(mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
+                TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS))
                 .isEqualTo(-1);
     }
 
@@ -608,5 +621,214 @@ public class DataConfigManagerTest extends TelephonyTest {
         assertThat(mDataConfigManagerUT.isApnMatchedRequired(
                 NetworkCapabilities.NET_CAPABILITY_MMS))
                 .isFalse();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_MAKE_METERED_UNMETERED_CONFIGURABLE_FOR_SLICE_NETWORK)
+    public void testMeteredNetworkCapabilitiesWithCarrierConfig() {
+        doReturn(true).when(mFeatureFlags).makeMeteredUnmeteredConfigurableForSliceNetwork();
+        mBundle.putStringArray(
+                CarrierConfigManager.KEY_CARRIER_METERED_NETWORK_CAPABILITIES_STRINGS,
+                new String[]{"PRIORITIZE_BANDWIDTH"});
+        mDataConfigManagerUT.sendEmptyMessage(1 /* EVENT_CARRIER_CONFIG_CHANGED */);
+        processAllMessages();
+
+        Set<Integer> homeCaps = mDataConfigManagerUT.getMeteredNetworkCapabilities(
+                false /* isRoaming */);
+
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+        assertThat(homeCaps).doesNotContain(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_MAKE_METERED_UNMETERED_CONFIGURABLE_FOR_SLICE_NETWORK)
+    public void testMeteredRoamingNetworkCapabilitiesWithCarrierConfig() {
+        doReturn(true).when(mFeatureFlags).makeMeteredUnmeteredConfigurableForSliceNetwork();
+        mBundle.putStringArray(
+                CarrierConfigManager.KEY_CARRIER_METERED_ROAMING_NETWORK_CAPABILITIES_STRINGS,
+                new String[]{"PRIORITIZE_LATENCY"});
+        mDataConfigManagerUT.sendEmptyMessage(1 /* EVENT_CARRIER_CONFIG_CHANGED */);
+        processAllMessages();
+
+        Set<Integer> roamingCaps = mDataConfigManagerUT.getMeteredNetworkCapabilities(
+                true /* isRoaming */);
+
+        assertThat(roamingCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+        assertThat(roamingCaps).doesNotContain(
+                NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+    }
+
+    @Test
+    public void testMeteredNetworkCapabilitiesFlagDisabled() {
+        // Flag is disabled by default (or explicitly disabled)
+        mSetFlagsRule.disableFlags(
+                Flags.FLAG_MAKE_METERED_UNMETERED_CONFIGURABLE_FOR_SLICE_NETWORK);
+        doReturn(false).when(mFeatureFlags).makeMeteredUnmeteredConfigurableForSliceNetwork();
+
+        mBundle.putStringArray(
+                CarrierConfigManager.KEY_CARRIER_METERED_NETWORK_CAPABILITIES_STRINGS,
+                new String[]{"MMS"}); // This should be ignored if flag is disabled for slice caps
+        mDataConfigManagerUT.sendEmptyMessage(1 /* EVENT_CARRIER_CONFIG_CHANGED */);
+        processAllMessages();
+
+        Set<Integer> homeCaps = mDataConfigManagerUT.getMeteredNetworkCapabilities(
+                false /* isRoaming */);
+
+        // Hardcoded defaults should still be there
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_MAKE_METERED_UNMETERED_CONFIGURABLE_FOR_SLICE_NETWORK)
+    public void testMeteredNetworkCapabilitiesWithDynamicConfig() {
+        doReturn(true).when(mFeatureFlags).makeMeteredUnmeteredConfigurableForSliceNetwork();
+        mBundle.putStringArray(
+                CarrierConfigManager.KEY_CARRIER_METERED_NETWORK_CAPABILITIES_STRINGS,
+                new String[]{"PRIORITIZE_BANDWIDTH"});
+        mDataConfigManagerUT.sendEmptyMessage(1 /* EVENT_CARRIER_CONFIG_CHANGED */);
+        processAllMessages();
+
+        // Setup DataConfig (dynamic config)
+        TelephonyConfigData.DataConfigProto proto = TelephonyConfigData.DataConfigProto.newBuilder()
+                .setHomeMeteredCapabilityConfigs(
+                        TelephonyConfigData.MeteredCapabilityConfig.newBuilder()
+                                .addCarrierMeteredCapabilityConfigs(
+                                        TelephonyConfigData.MeteredCapabilities.newBuilder()
+                                                .setCarrierId(mPhone.getCarrierId())
+                                                .addCapabilityIds(
+                                                        NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                                                .build())
+                                .build())
+                .build();
+        sendConfigUpdate(proto);
+
+        Set<Integer> homeCaps = mDataConfigManagerUT.getMeteredNetworkCapabilities(
+                false /* isRoaming */);
+
+        // Dynamic config [INTERNET] + CarrierConfig [PRIORITIZE_BANDWIDTH]
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+        assertThat(homeCaps).contains(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_BANDWIDTH);
+        // Hardcoded defaults should NOT be there because dynamic config is present
+        assertThat(homeCaps).doesNotContain(NetworkCapabilities.NET_CAPABILITY_PRIORITIZE_LATENCY);
+    }
+
+    @Test
+    public void testShouldIgnoreNetworkSuggestedRetry() {
+        doReturn(true).when(mFeatureFlags).ignoreNetworkSuggestedRetryFallback();
+        mBundle.putIntArray(CarrierConfigManager
+                        .KEY_TELEPHONY_DATA_SETUP_IGNORE_NETWORK_SUGGESTED_RETRY_CAUSES_INT_ARRAY,
+                new int[] {
+                        DataFailCause.MISSING_UNKNOWN_APN,
+                        DataFailCause.USER_AUTHENTICATION
+                });
+        doReturn(mBundle).when(mCarrierConfigManager).getConfigForSubId(anyInt());
+        mDataConfigManagerUT.sendEmptyMessage(1/*EVENT_CARRIER_CONFIG_CHANGED*/);
+        processAllMessages();
+
+        assertThat(mDataConfigManagerUT.shouldIgnoreNetworkSuggestedRetry(
+                DataFailCause.MISSING_UNKNOWN_APN)).isTrue();
+        assertThat(mDataConfigManagerUT.shouldIgnoreNetworkSuggestedRetry(
+                DataFailCause.USER_AUTHENTICATION)).isTrue();
+        assertThat(mDataConfigManagerUT.shouldIgnoreNetworkSuggestedRetry(
+                DataFailCause.SERVICE_OPTION_NOT_SUBSCRIBED)).isFalse();
+    }
+
+    private void sendMockConfigUpdate(DataConfig mockDataConfig) {
+        ArgumentCaptor<ConfigProviderAdaptor.Callback> captor =
+                ArgumentCaptor.forClass(ConfigProviderAdaptor.Callback.class);
+        verify(mMockConfigReceiver).registerCallback(any(), captor.capture());
+
+        ConfigParser parser = mock(DataConfigParser.class);
+        doReturn(mockDataConfig).when(parser).getConfig();
+
+        captor.getValue().onChanged(parser);
+    }
+
+    @Test
+    public void testNetworkCapabilityToConnectionCapability_NullValueInMap() {
+        TelephonyConfigData.DataConfigProto proto =
+                TelephonyConfigData.DataConfigProto.newBuilder().build();
+        DataConfig realDataConfig = new DataConfig(proto);
+        DataConfig spyDataConfig = org.mockito.Mockito.spy(realDataConfig);
+        Map<Integer, Integer> map = new HashMap<>();
+        map.put(NetworkCapabilities.NET_CAPABILITY_MMS, null);
+        doReturn(map).when(spyDataConfig).getConnectionCapabilities(anyInt());
+
+        sendMockConfigUpdate(spyDataConfig);
+
+        int result = mDataConfigManagerUT.networkCapabilityToConnectionCapability(
+                NetworkCapabilities.NET_CAPABILITY_MMS);
+        assertThat(result).isEqualTo(TrafficDescriptor.CONNECTION_CAPABILITY_MMS);
+    }
+
+    @Test
+    public void testConnectionCapabilityToNetworkCapability_NullValueInMap() {
+        TelephonyConfigData.DataConfigProto proto =
+                TelephonyConfigData.DataConfigProto.newBuilder().build();
+        DataConfig realDataConfig = new DataConfig(proto);
+        DataConfig spyDataConfig = org.mockito.Mockito.spy(realDataConfig);
+        Map<Integer, Integer> map = new HashMap<>();
+        map.put(NetworkCapabilities.NET_CAPABILITY_MMS, null);
+        map.put(NetworkCapabilities.NET_CAPABILITY_SUPL,
+                TrafficDescriptor.CONNECTION_CAPABILITY_SUPL);
+        doReturn(map).when(spyDataConfig).getConnectionCapabilities(anyInt());
+
+        sendMockConfigUpdate(spyDataConfig);
+
+        int result = mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
+                TrafficDescriptor.CONNECTION_CAPABILITY_SUPL);
+        assertThat(result).isEqualTo(NetworkCapabilities.NET_CAPABILITY_SUPL);
+
+        int resultMms = mDataConfigManagerUT.connectionCapabilityToNetworkCapability(
+                TrafficDescriptor.CONNECTION_CAPABILITY_MMS);
+        assertThat(resultMms).isEqualTo(NetworkCapabilities.NET_CAPABILITY_MMS);
+    }
+
+    @Test
+    public void testIsApnMatchedRequired_NullValueInMap() {
+        mBundle.putBoolean(CarrierConfigManager.KEY_APN_MATCHED_REQUIRED, true);
+        mDataConfigManagerUT.sendEmptyMessage(1/*EVENT_CARRIER_CONFIG_CHANGED*/);
+        processAllMessages();
+
+        TelephonyConfigData.DataConfigProto proto =
+                TelephonyConfigData.DataConfigProto.newBuilder().build();
+        DataConfig realDataConfig = new DataConfig(proto);
+        DataConfig spyDataConfig = org.mockito.Mockito.spy(realDataConfig);
+        Map<Integer, Boolean> map = new HashMap<>();
+        map.put(NetworkCapabilities.NET_CAPABILITY_MMS, null);
+        doReturn(map).when(spyDataConfig).getApnRequired(anyInt());
+
+        sendMockConfigUpdate(spyDataConfig);
+
+        boolean result = mDataConfigManagerUT.isApnMatchedRequired(
+                NetworkCapabilities.NET_CAPABILITY_MMS);
+        assertThat(result).isTrue();
+    }
+
+    @Test
+    public void testUpdateVopsConfig() {
+        mBundle.putIntArray(
+                CarrierConfigManager.Ims.KEY_IMS_PDN_ENABLED_IN_NO_VOPS_SUPPORT_INT_ARRAY,
+                new int[] { CarrierConfigManager.Ims.NETWORK_TYPE_HOME });
+        mDataConfigManagerUT.sendEmptyMessage(1/*EVENT_CARRIER_CONFIG_CHANGED*/);
+        processAllMessages();
+
+        assertThat(mDataConfigManagerUT.allowBringUpNetworkInNonVops(
+                android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_HOME)).isTrue();
+        assertThat(mDataConfigManagerUT.allowBringUpNetworkInNonVops(
+                android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING)).isFalse();
+
+        // Update with new values to test clearing
+        mBundle.putIntArray(
+                CarrierConfigManager.Ims.KEY_IMS_PDN_ENABLED_IN_NO_VOPS_SUPPORT_INT_ARRAY,
+                new int[] { CarrierConfigManager.Ims.NETWORK_TYPE_ROAMING });
+        mDataConfigManagerUT.sendEmptyMessage(1/*EVENT_CARRIER_CONFIG_CHANGED*/);
+        processAllMessages();
+
+        assertThat(mDataConfigManagerUT.allowBringUpNetworkInNonVops(
+                android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_HOME)).isFalse();
+        assertThat(mDataConfigManagerUT.allowBringUpNetworkInNonVops(
+                android.telephony.NetworkRegistrationInfo.REGISTRATION_STATE_ROAMING)).isTrue();
     }
 }

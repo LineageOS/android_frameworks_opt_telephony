@@ -57,6 +57,64 @@ android_test {
     min_sdk_version: "29",
 }
 
+android_test {
+    name: "FrameworksSatelliteTests",
+    // For access hidden connectivity methods in tests
+    defaults: ["framework-connectivity-test-defaults"],
+    srcs: [
+        "src/com/android/internal/telephony/satellite/**/*.java",
+        "src/com/android/internal/telephony/TelephonyTest.java",
+        "src/com/android/internal/telephony/ContextFixture.java",
+        "src/com/android/internal/telephony/FakeSmsContentProvider.java",
+        "src/com/android/internal/telephony/FakeTelephonyProvider.java",
+        "src/com/android/internal/telephony/SimulatedCommands.java",
+        "src/com/android/internal/telephony/SimulatedCommandsVerifier.java",
+        "src/com/android/internal/telephony/SimulatedGsmCallState.java",
+        "src/com/android/internal/telephony/TelephonyTestUtils.java",
+        "src/com/android/internal/telephony/TestApplication.java",
+        "src/com/android/internal/telephony/TestExecutorService.java",
+        "src/com/android/internal/telephony/TestFixture.java",
+    ],
+    manifest: "AndroidManifest_satellite.xml",
+    test_config: "AndroidTest_satellite.xml",
+
+    libs: [
+        "android.test.base.stubs",
+        "android.test.mock.stubs",
+        "android.test.runner.stubs",
+        "ims-common",
+        "unsupportedappusage",
+        "telephony-common",
+    ],
+
+    static_libs: [
+        "androidx.test.rules",
+        "frameworks-base-testutils",
+        "guava",
+        "libphonenumber-nogeocoder",
+        "mockito-target-minus-junit4",
+        "net-tests-utils",
+        "platform-test-annotations",
+        "services.core",
+        "services.net",
+        "truth",
+        "testables",
+        "platform-compat-test-rules",
+        "flag-junit",
+        "telephony_flags_core_java_lib",
+        "telephony-config-update-proto-lite",
+        "modules-utils-binary-xml",
+        "modules-utils-fastxmlserializer",
+    ],
+
+    jarjar_rules: ":jarjar-rules-telephony-tests",
+
+    test_suites: [
+        "device-tests",
+    ],
+    min_sdk_version: "35",
+}
+
 genrule {
     name: "jarjar-rules-telephony-tests",
     srcs: [

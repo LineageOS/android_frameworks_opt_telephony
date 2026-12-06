@@ -46,6 +46,8 @@ import android.telephony.SecurityAlgorithmUpdate;
 import android.telephony.SignalStrength;
 import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsCallProfile;
+import android.telephony.satellite.SatelliteEntitlementStatus;
+import android.telephony.satellite.SatelliteManager;
 import android.util.ArraySet;
 
 import androidx.test.filters.SmallTest;
@@ -455,6 +457,20 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testNotifySatelliteEntitlementStatusUpdated() {
+        int subId = mPhone.getSubId();
+        SatelliteEntitlementStatus status = new SatelliteEntitlementStatus.Builder()
+                .setEnabled(true)
+                .setDataMode(SatelliteManager.SATELLITE_DATA_SUPPORT_UNCONSTRAINED)
+                .setVoiceStatus(SatelliteManager.SATELLITE_VOICE_SUPPORT_CONSTRAINED)
+                .build();
+        mDefaultPhoneNotifierUT.notifySatelliteEntitlementStatusUpdated(mPhone, status);
+        verify(mTelephonyRegistryManager).notifySatelliteEntitlementStatusUpdated(
+                eq(subId), eq(status));
+    }
+
+    @Test
+    @SmallTest
     public void testCarrierRoamingNtnEligibleStateChanged() {
         int subId = mPhone.getSubId();
         mDefaultPhoneNotifierUT.notifyCarrierRoamingNtnEligibleStateChanged(mPhone, true);
@@ -481,7 +497,7 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
         SecurityAlgorithmUpdate update =
                 new SecurityAlgorithmUpdate(
                         CONNECTION_EVENT_VOLTE_SIP, SECURITY_ALGORITHM_EEA2,
-                        SECURITY_ALGORITHM_HMAC_SHA1_96, false);
+                        SECURITY_ALGORITHM_HMAC_SHA1_96, false, System.currentTimeMillis());
         mDefaultPhoneNotifierUT.notifySecurityAlgorithmsChanged(mPhone, update);
         verify(mTelephonyRegistryManager).notifySecurityAlgorithmsChanged(
                 eq(phoneId), eq(subId), eq(update));
@@ -496,7 +512,8 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
                 new CellularIdentifierDisclosure(NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
         mDefaultPhoneNotifierUT.notifyCellularIdentifierDisclosedChanged(mPhone, disclosure);
         verify(mTelephonyRegistryManager).notifyCellularIdentifierDisclosedChanged(
                 eq(phoneId), eq(subId), eq(disclosure));
@@ -505,7 +522,6 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testDomainSelectionEmergencyModeEntered() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         int type = TelephonyManager.DOMAIN_SELECTION_EMERGENCY_TYPE_CALL;
         int phoneId = mPhone.getPhoneId();
         int subId = mPhone.getSubId();
@@ -519,7 +535,6 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testDomainSelectionEmergencyModeExited() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         int type = TelephonyManager.DOMAIN_SELECTION_EMERGENCY_TYPE_CALL;
         int phoneId = mPhone.getPhoneId();
         int subId = mPhone.getSubId();
@@ -543,7 +558,8 @@ public class DefaultPhoneNotifierTest extends TelephonyTest {
                 new int[]{REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
                 123L, 456, 789, "101112",
                 RIL_RADIO_TECHNOLOGY_LTE,
-                false));
+                false,
+                System.currentTimeMillis()));
 
         mDefaultPhoneNotifierUT.notifyNetworkSecurityEvents(mPhone, events);
         verify(mTelephonyRegistryManager).notifyNetworkSecurityEvents(

@@ -682,7 +682,14 @@ public class EmergencyStateTracker {
                 exitEmergencySmsCallbackMode(STOP_REASON_OUTGOING_EMERGENCY_CALL_INITIATED);
                 mOngoingConnection = c;
                 mIsTestEmergencyNumber = isTestEmergencyNumber;
-                if (isInEcm()) {
+
+                // If an emergency call is already active during ECBM, skip exiting ECBM
+                // and resetting emergency mode to proceed directly with domain selection
+                // for the second emergency call.
+                boolean shouldExitEcbmForCall = isInEcm()
+                        && (!mFeatureFlags.ignoreEcbmExitOnSecondEmergencyCall()
+                                || mActiveEmergencyCalls.isEmpty());
+                if (shouldExitEcbmForCall) {
                     // Remove pending exit ECM runnable.
                     mHandler.removeCallbacks(mExitEcmRunnable);
                     releaseWakeLock();
@@ -772,16 +779,11 @@ public class EmergencyStateTracker {
         boolean wasActive = mActiveEmergencyCalls.remove(c);
 
         if (Objects.equals(mOngoingConnection, c)) {
-            if (mFeatureFlags.handleSecondEmergencyCall()) {
-                if (mActiveEmergencyCalls.isEmpty()) {
-                    mOngoingConnection = null;
-                    sendEmergencyCallStateChange(mPhone, false);
-                } else {
-                    mOngoingConnection = mActiveEmergencyCalls.valueAt(0);
-                }
-            } else {
+            if (mActiveEmergencyCalls.isEmpty()) {
                 mOngoingConnection = null;
                 sendEmergencyCallStateChange(mPhone, false);
+            } else {
+                mOngoingConnection = mActiveEmergencyCalls.valueAt(0);
             }
             mOngoingCallProperties = 0;
             unregisterForVoiceRegStateOrRatChanged();
@@ -824,6 +826,23 @@ public class EmergencyStateTracker {
 
         // Release any blocked thread immediately
         maybeNotifyTransportChangeCompleted(EMERGENCY_TYPE_CALL, true);
+    }
+
+    /**
+     * Updates the cached emergency registration result with the specified result.
+     *
+     * @param result The {@link EmergencyRegistrationResult} to cache.
+     */
+    public void updateEmergencyRegistrationResult(@NonNull EmergencyRegistrationResult result) {
+        if (!mFeatureFlags.updateEmergencyRegistrationResultWithScanResults()) {
+            return;
+        }
+        if (!isInEmergencyMode()) {
+            Rlog.w(TAG, "updateEmergencyRegistrationResult: Not in emergency mode. Ignoring.");
+            return;
+        }
+
+        mLastEmergencyRegistrationResult = result;
     }
 
     private void clearEmergencyCallInfo() {
@@ -1070,7 +1089,10 @@ public class EmergencyStateTracker {
         updateEmergencyModeChanged(phone, emergencyType, false);
     }
 
-    /** Returns last {@link EmergencyRegistrationResult} as set by {@code setEmergencyMode()}. */
+    /**
+     * Returns last {@link EmergencyRegistrationResult} as set by {@code setEmergencyMode()}
+     * or updated by scan results.
+     */
     public EmergencyRegistrationResult getEmergencyRegistrationResult() {
         return mLastEmergencyRegistrationResult;
     }
@@ -1151,6 +1173,11 @@ public class EmergencyStateTracker {
             if (emergencyType == EMERGENCY_TYPE_CALL) {
                 phone = mPhone;
             } else if (emergencyType == EMERGENCY_TYPE_SMS) {
+                if (!mActiveEmergencyCalls.isEmpty() || mOngoingConnection != null) {
+                    Rlog.i(TAG, "onEmergencyTransportChanged: Emergency call in progress. "
+                            + "Prioritizing emergency call, skipping SMS emergency mode set.");
+                    return;
+                }
                 phone = mSmsPhone;
             }
 
@@ -2489,10 +2516,6 @@ public class EmergencyStateTracker {
     private boolean notifyEmergencyModeChanged(@NonNull Phone phone,
             @TelephonyManager.DomainSelectionEmergencyType int type,
             boolean isInEmergencyMode, boolean emergencyModeEntered, String typeTag) {
-        if (!mFeatureFlags.domainSelectionEmergencyModeNotification()) {
-            return isInEmergencyMode;
-        }
-
         if (emergencyModeEntered != isInEmergencyMode) {
             Rlog.d(TAG, "notifyEmergencyModeChanged: " + typeTag
                     + " emergency mode " + (emergencyModeEntered ? "entered" : "exited"));

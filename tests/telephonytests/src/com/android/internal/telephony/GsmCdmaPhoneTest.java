@@ -26,12 +26,13 @@ import static com.android.internal.telephony.Phone.EVENT_SET_NULL_CIPHER_AND_INT
 import static com.android.internal.telephony.Phone.EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE;
 import static com.android.internal.telephony.Phone.EVENT_SRVCC_STATE_CHANGED;
 import static com.android.internal.telephony.Phone.EVENT_UICC_APPS_ENABLEMENT_STATUS_CHANGED;
-import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
 import static com.android.internal.telephony.SimulatedCommands.FAKE_IMEI;
 import static com.android.internal.telephony.SimulatedCommands.FAKE_IMEISV;
+import static com.android.internal.telephony.TelephonyTestUtils.waitForMs;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -63,14 +64,19 @@ import android.hardware.radio.modem.ImeiInfo;
 import android.os.AsyncResult;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.Process;
 import android.os.UserHandle;
 import android.os.UserManager;
 import android.os.WorkSource;
+import android.platform.test.annotations.DisableFlags;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.preference.PreferenceManager;
 import android.provider.DeviceConfig;
+import android.sysprop.TelephonyProperties;
 import android.telecom.TelecomManager;
 import android.telecom.VideoProfile;
 import android.telephony.AccessNetworkConstants;
@@ -98,7 +104,7 @@ import androidx.test.filters.SmallTest;
 
 import com.android.internal.telephony.domainselection.DomainSelectionResolver;
 import com.android.internal.telephony.emergency.EmergencyStateTracker;
-import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsPhone;
 import com.android.internal.telephony.imsphone.ImsPhoneCall;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
@@ -117,6 +123,7 @@ import com.android.internal.telephony.uicc.UiccSlot;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -129,6 +136,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidTestingRunner.class)
@@ -150,6 +158,9 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     private DeviceConfig.Properties mPreTestProperties;
     private CarrierConfigManager.CarrierConfigChangeListener mCarrierConfigChangeListener;
 
+    @Rule
+    public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     @Before
     public void setUp() throws Exception {
         super.setUp(getClass().getSimpleName());
@@ -160,11 +171,9 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         mUiccPort = mock(UiccPort.class);
         mMockCi = mock(CommandsInterface.class);
         adnRecordCache = mock(AdnRecordCache.class);
-        mFeatureFlags = mock(FeatureFlags.class);
 
         doReturn(false).when(mSST).isDeviceShuttingDown();
         doReturn(true).when(mImsManager).isVolteEnabledByPlatform();
-        doReturn(true).when(mFeatureFlags).allowedServices();
 
         mPhoneUT = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier, true, 0,
             PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory, (c, p) -> mImsManager,
@@ -189,12 +198,21 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         msg.what = integerArgumentCaptor.getValue();
         mPhoneUT.sendMessage(msg);
         processAllMessages();
+
+        doReturn(IccCardConstants.State.LOADED).when(mUiccProfile).getState();
+        doReturn(IccCardConstants.State.LOADED).when(mIccCard).getState();
+        doReturn(mUiccProfile).when(mUiccController).getUiccProfileForPhone(anyInt());
+
+        doReturn(true).when(mFeatureFlags).fixCsFallbackSsOnVowifi();
     }
 
     @After
     public void tearDown() throws Exception {
-        mPhoneUT.removeCallbacksAndMessages(null);
-        mPhoneUT = null;
+        if (mPhoneUT != null) {
+            mPhoneUT.removeCallbacksAndMessages(null);
+            mPhoneUT.dispose();
+            mPhoneUT = null;
+        }
         try {
             DeviceConfig.setProperties(mPreTestProperties);
         } catch (DeviceConfig.BadConfigException e) {
@@ -468,6 +486,31 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testDialInternal_silentRedialDuringEmergencyCall_doesNotIgnoreDial()
+            throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreIncallMmiForEmergency();
+        doReturn(true).when(mTelecomManager).isInEmergencyCall();
+        doReturn(true).when(mCT).isInEmergencyCall();
+
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+
+        mSST.mSS = mServiceState;
+        doReturn(ServiceState.STATE_IN_SERVICE).when(mServiceState).getState();
+
+        PhoneInternalInterface.DialArgs dialArgs = new PhoneInternalInterface.DialArgs.Builder()
+                .setIsEmergency(false)
+                .build();
+
+        mPhoneUT.dial("911", dialArgs);
+
+        verify(mCT).dialGsm(eq("911"), any(PhoneInternalInterface.DialArgs.class));
+    }
+
+    @Test
+    @SmallTest
     public void testWpsDialOverCs() throws Exception {
         try {
             setupForWpsCallTest();
@@ -607,7 +650,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    public void testEmergencySmsMode() {
+    public void testEmergencySmsMode() throws Exception {
         String emergencyNumber = "111";
         String nonEmergencyNumber = "222";
         int timeout = 200;
@@ -615,6 +658,10 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                 CarrierConfigManager.KEY_EMERGENCY_SMS_MODE_TIMER_MS_INT, timeout);
         mCarrierConfigChangeListener.onCarrierConfigChanged(0, 0, 0, 0);
         doReturn(true).when(mTelephonyManager).isEmergencyNumber(emergencyNumber);
+        RadioInterfaceCapabilityController radioController = mock(
+                RadioInterfaceCapabilityController.class);
+        replaceInstance(RadioInterfaceCapabilityController.class, "sInstance", null,
+                radioController);
 
         mPhoneUT.notifySmsSent(nonEmergencyNumber);
         processAllMessages();
@@ -639,13 +686,17 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    public void testEmergencySmsModeTimerUpdate() {
+    public void testEmergencySmsModeTimerUpdate() throws Exception {
         String emergencyNumber = "111";
         int timeout = 200;
         mContextFixture.getCarrierConfigBundle().putInt(
                 CarrierConfigManager.KEY_EMERGENCY_SMS_MODE_TIMER_MS_INT, timeout);
         mCarrierConfigChangeListener.onCarrierConfigChanged(0, 0, 0, 0);
         doReturn(true).when(mTelephonyManager).isEmergencyNumber(emergencyNumber);
+        RadioInterfaceCapabilityController radioController = mock(
+                RadioInterfaceCapabilityController.class);
+        replaceInstance(RadioInterfaceCapabilityController.class, "sInstance", null,
+                radioController);
 
         mPhoneUT.notifySmsSent(emergencyNumber);
         processAllMessages();
@@ -662,13 +713,17 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
-    public void testEmergencySmsModeWithTelephonyFeatureMapping() {
+    public void testEmergencySmsModeWithTelephonyFeatureMapping() throws Exception {
         String emergencyNumber = "111";
         int timeout = 200;
         mContextFixture.getCarrierConfigBundle().putInt(
                 CarrierConfigManager.KEY_EMERGENCY_SMS_MODE_TIMER_MS_INT, timeout);
         mCarrierConfigChangeListener.onCarrierConfigChanged(0, 0, 0, 0);
         doReturn(true).when(mTelephonyManager).isEmergencyNumber(emergencyNumber);
+        RadioInterfaceCapabilityController radioController = mock(
+                RadioInterfaceCapabilityController.class);
+        replaceInstance(RadioInterfaceCapabilityController.class, "sInstance", null,
+                radioController);
 
         // Feature flag enabled
         // Device does not have FEATURE_TELEPHONY_MESSAGING
@@ -1298,9 +1353,10 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testEventCarrierConfigChanged() {
+    public void testEventCarrierConfigChanged() throws Exception {
         doReturn(null).when(mSubscriptionManagerService).getSubscriptionProperty(anyInt(),
                 eq(SubscriptionManager.NR_ADVANCED_CALLING_ENABLED), anyString(), anyString());
+        addRadioCapabilities(new HashSet<>());
 
         mPhoneUT.mCi = mMockCi;
         mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
@@ -1319,12 +1375,14 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNrCapabilityChanged_firstRequest_incompleteCarrierConfig_changeNeeded() {
+    public void testNrCapabilityChanged_firstRequest_incompleteCarrierConfig_changeNeeded()
+            throws Exception {
         mPhoneUT.mCi = mMockCi;
         PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
         bundle.putIntArray(CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY,
                 new int[]{
                     CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA});
+        addRadioCapabilities(new HashSet<>());
 
         mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
         processAllMessages();
@@ -1348,7 +1406,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNrCapabilityChanged_firstRequest_noChangeNeeded() {
+    public void testNrCapabilityChanged_firstRequest_noChangeNeeded() throws Exception {
         mPhoneUT.mCi = mMockCi;
         PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
         bundle.putIntArray(CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY,
@@ -1356,6 +1414,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                     CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA,
                     CarrierConfigManager.CARRIER_NR_AVAILABILITY_SA});
         setIsCarrierConfigForIdentifiedCarrier(bundle, true);
+        addRadioCapabilities(new HashSet<>());
 
         mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
         processAllMessages();
@@ -1370,7 +1429,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNrCapabilityChanged_firstRequest_needsChange() {
+    public void testNrCapabilityChanged_firstRequest_needsChange() throws Exception {
         mPhoneUT.mCi = mMockCi;
         PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
         bundle.putIntArray(CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY,
@@ -1378,6 +1437,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                     CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA,
                     CarrierConfigManager.CARRIER_NR_AVAILABILITY_SA});
         setIsCarrierConfigForIdentifiedCarrier(bundle, true);
+        addRadioCapabilities(new HashSet<>());
 
         mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
         processAllMessages();
@@ -1392,7 +1452,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNrCapabilityChanged_CarrierConfigChanges() {
+    public void testNrCapabilityChanged_CarrierConfigChanges() throws Exception {
         // Initialize the inner cache and set the modem to N1 mode = enabled/true
         testNrCapabilityChanged_firstRequest_needsChange();
 
@@ -1402,6 +1462,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                 CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY,
                 new int[]{CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA});
         setIsCarrierConfigForIdentifiedCarrier(bundle, true);
+        addRadioCapabilities(new HashSet<>());
 
         mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
         processAllMessages();
@@ -1412,7 +1473,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNrCapabilityChanged_CarrierConfigChanges_ErrorResponse() {
+    public void testNrCapabilityChanged_CarrierConfigChanges_ErrorResponse() throws Exception {
         mPhoneUT.mCi = mMockCi;
         for (int i = 0; i < 2; i++) {
             PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
@@ -1421,6 +1482,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA,
                         CarrierConfigManager.CARRIER_NR_AVAILABILITY_SA});
             setIsCarrierConfigForIdentifiedCarrier(bundle, true);
+            addRadioCapabilities(new HashSet<>());
 
             mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
             processAllMessages();
@@ -1480,6 +1542,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
         bundle.putBoolean(CarrierConfigManager.KEY_VONR_ENABLED_BOOL, true);
         bundle.putBoolean(CarrierConfigManager.KEY_VONR_ON_BY_DEFAULT_BOOL, true);
+        addRadioCapabilities(new HashSet<>());
 
         // carrier config changed with KEY_CARRIER_CONFIG_APPLIED_BOOL as false
         mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
@@ -1557,6 +1620,41 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         LinkCapacityEstimate lce3 = captor.getValue().get(0);
         assertEquals(LinkCapacityEstimate.INVALID, lce3.getUplinkCapacityKbps());
         assertEquals(LinkCapacityEstimate.LCE_TYPE_COMBINED, lce3.getType());
+    }
+
+    @Test
+    public void testNrCapabilityChanged_PreventToggleDuringSimLoading() throws Exception {
+        mPhoneUT.mCi = mMockCi;
+        clearInvocations(mMockCi);
+        addRadioCapabilities(new HashSet<>());
+        doReturn(mUiccProfile).when(mUiccController).getUiccProfileForPhone(anyInt());
+
+        // 1. Initial state: SIM READY (not LOADED)
+        doReturn(IccCardConstants.State.READY).when(mUiccProfile).getState();
+        doReturn(IccCardConstants.State.READY).when(mIccCard).getState();
+
+        // 2. Trigger Carrier Config change that would disable N1 (no SA)
+        PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
+        bundle.putIntArray(
+                CarrierConfigManager.KEY_CARRIER_NR_AVAILABILITIES_INT_ARRAY,
+                new int[]{CarrierConfigManager.CARRIER_NR_AVAILABILITY_NSA});
+        setIsCarrierConfigForIdentifiedCarrier(bundle, true);
+
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
+        processAllMessages();
+
+        // VERIFY: No N1 commands are sent because SIM is NOT LOADED
+        verify(mMockCi, never()).isN1ModeEnabled(any());
+        verify(mMockCi, never()).setN1ModeEnabled(anyBoolean(), any());
+
+        // 3. Set SIM state to LOADED and re-trigger config processing
+        doReturn(IccCardConstants.State.LOADED).when(mUiccProfile).getState();
+        doReturn(IccCardConstants.State.LOADED).when(mIccCard).getState();
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
+        processAllMessages();
+
+        // VERIFY: Now that SIM is LOADED, it initializes and acts on the config
+        verify(mMockCi, times(1)).isN1ModeEnabled(any());
     }
 
     @Test
@@ -1662,7 +1760,131 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                 RILConstants.PREFERRED_NETWORK_MODE);
         assertEquals(defaultAllowedNetworkTypes, mPhoneUT.getAllowedNetworkTypes(
                 TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G));
+    }
 
+    @Test
+    @SmallTest
+    public void testGetAllowedNetworkTypes_flagDisabled() {
+        doReturn(false).when(mFeatureFlags).useSlotDefaultNetworkType();
+        long expectedDefault = RadioAccessFamily.getRafFromNetworkType(
+                RILConstants.PREFERRED_NETWORK_MODE);
+
+        // Slot 0 (mPhoneUT)
+        assertEquals(expectedDefault, mPhoneUT.getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+        assertEquals(expectedDefault, mPhoneUT.getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_POWER));
+
+        // Slot 1 (DSDS secondary phone)
+        GsmCdmaPhone phone1 = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier, true, 1,
+                PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory, (c, p) -> mImsManager,
+                mFeatureFlags);
+        try {
+            assertEquals(expectedDefault, phone1.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+            assertEquals(expectedDefault, phone1.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_POWER));
+        } finally {
+            phone1.removeCallbacksAndMessages(null);
+            phone1.dispose();
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testGetAllowedNetworkTypes_flagEnabled_slotDefaultCalculation() {
+        doReturn(true).when(mFeatureFlags).useSlotDefaultNetworkType();
+
+        List<Integer> defaultNetworkList = TelephonyProperties.default_network();
+        long expectedSlot0Default = (defaultNetworkList != null && !defaultNetworkList.isEmpty()
+                && defaultNetworkList.get(0) != null)
+                ? RadioAccessFamily.getRafFromNetworkType(defaultNetworkList.get(0))
+                : RadioAccessFamily.getRafFromNetworkType(RILConstants.PREFERRED_NETWORK_MODE);
+        long expectedSlot1Default = (defaultNetworkList != null && defaultNetworkList.size() > 1
+                && defaultNetworkList.get(1) != null)
+                ? RadioAccessFamily.getRafFromNetworkType(defaultNetworkList.get(1))
+                : RadioAccessFamily.getRafFromNetworkType(RILConstants.PREFERRED_NETWORK_MODE);
+
+        // Slot 0
+        assertEquals(expectedSlot0Default, mPhoneUT.getAllowedNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+
+        // Slot 1 (DSDS secondary phone)
+        GsmCdmaPhone phone1 = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier, true, 1,
+                PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory, (c, p) -> mImsManager,
+                mFeatureFlags);
+        try {
+            assertEquals(expectedSlot1Default, phone1.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+        } finally {
+            phone1.removeCallbacksAndMessages(null);
+            phone1.dispose();
+        }
+
+        // Out-of-bounds slot index fallback
+        GsmCdmaPhone phoneOutOfBounds = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier,
+                true, 999, PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory,
+                (c, p) -> mImsManager, mFeatureFlags);
+        try {
+            long expectedFallback = RadioAccessFamily.getRafFromNetworkType(
+                    RILConstants.PREFERRED_NETWORK_MODE);
+            assertEquals(expectedFallback, phoneOutOfBounds.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+        } finally {
+            phoneOutOfBounds.removeCallbacksAndMessages(null);
+            phoneOutOfBounds.dispose();
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testGetAllowedNetworkTypes_retentionAfterDbLoading_multiSim() {
+        doReturn(true).when(mFeatureFlags).useSlotDefaultNetworkType();
+
+        int subId0 = 1;
+        int subId1 = 2;
+        doReturn(subId0).when(mSubscriptionManagerService).getSubId(0);
+        doReturn(subId1).when(mSubscriptionManagerService).getSubId(1);
+
+        // Configure DB values for slot 0 (LTE) and slot 1 (NR)
+        long lteBitmask = TelephonyManager.NETWORK_TYPE_BITMASK_LTE;
+        long nrBitmask = TelephonyManager.NETWORK_TYPE_BITMASK_NR;
+
+        SubscriptionInfoInternal si0 = new SubscriptionInfoInternal.Builder()
+                .setId(subId0)
+                .setAllowedNetworkTypesForReasons("user=" + lteBitmask)
+                .build();
+        SubscriptionInfoInternal si1 = new SubscriptionInfoInternal.Builder()
+                .setId(subId1)
+                .setAllowedNetworkTypesForReasons("user=" + nrBitmask)
+                .build();
+
+        doReturn(si0).when(mSubscriptionManagerService).getSubscriptionInfoInternal(eq(subId0));
+        doReturn(si1).when(mSubscriptionManagerService).getSubscriptionInfoInternal(eq(subId1));
+
+        GsmCdmaPhone phone1 = new GsmCdmaPhone(mContext, mSimulatedCommands, mNotifier, true, 1,
+                PhoneConstants.PHONE_TYPE_GSM, mTelephonyComponentFactory, (c, p) -> mImsManager,
+                mFeatureFlags);
+        try {
+            // Before DB load, slot 1 returns slot default
+            assertFalse(phone1.isAllowedNetworkTypesLoadedFromDb());
+
+            // Load DB for slot 0 and slot 1
+            mPhoneUT.loadAllowedNetworksFromSubscriptionDatabase();
+            phone1.loadAllowedNetworksFromSubscriptionDatabase();
+
+            assertTrue(mPhoneUT.isAllowedNetworkTypesLoadedFromDb());
+            assertTrue(phone1.isAllowedNetworkTypesLoadedFromDb());
+
+            // After DB load, persisted values are retained and override slot default
+            assertEquals(lteBitmask, mPhoneUT.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+            assertEquals(nrBitmask, phone1.getAllowedNetworkTypes(
+                    TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_USER));
+        } finally {
+            phone1.removeCallbacksAndMessages(null);
+            phone1.dispose();
+        }
     }
 
     /**
@@ -2218,6 +2440,96 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         fdnCheckCleanup();
     }
 
+    private void setupDialCsfbOnVowifiTest(NetworkRegistrationInfo wwanNri) throws Exception {
+        // Prevent SimulatedCommands from auto-replying and causing an async MMI NPE
+        mPhoneUT.mCi = mMockCi;
+
+        // 1. Mock CS as Out of Service
+        mSST.mSS = mServiceState;
+        doReturn(ServiceState.STATE_OUT_OF_SERVICE).when(mServiceState).getState();
+
+        // 2. Mock WWAN PS
+        doReturn(wwanNri).when(mServiceState).getNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
+
+        // 3. Mock overall data RAT as IWLAN (VoWiFi is active)
+        doReturn(ServiceState.RIL_RADIO_TECHNOLOGY_IWLAN).when(mServiceState)
+                .getRilDataRadioTechnology();
+        doReturn(ServiceState.STATE_IN_SERVICE).when(mServiceState)
+                .getDataRegistrationState();
+
+        // 4. Setup CallTracker and ImsPhone mocks to prevent NullPointerExceptions
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+
+        doReturn(mServiceState).when(mImsPhone).getServiceState();
+
+        ImsPhoneCall imsPhoneCall = mock(ImsPhoneCall.class);
+        doReturn(false).when(imsPhoneCall).isRinging();
+        doReturn(imsPhoneCall).when(mImsPhone).getRingingCall();
+
+        replaceInstance(Phone.class, "mImsPhone", mPhoneUT, mImsPhone);
+    }
+
+    @Test
+    public void testDial_CsOutOfService_WwanPsInServiceOnNr_IwlanActive_allowsCsfb()
+            throws Exception {
+        NetworkRegistrationInfo wwanNri = new NetworkRegistrationInfo.Builder()
+                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(
+                        NetworkRegistrationInfo.REGISTRATION_STATE_HOME)
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_NR)
+                .build();
+        setupDialCsfbOnVowifiTest(wwanNri);
+
+        PhoneInternalInterface.DialArgs args =
+                new PhoneInternalInterface.DialArgs.Builder().build();
+        mPhoneUT.dial("*#21#", args);
+    }
+
+    @Test
+    public void testDial_CsOutOfService_WwanPsOutOfService_IwlanActive()
+            throws Exception {
+        NetworkRegistrationInfo wwanNri = new NetworkRegistrationInfo.Builder()
+                .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WWAN)
+                .setRegistrationState(
+                        NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_SEARCHING)
+                .setAccessNetworkTechnology(TelephonyManager.NETWORK_TYPE_UNKNOWN)
+                .build();
+        setupDialCsfbOnVowifiTest(wwanNri);
+
+        PhoneInternalInterface.DialArgs args =
+                new PhoneInternalInterface.DialArgs.Builder().build();
+
+        try {
+            mPhoneUT.dial("*#21#", args);
+            fail("Expected CallStateException due to WWAN PS being out of service");
+        } catch (CallStateException e) {
+            assertEquals(CallStateException.ERROR_OUT_OF_SERVICE, e.getError());
+        }
+    }
+
+    @Test
+    public void testDial_CsOutOfService_WwanPsNriNull_IwlanActive()
+            throws Exception {
+        setupDialCsfbOnVowifiTest(null);
+
+        PhoneInternalInterface.DialArgs args =
+                new PhoneInternalInterface.DialArgs.Builder().build();
+
+        try {
+            mPhoneUT.dial("*#21#", args);
+            fail("Expected CallStateException due to WWAN PS NRI being null");
+        } catch (CallStateException e) {
+            assertEquals(CallStateException.ERROR_OUT_OF_SERVICE, e.getError());
+        }
+    }
+
     @Test
     public void testDial_fdnCheck() throws Exception {
         // dial setup
@@ -2505,9 +2817,105 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         assertEquals(0, captureBitMask.getValue() & TelephonyManager.NETWORK_CLASS_BITMASK_2G);
     }
 
+    // This test only validates whether the key2gToggleEmergency flag is functional by disabling it.
+    // If the flag is removed from the system, we should remove these test cases.
+    @Test
+    public void testSetAllowedEmergencyNetworkTypes_flag2gToggleEmergencyFalse() throws Exception {
+        // 2g is disabled by admin
+        UserManager userManagerMock = mContext.getSystemService(UserManager.class);
+        when(userManagerMock.hasUserRestriction(UserManager.DISALLOW_CELLULAR_2G)).thenReturn(true);
+        mContext.sendBroadcast(new Intent(UserManager.ACTION_USER_RESTRICTIONS_CHANGED));
+        doReturn(false).when(mFeatureFlags).key2gToggleEmergency();
+
+        // carrier requests 2g to be enabled
+        mPhoneUT.setAllowedEmergencyNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_CARRIER,
+                TelephonyManager.NETWORK_CLASS_BITMASK_2G, null);
+
+        assertFalse(mPhoneUT.isUse2gForEmergencyCalls());
+    }
+
+    @Test
+    public void testSetAllowedEmergencyNetworkTypes_2gDisabledByUserAdmin() throws Exception {
+        // circumvent loading/saving to sim db. it's not behavior under test.
+        TelephonyManager.setupISubForTest(mock(SubscriptionManagerService.class));
+        TelephonyManager.enableServiceHandleCaching();
+        mPhoneUT.loadAllowedNetworksFromSubscriptionDatabase();
+
+        // 2g is disabled by admin
+        UserManager userManagerMock = mContext.getSystemService(UserManager.class);
+        when(userManagerMock.hasUserRestriction(UserManager.DISALLOW_CELLULAR_2G)).thenReturn(true);
+        mContext.sendBroadcast(new Intent(UserManager.ACTION_USER_RESTRICTIONS_CHANGED));
+
+        // carrier requests 2g to be enabled
+        mPhoneUT.setAllowedEmergencyNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_ENABLE_2G,
+                TelephonyManager.NETWORK_CLASS_BITMASK_2G, null);
+
+        // Assert that 2g was passed as an allowed network type to the modem
+        ArgumentCaptor<Integer> captureBitMask = ArgumentCaptor.forClass(Integer.class);
+        // One call for the admin restriction update, another by this test
+        verify(mSimulatedCommandsVerifier, times(2)).setAllowedNetworkTypesBitmap(
+                captureBitMask.capture(),
+                nullable(Message.class));
+        assertNotEquals(0, captureBitMask.getValue() & TelephonyManager.NETWORK_CLASS_BITMASK_2G);
+        assertTrue(mPhoneUT.isUse2gForEmergencyCalls());
+
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_TIMEOUT_EMERGENCY_CALLS));
+        processAllMessages();
+
+        // Assert that 2g was not passed as an allowed network type to the modem
+        ArgumentCaptor<Integer> captureBitmapMask = ArgumentCaptor.forClass(Integer.class);
+        verify(mSimulatedCommandsVerifier, times(3)).setAllowedNetworkTypesBitmap(
+                captureBitmapMask.capture(),
+                nullable(Message.class));
+        assertEquals(0, captureBitmapMask.getValue() & TelephonyManager.NETWORK_CLASS_BITMASK_2G);
+        assertFalse(mPhoneUT.isUse2gForEmergencyCalls());
+    }
+
+    @Test
+    public void testSetAllowedEmergencyNetworkTypes() throws Exception {
+        // circumvent loading/saving to sim db. it's not behavior under test.
+        TelephonyManager.setupISubForTest(mock(SubscriptionManagerService.class));
+        TelephonyManager.enableServiceHandleCaching();
+        mPhoneUT.loadAllowedNetworksFromSubscriptionDatabase();
+        AtomicBoolean messageExecuted = new AtomicBoolean(false);
+        Message message = new Handler(Looper.myLooper()) {
+            @Override
+            public void handleMessage(Message msg) {
+                messageExecuted.set(true);
+            }
+        }.obtainMessage();
+        mContextFixture.putResource(
+                com.android.internal.R.string.config_network_change_notification,
+                "com.android/com.android.test");
+        ResolveInfo resolveInfo = new ResolveInfo();
+        doReturn(Collections.singletonList(resolveInfo)).when(mPackageManager)
+                                                        .queryBroadcastReceivers(any(), anyInt());
+
+        // carrier requests 2g to be enabled
+        mPhoneUT.setAllowedEmergencyNetworkTypes(
+                TelephonyManager.ALLOWED_NETWORK_TYPES_REASON_CARRIER,
+                TelephonyManager.NETWORK_CLASS_BITMASK_2G, message);
+        // Assert that 2g was passed as an allowed network type to the modem
+        ArgumentCaptor<Integer> captureBitMask = ArgumentCaptor.forClass(Integer.class);
+        // One call for the admin restriction update, another by this test
+        verify(mSimulatedCommandsVerifier).setAllowedNetworkTypesBitmap(
+                captureBitMask.capture(),
+                nullable(Message.class));
+        assertNotEquals(0, captureBitMask.getValue() & TelephonyManager.NETWORK_CLASS_BITMASK_2G);
+        assertFalse(mPhoneUT.isUse2gForEmergencyCalls());
+
+        processAllMessages();
+
+        verify(mContext).sendBroadcastAsUser(any(Intent.class), eq(UserHandle.ALL));
+        assertTrue(messageExecuted.get());
+    }
+
     @Test
     @SmallTest
     public void testEcbm() throws Exception {
+        doReturn(false).when(mFeatureFlags).deleteCdma();
         assertFalse(mPhoneUT.isInEcm());
 
         mPhoneUT.handleMessage(mPhoneUT.obtainMessage(
@@ -2694,7 +3102,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
         phoneUT.sendMessage(
                 mPhoneUT.obtainMessage(
                         Phone.EVENT_CELL_IDENTIFIER_DISCLOSURE,
@@ -2754,7 +3163,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         CellularIdentifierDisclosure.NAS_PROTOCOL_MESSAGE_ATTACH_REQUEST,
                         CellularIdentifierDisclosure.CELLULAR_IDENTIFIER_IMSI,
                         "001001",
-                        false);
+                        false,
+                        System.currentTimeMillis());
         phoneUT.sendMessage(
                 mPhoneUT.obtainMessage(
                         Phone.EVENT_CELL_IDENTIFIER_DISCLOSURE,
@@ -2783,7 +3193,44 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testCellularIdentifierDisclosure_unsupportedByModemOnRadioAvailable() {
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testCellularIdentifier_unsupportedByModemOnRadioAvailable_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+        assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
+
+        // The following block emulates incoming messages from the modem in the case that
+        // the modem does not support the new HAL APIs. We expect the phone instance to attempt
+        // to set cipher-identifier-transparency-enabled state when the radio becomes available.
+        sendRadioAvailableToPhone(phoneUT);
+        verify(mMockCi, times(1)).setCellularIdentifierTransparencyEnabled(eq(true),
+                any(Message.class));
+        sendRequestNotSupportedToPhone(phoneUT, EVENT_SET_IDENTIFIER_DISCLOSURE_ENABLED_DONE);
+
+        assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testCellularIdentifier_supportedByModem_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+        assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
+
+        // The following block emulates incoming messages from the modem in the case that
+        // the modem supports the new HAL APIs. We expect the phone instance to attempt
+        // to set cipher-identifier-transparency-enabled state when the radio becomes available.
+        sendRadioAvailableToPhone(phoneUT);
+        verify(mMockCi, times(1)).setCellularIdentifierTransparencyEnabled(eq(true),
+                any(Message.class));
+        sendRequestSuccessToPhone(phoneUT, EVENT_SET_IDENTIFIER_DISCLOSURE_ENABLED_DONE);
+
+        assertTrue(phoneUT.isIdentifierDisclosureTransparencySupported());
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testCellularIdentifier_unsupportedByModemOnRadioAvailable_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
         assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
 
@@ -2799,7 +3246,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testCellularIdentifierDisclosure_supportedByModem() {
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testCellularIdentifier_supportedByModem_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
         assertFalse(phoneUT.isIdentifierDisclosureTransparencySupported());
 
@@ -2838,7 +3286,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                 new int[]{NetworkSecurityEvent.REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
                 123L, 456, 789, "101112",
                 ServiceState.RIL_RADIO_TECHNOLOGY_LTE,
-                false));
+                false,
+                System.currentTimeMillis()));
         phoneUT.sendMessage(
                 phoneUT.obtainMessage(
                         Phone.EVENT_NETWORK_SECURITY_EVENTS,
@@ -2875,7 +3324,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                 new int[]{NetworkSecurityEvent.REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
                 123L, 456, 789, "101112",
                 ServiceState.RIL_RADIO_TECHNOLOGY_LTE,
-                false));
+                false,
+                System.currentTimeMillis()));
 
         phoneUT.sendMessage(
                 phoneUT.obtainMessage(
@@ -2919,7 +3369,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         SecurityAlgorithmUpdate.CONNECTION_EVENT_PS_SIGNALLING_3G,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_UEA1,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_AUTH_HMAC_SHA2_256_128,
-                        true);
+                        true,
+                        System.currentTimeMillis());
 
         phoneUT.sendMessage(
                 mPhoneUT.obtainMessage(
@@ -2942,7 +3393,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
                         SecurityAlgorithmUpdate.CONNECTION_EVENT_PS_SIGNALLING_3G,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_UEA1,
                         SecurityAlgorithmUpdate.SECURITY_ALGORITHM_AUTH_HMAC_SHA2_256_128,
-                        true);
+                        true,
+                        System.currentTimeMillis());
 
         phoneUT.sendMessage(
                 mPhoneUT.obtainMessage(
@@ -3011,7 +3463,63 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNullCipherNotification_unsupportedByModemOnRadioAvailable() {
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_unsupportedByModemOnRadioAvailable_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+        assertFalse(phoneUT.isNullCipherNotificationSupported());
+
+        sendRadioAvailableToPhone(phoneUT);
+        verify(mMockCi, times(1)).setSecurityAlgorithmsUpdatedEnabled(eq(true), any(Message.class));
+        sendRequestNotSupportedToPhone(phoneUT, EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE);
+
+        assertFalse(phoneUT.isNullCipherNotificationSupported());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_supportedByModem_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+        assertFalse(phoneUT.isNullCipherNotificationSupported());
+
+        sendRadioAvailableToPhone(phoneUT);
+        verify(mMockCi, times(1)).setSecurityAlgorithmsUpdatedEnabled(eq(true), any(Message.class));
+        sendRequestSuccessToPhone(phoneUT, EVENT_SET_SECURITY_ALGORITHMS_UPDATED_ENABLED_DONE);
+
+        assertTrue(phoneUT.isNullCipherNotificationSupported());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_preferenceEnabled_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+
+        setNullCipherNotificationPreferenceEnabled(true);
+        phoneUT.handleNullCipherNotificationPreferenceChanged();
+
+        verify(mNullCipherNotifier, times(1)).enable(eq(mContext));
+        verify(mMockCi, times(1)).setSecurityAlgorithmsUpdatedEnabled(eq(true), any(Message.class));
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_preferenceDisabled_enableCellularApi() {
+        when(mFeatureFlags.keyEnableCellularSecurityApi()).thenReturn(true);
+        Mockito.reset(mNullCipherNotifier);
+        GsmCdmaPhone phoneUT = makeNewPhoneUT();
+
+        setNullCipherNotificationPreferenceEnabled(false);
+        phoneUT.handleNullCipherNotificationPreferenceChanged();
+
+        verify(mNullCipherNotifier, times(1)).disable(eq(mContext));
+        verify(mMockCi, times(1)).setSecurityAlgorithmsUpdatedEnabled(eq(true), any(Message.class));
+    }
+
+    @Test
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_unsupportedByModemOnRadioAvailable_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
         assertFalse(phoneUT.isNullCipherNotificationSupported());
 
@@ -3024,7 +3532,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNullCipherNotification_supportedByModem() {
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_supportedByModem_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
         assertFalse(phoneUT.isNullCipherNotificationSupported());
 
@@ -3037,7 +3546,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNullCipherNotification_preferenceEnabled() {
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_preferenceEnabled_diableCellularApi() {
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
 
         setNullCipherNotificationPreferenceEnabled(true);
@@ -3049,7 +3559,8 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testNullCipherNotification_preferenceDisabled() {
+    @DisableFlags(Flags.FLAG_KEY_ENABLE_CELLULAR_SECURITY_API)
+    public void testNullCipherNotification_preferenceDisabled_diableCellularApi() {
         Mockito.reset(mNullCipherNotifier);
         GsmCdmaPhone phoneUT = makeNewPhoneUT();
 
@@ -3124,7 +3635,6 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         mPhoneUT.mCi = mMockCi;
         int subId = 1;
         doReturn(subId).when(mSubscriptionManagerService).getSubId(anyInt());
-        doReturn(true).when(mFeatureFlags).keyCarrier2gToggle();
         TelephonyManager.setupISubForTest(mSubscriptionManagerService);
         TelephonyManager.enableServiceHandleCaching();
         mPhoneUT.loadAllowedNetworksFromSubscriptionDatabase();
@@ -3164,27 +3674,7 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     }
 
     @Test
-    public void testUpdateDefaultEnable2gSettings_disabledFlagKeyCarrier2gToggle()
-            throws Exception {
-        mPhoneUT.mCi = mMockCi;
-        int subId = 1;
-        doReturn(subId).when(mSubscriptionManagerService).getSubId(anyInt());
-        doReturn(false).when(mFeatureFlags).keyCarrier2gToggle();
-        RadioInterfaceCapabilityController radioController = mock(
-                RadioInterfaceCapabilityController.class);
-        replaceInstance(RadioInterfaceCapabilityController.class, "sInstance", null,
-                radioController);
-
-        // Update cc settings
-        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
-        processAllMessages();
-
-        verify(radioController, never()).getCapabilities();
-    }
-
-    @Test
     public void testUpdateDefaultEnable2gSettings_InvalidSubcriptionId() throws Exception {
-        doReturn(true).when(mFeatureFlags).keyCarrier2gToggle();
         doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mSubscriptionManagerService)
                 .getSubId(anyInt());
         RadioInterfaceCapabilityController radioController = mock(
@@ -3204,7 +3694,6 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
             throws Exception {
         int subId = 1;
         doReturn(subId).when(mSubscriptionManagerService).getSubId(anyInt());
-        doReturn(true).when(mFeatureFlags).keyCarrier2gToggle();
         addRadioCapabilities(new HashSet<>());
 
         // Update cc settings
@@ -3219,7 +3708,6 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
             throws Exception {
         int subId = 1;
         doReturn(subId).when(mSubscriptionManagerService).getSubId(anyInt());
-        doReturn(true).when(mFeatureFlags).keyCarrier2gToggle();
         addRadioCapabilities(new HashSet<>(
                 Arrays.asList(TelephonyManager.CAPABILITY_USES_ALLOWED_NETWORK_TYPES_BITMASK)));
         // 2g is disabled by carrier
@@ -3240,7 +3728,6 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     public void testUpdateDefaultEnable2gSettings_commandException() throws Exception {
         int subId = 1;
         doReturn(subId).when(mSubscriptionManagerService).getSubId(anyInt());
-        doReturn(true).when(mFeatureFlags).keyCarrier2gToggle();
         doReturn(subId).when(mSubscriptionManagerService).getSubId(anyInt());
         addRadioCapabilities(new HashSet<>(
                 Arrays.asList(TelephonyManager.CAPABILITY_USES_ALLOWED_NETWORK_TYPES_BITMASK)));
@@ -3282,6 +3769,24 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
     private boolean isCarrier2gToggleUpdated(int subId) {
         SharedPreferences sp = PreferenceManager.getDefaultSharedPreferences(mContext);
         return sp.getBoolean(mPhoneUT.PREF_KEY_HAS_APPLIED_2G_PROTECTION_DEFAULT + subId, false);
+    }
+
+    public void testMissingSscTriggersIllegalStateException() {
+        mSignalStrengthController = null;
+        final Phone phoneUT = makeNewPhoneUT();
+        final Message onComplete = mTestHandler.obtainMessage(123456);
+
+        phoneUT.requestSignalStrengthUpdate(onComplete, null);
+        processAllMessages();
+
+        ArgumentCaptor<Message> messageArgumentCaptor = ArgumentCaptor.forClass(Message.class);
+        // Verify that message is sent back with exception.
+        verify(mTestHandler, times(1)).sendMessageAtTime(messageArgumentCaptor.capture(),
+                anyLong());
+        Message rspMessage = messageArgumentCaptor.getValue();
+        assertEquals(onComplete, rspMessage);
+        AsyncResult result = (AsyncResult) rspMessage.obj;
+        assertTrue(result.exception instanceof IllegalStateException);
     }
 
     private void sendRadioAvailableToPhone(GsmCdmaPhone phone) {
@@ -3402,6 +3907,74 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testDeviceIdAllZeros() throws Exception {
+        replaceInstance(GsmCdmaPhone.class, "mImei", mPhoneUT, null);
+        String[] respId = new String[]{"000000000000000", "00", "esn", "meid"};
+        Message msg = mPhoneUT.obtainMessage(Phone.EVENT_GET_DEVICE_IDENTITY_DONE,
+                new AsyncResult(null, respId, null));
+        mPhoneUT.sendMessage(msg);
+        processAllMessages();
+
+        assertNull(mPhoneUT.getDeviceId());
+        assertNull(mPhoneUT.getImei());
+        assertEquals(Phone.IMEI_TYPE_UNKNOWN, mPhoneUT.getImeiType());
+    }
+
+    @Test
+    @SmallTest
+    public void testImeiInfoAllZeros() {
+        ImeiInfo imeiInfo = new ImeiInfo();
+        imeiInfo.imei = "000000000000000";
+        imeiInfo.svn = "00";
+        imeiInfo.type = ImeiInfo.ImeiType.PRIMARY;
+
+        Message msg = mPhoneUT.obtainMessage(Phone.EVENT_GET_DEVICE_IMEI_DONE,
+                new AsyncResult(null, imeiInfo, null));
+        mPhoneUT.sendMessage(msg);
+        processAllMessages();
+
+        assertNull(mPhoneUT.getImei());
+        assertEquals(Phone.IMEI_TYPE_UNKNOWN, mPhoneUT.getImeiType());
+    }
+
+    @Test
+    @SmallTest
+    public void testImeiValid() throws Exception {
+        replaceInstance(GsmCdmaPhone.class, "mImei", mPhoneUT, null);
+        String[] respId = new String[]{"123456789012345", "01", "esn", "meid"};
+        Message msg = mPhoneUT.obtainMessage(Phone.EVENT_GET_DEVICE_IDENTITY_DONE,
+                new AsyncResult(null, respId, null));
+        mPhoneUT.sendMessage(msg);
+        processAllMessages();
+
+        assertEquals("123456789012345", mPhoneUT.getDeviceId());
+        assertEquals("123456789012345", mPhoneUT.getImei());
+    }
+
+    @Test
+    @SmallTest
+    public void testSendDialerSpecialCode() {
+        mPhoneUT.sendDialerSpecialCode("4636");
+
+        ArgumentCaptor<Intent> intentCaptor = ArgumentCaptor.forClass(Intent.class);
+        verify(mContext, times(2)).sendBroadcastAsUser(intentCaptor.capture(), eq(UserHandle.ALL));
+
+        List<Intent> intents = intentCaptor.getAllValues();
+        assertEquals(2, intents.size());
+
+        Intent intent1 = intents.get(0);
+        assertEquals(TelephonyIntents.SECRET_CODE_ACTION, intent1.getAction());
+        assertEquals("android_secret_code://4636", intent1.getData().toString());
+        assertTrue((intent1.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) != 0);
+
+        Intent intent2 = intents.get(1);
+        assertEquals(TelephonyManager.ACTION_SECRET_CODE, intent2.getAction());
+        assertEquals("android_secret_code://4636", intent2.getData().toString());
+        assertTrue((intent2.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) != 0);
+    }
+
+    @Test
+    @SmallTest
     public void testHandleUssdRequestWithInCallMmiCode() throws Exception {
         replaceInstance(GsmCdmaPhone.class, "mCT", mPhoneUT, mCT);
         replaceInstance(Phone.class, "mImsPhone", mPhoneUT, null);
@@ -3411,12 +3984,163 @@ public class GsmCdmaPhoneTest extends TelephonyTest {
         mCT.mRingingCall = mGsmCdmaCall;
         doReturn(GsmCdmaCall.State.INCOMING).when(mGsmCdmaCall).getState();
 
-        android.os.ResultReceiver mockCallback =
-                org.mockito.Mockito.mock(android.os.ResultReceiver.class);
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
         boolean handled = mPhoneUT.handleUssdRequest("2", mockCallback);
 
         assertTrue(handled);
         // Verify we NEVER triggered GsmCdmaCallTracker.acceptCall
         verify(mCT, never()).acceptCall();
     }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestNonMmi() throws Exception {
+        mPhoneUT.setImsPhone(null);
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        boolean handled = mPhoneUT.handleUssdRequest("12345678", mockCallback);
+        assertTrue(handled);
+        // Verify it sent USSD_RETURN_FAILURE
+        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mockCallback).send(eq(TelephonyManager.USSD_RETURN_FAILURE), bundleCaptor.capture());
+        // Verify we didn't call dialGsm
+        verify(mCT, never()).dialGsm(anyString(), any(PhoneInternalInterface.DialArgs.class));
+    }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestClir() throws Exception {
+        mPhoneUT.setImsPhone(null);
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        // *31#12345678 is temporary mode CLIR
+        boolean handled = mPhoneUT.handleUssdRequest("*31#12345678", mockCallback);
+        assertTrue(handled);
+        // Verify it sent USSD_RETURN_FAILURE
+        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mockCallback).send(eq(TelephonyManager.USSD_RETURN_FAILURE), bundleCaptor.capture());
+        // Verify we didn't call dialGsm
+        verify(mCT, never()).dialGsm(anyString(), any(PhoneInternalInterface.DialArgs.class));
+    }
+
+    @Test
+    public void testUpdateVoNrSettings_visibilityFalse_ignoresUserPreference() throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreVonrUserPreferenceWhenToggleHidden();
+        mPhoneUT.mCi = mMockCi;
+
+        // SIM loaded
+        doReturn(IccCardConstants.State.LOADED).when(mUiccProfile).getState();
+        doReturn(mUiccProfile).when(mUiccController).getUiccProfileForPhone(anyInt());
+
+        PersistableBundle bundle = mContextFixture.getCarrierConfigBundle();
+        setIsCarrierConfigForIdentifiedCarrier(bundle, true);
+        bundle.putBoolean(CarrierConfigManager.KEY_VONR_ENABLED_BOOL, true);
+        bundle.putBoolean(CarrierConfigManager.KEY_VONR_SETTING_VISIBILITY_BOOL, false);
+        bundle.putBoolean(CarrierConfigManager.KEY_VONR_ON_BY_DEFAULT_BOOL, true);
+        addRadioCapabilities(new HashSet<>());
+
+        SubscriptionInfoInternal si = new SubscriptionInfoInternal.Builder()
+                .setId(1)
+                .setNrAdvancedCallingEnabled(0)
+                .build();
+        doReturn(si).when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());
+
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
+        processAllMessages();
+
+        // Verify that when KEY_VONR_SETTING_VISIBILITY_BOOL is false, user preference (0 / OFF)
+        // is ignored and KEY_VONR_ON_BY_DEFAULT_BOOL (true) is used instead.
+        verify(mMockCi, times(1)).setVoNrEnabled(eq(true), any(), any());
+
+        // Test with KEY_VONR_ON_BY_DEFAULT_BOOL as false and user preference as ON (1)
+        org.mockito.Mockito.clearInvocations(mMockCi);
+        bundle.putBoolean(CarrierConfigManager.KEY_VONR_ON_BY_DEFAULT_BOOL, false);
+
+        si = new SubscriptionInfoInternal.Builder()
+                .setId(1)
+                .setNrAdvancedCallingEnabled(1)
+                .build();
+        doReturn(si).when(mSubscriptionManagerService).getSubscriptionInfoInternal(anyInt());
+
+        mPhoneUT.sendMessage(mPhoneUT.obtainMessage(Phone.EVENT_CARRIER_CONFIG_CHANGED));
+        processAllMessages();
+
+        // Verify that user preference (1 / ON) is ignored and KEY_VONR_ON_BY_DEFAULT_BOOL (false)
+        // is used instead.
+        verify(mMockCi, times(1)).setVoNrEnabled(eq(false), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testIsDialStringInCallMmiCode() {
+        mPhoneUT.setImsPhone(null);
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+
+        // Not in call
+        doReturn(GsmCdmaCall.State.IDLE).when(mGsmCdmaCall).getState();
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("0"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("1"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("2"));
+
+        // In call
+        doReturn(GsmCdmaCall.State.ACTIVE).when(mGsmCdmaCall).getState();
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("0"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("00"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("1"));
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("10"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("100"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("2"));
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("20"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("200"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("3"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("30"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("4"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("40"));
+
+        assertTrue(mPhoneUT.isDialStringInCallMmiCode("5"));
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("50"));
+
+        assertFalse(mPhoneUT.isDialStringInCallMmiCode("123456"));
+    }
+
+    @Test
+    @SmallTest
+    public void testDialInternal_inCallMmiDuringEmergencyCall_ignoresMmi()
+            throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreIncallMmiForEmergency();
+        doReturn(true).when(mTelecomManager).isInEmergencyCall();
+        doReturn(true).when(mCT).isInEmergencyCall();
+
+        mCT.mForegroundCall = mGsmCdmaCall;
+        mCT.mBackgroundCall = mGsmCdmaCall;
+        mCT.mRingingCall = mGsmCdmaCall;
+        doReturn(GsmCdmaCall.State.ACTIVE).when(mGsmCdmaCall).getState();
+
+        PhoneInternalInterface.DialArgs dialArgs = new PhoneInternalInterface.DialArgs.Builder()
+                .setIsEmergency(false)
+                .build();
+
+        Connection connection = mPhoneUT.dial("1", dialArgs);
+
+        assertNull(connection);
+        verify(mCT, never()).dialGsm(anyString(), any(PhoneInternalInterface.DialArgs.class));
+        verify(mCT, never()).acceptCall();
+        verify(mCT, never()).hangup(any(GsmCdmaCall.class));
+    }
 }
+

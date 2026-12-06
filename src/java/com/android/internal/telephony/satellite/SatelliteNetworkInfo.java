@@ -38,11 +38,15 @@ public class SatelliteNetworkInfo {
      */
     public Map<String,String> mAllowedServicesInfo;
 
+    /** Stored the PurchaseCapable flag for the plmn. */
+    public boolean mPurchaseCapable;
+
     public SatelliteNetworkInfo(String plmn, String dataPlanType,
-            Map<String,String> allowedServicesInfo) {
+            Map<String, String> allowedServicesInfo, boolean purchaseCapable) {
         mPlmn = plmn;
         mDataPlanType = dataPlanType;
         mAllowedServicesInfo = allowedServicesInfo != null
                 ? new HashMap<>(allowedServicesInfo) : null;
+        mPurchaseCapable = purchaseCapable;
     }
 }

@@ -60,7 +60,6 @@ import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 
 import com.android.internal.R;
-import com.android.internal.os.SomeArgs;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.SmsDispatchersController;
@@ -131,6 +130,7 @@ public class DatagramDispatcherTest extends TelephonyTest {
     SatelliteDatagram mDatagram;
     InOrder mInOrder;
     private PendingRequest mPendingSms;
+    private PendingRequest mCapturedPendingRequest;
 
     private static final long TIMEOUT = 500;
     private List<Integer> mIntegerConsumerResult = new ArrayList<>();
@@ -169,7 +169,6 @@ public class DatagramDispatcherTest extends TelephonyTest {
         replaceInstance(SessionMetricsStats.class, "sInstance", null,
                 mMockSessionMetricsStats);
 
-        doReturn(true).when(mFeatureFlags).satelliteImproveMultiThreadDesign();
         doReturn(SatelliteConstants.DEFAULT_PLMN).when(mPhone).getOperatorNumeric();
         mDatagramDispatcherUT = new TestDatagramDispatcher(mContext, Looper.myLooper(),
                 mFeatureFlags,
@@ -1317,6 +1316,116 @@ public class DatagramDispatcherTest extends TelephonyTest {
     }
 
     @Test
+    public void testMtSmsPolling_onFailure_throttlesAndClearsShouldPoll() {
+        mContextFixture.putBooleanResource(R.bool.config_enabled_mt_sms_polling, true);
+        // Mock success throttle to 1s for fast execution
+        mContextFixture.putIntResource(
+                R.integer.config_mt_sms_polling_throttle_millis, 1000);
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_allow_check_message_in_not_connected,
+                true);
+        doReturn(false).when(mMockSatelliteController).isSatelliteBeingDisabled();
+        doReturn(false).when(mMockSatelliteController).isSatelliteDisabled();
+        when(mMockSatelliteController.shouldSendSmsToDatagramDispatcher(any(Phone.class)))
+                .thenReturn(true);
+        when(mMockSatelliteController.isP2PSmsDisallowedOnCarrierRoamingNtn(anyInt()))
+                .thenReturn(false);
+
+        mCapturedPendingRequest = null;
+        doAnswer(invocation -> {
+            PendingRequest pendingRequest = new PendingRequest(
+                    SmsDispatchersController.PendingRequest.TYPE_TEXT, null, "test-app",
+                    Binder.getCallingUserHandle().getIdentifier(), "1111", "2222",
+                    asArrayList(null), asArrayList(null), false, null, 0,
+                    asArrayList("text"), null, false, 0, false, 10, 100L, false,
+                    /* isMtSmsPolling= */ true, /* uid= */ Process.INVALID_UID);
+            mDatagramDispatcherUT.sendSms(pendingRequest);
+            mCapturedPendingRequest = pendingRequest;
+            return null;
+        }).when(mMockSmsDispatchersController).sendMtSmsPollingMessage();
+
+        mDatagramDispatcherUT.setDeviceAlignedWithSatellite(true);
+        mDatagramDispatcherUT.onSatelliteModemStateChanged(
+                SatelliteManager.SATELLITE_MODEM_STATE_CONNECTED);
+        processAllMessages();
+
+        verify(mMockSmsDispatchersController, times(1)).sendMtSmsPollingMessage();
+        assertThat(mCapturedPendingRequest).isNotNull();
+        long firstMessageId = mCapturedPendingRequest.uniqueMessageId;
+
+        // Failure: should start throttle and clear mShouldPollMtSms to false
+        mDatagramDispatcherUT.onSendSmsDone(mPhone.getSubId(), firstMessageId, false);
+        processAllMessages();
+
+        // Throttle timeout -> Should NOT trigger another attempt
+        // because mShouldPollMtSms was set to false on failure
+        clearInvocations(mMockSmsDispatchersController);
+        moveTimeForward(1000);
+        processAllMessages();
+        verify(mMockSmsDispatchersController, never()).sendMtSmsPollingMessage();
+    }
+
+
+    @Test
+    public void testMtSmsPolling_reconnection_respectsThrottle() {
+        mContextFixture.putBooleanResource(R.bool.config_enabled_mt_sms_polling, true);
+        mContextFixture.putIntResource(
+                R.integer.config_mt_sms_polling_throttle_millis, 1000);
+        mContextFixture.putBooleanResource(
+                R.bool.config_satellite_allow_check_message_in_not_connected,
+                true);
+        doReturn(false).when(mMockSatelliteController).isSatelliteBeingDisabled();
+        doReturn(false).when(mMockSatelliteController).isSatelliteDisabled();
+        when(mMockSatelliteController.shouldSendSmsToDatagramDispatcher(any(Phone.class)))
+                .thenReturn(true);
+        when(mMockSatelliteController.isP2PSmsDisallowedOnCarrierRoamingNtn(anyInt()))
+                .thenReturn(false);
+
+        mCapturedPendingRequest = null;
+        doAnswer(invocation -> {
+            PendingRequest pendingRequest = new PendingRequest(
+                    SmsDispatchersController.PendingRequest.TYPE_TEXT, null, "test-app",
+                    Binder.getCallingUserHandle().getIdentifier(), "1111", "2222",
+                    asArrayList(null), asArrayList(null), false, null, 0,
+                    asArrayList("text"), null, false, 0, false, 10, 100L, false,
+                    /* isMtSmsPolling= */ true, /* uid= */ Process.INVALID_UID);
+            mDatagramDispatcherUT.sendSms(pendingRequest);
+            mCapturedPendingRequest = pendingRequest;
+            return null;
+        }).when(mMockSmsDispatchersController).sendMtSmsPollingMessage();
+
+        setShouldPollMtSmsTrue();
+        mDatagramDispatcherUT.setDeviceAlignedWithSatellite(true);
+        mDatagramDispatcherUT.onSatelliteModemStateChanged(
+                SatelliteManager.SATELLITE_MODEM_STATE_CONNECTED);
+        processAllMessages();
+
+        verify(mMockSmsDispatchersController, times(1)).sendMtSmsPollingMessage();
+        long firstMessageId = mCapturedPendingRequest.uniqueMessageId;
+
+        // 1st Failure: retryCount (1) < 3. Should throttle for 1s.
+        mDatagramDispatcherUT.onSendSmsDone(mPhone.getSubId(), firstMessageId, false);
+        processAllMessages();
+
+        clearInvocations(mMockSmsDispatchersController);
+        // Simulate disconnect/reconnect cycle during throttled state
+        mDatagramDispatcherUT.onSatelliteModemStateChanged(
+                SatelliteManager.SATELLITE_MODEM_STATE_NOT_CONNECTED);
+        processAllMessages();
+        mDatagramDispatcherUT.onSatelliteModemStateChanged(
+                SatelliteManager.SATELLITE_MODEM_STATE_CONNECTED);
+        processAllMessages();
+
+        // Throttled: Reconnection should NOT trigger poll immediately because throttle is active
+        verify(mMockSmsDispatchersController, never()).sendMtSmsPollingMessage();
+
+        // After throttle expires (1s), it should poll because we reconnected and flag is true
+        moveTimeForward(1000);
+        processAllMessages();
+        verify(mMockSmsDispatchersController, times(1)).sendMtSmsPollingMessage();
+    }
+
+    @Test
     public void testOnSatelliteModemStateChanged_onFirstConnected_sendsMtSmsPoll() {
         mDatagramDispatcherUT.setDeviceAlignedWithSatellite(true);
         // Set the following so shouldPollMtSms returns true
@@ -1383,12 +1492,10 @@ public class DatagramDispatcherTest extends TelephonyTest {
                 asArrayList(null), false, null, 0, asArrayList("text"), null, false, 0, false,
                 10, 100L, false, /* isMtSmsPolling= */ true, /* uid= */ Process.INVALID_UID);
         mDatagramDispatcherUT.sendSms(pendingRequest);
-        SomeArgs args = SomeArgs.obtain();
-        args.arg1 = mPhone.getSubId();
-        args.arg2 = pendingRequest.uniqueMessageId;
-        args.arg3 = true;
-        // EVENT_SEND_SMS_DONE to trigger handleEventSendSmsDone which will start the throttle
-        mDatagramDispatcherUT.obtainMessage(9 /*EVENT_SEND_SMS_DONE*/, args).sendToTarget();
+        // Use public API onSendSmsDone to trigger handleEventSendSmsDone
+        // which will start the throttle
+        mDatagramDispatcherUT.onSendSmsDone(
+                mPhone.getSubId(), pendingRequest.uniqueMessageId, true);
     }
 
     private boolean waitForIntegerConsumerResult(int expectedNumberOfEvents) {

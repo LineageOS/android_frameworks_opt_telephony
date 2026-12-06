@@ -55,6 +55,7 @@ import android.telephony.data.NetworkSlicingConfig;
 import android.text.TextUtils;
 
 import com.android.internal.telephony.data.KeepaliveStatus;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.gsm.SmsBroadcastConfigInfo;
 import com.android.internal.telephony.uicc.AdnCapacity;
 import com.android.internal.telephony.uicc.IccCardStatus;
@@ -2541,11 +2542,25 @@ public class RadioResponse extends IRadioResponse.Stub {
                 ret = new ModemActivityInfo(SystemClock.elapsedRealtime(), sleepModeTimeMs,
                         idleModeTimeMs, txModeTimeMs, rxModeTimeMs);
             } else {
-                ret = new ModemActivityInfo(0, 0, 0,
-                        new int[ModemActivityInfo.getNumTxPowerLevels()], 0);
-                responseInfo.error = RadioError.NONE;
+                if (Flags.allowUnsupportedModemActivityInfo()) {
+                    if (responseInfo.error != RadioError.REQUEST_NOT_SUPPORTED) {
+                        ret = new ModemActivityInfo(0, 0, 0,
+                                new int[ModemActivityInfo.getNumTxPowerLevels()], 0);
+                        responseInfo.error = RadioError.NONE;
+                    }
+                } else {
+                    ret = new ModemActivityInfo(0, 0, 0,
+                            new int[ModemActivityInfo.getNumTxPowerLevels()], 0);
+                    responseInfo.error = RadioError.NONE;
+                }
             }
-            sendMessageResponse(rr.mResult, ret);
+            if (Flags.allowUnsupportedModemActivityInfo()) {
+                if (responseInfo.error == RadioError.NONE) {
+                    sendMessageResponse(rr.mResult, ret);
+                }
+            } else {
+                sendMessageResponse(rr.mResult, ret);
+            }
             mRil.processResponseDone(rr, responseInfo, ret);
         }
     }

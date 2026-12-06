@@ -85,7 +85,7 @@ public class TelephonyNetworkProvider extends NetworkProvider implements Network
 
     /** Persisted log */
     @NonNull
-    private final LocalLog mLocalLog = new LocalLog(256);
+    private final LocalLog mLocalLog = new LocalLog(256, false /* useLocalTimestamps */);
 
     /**
      * Constructor
@@ -122,33 +122,29 @@ public class TelephonyNetworkProvider extends NetworkProvider implements Network
                     }
                 });
 
-        boolean flagEnabled = mFlags.enableTrafficDescriptorConnectionCapability();
+        TelephonyConfigUpdateInstallReceiver receiver =
+                TelephonyConfigUpdateInstallReceiver.getInstance();
 
-        if (flagEnabled) {
-            TelephonyConfigUpdateInstallReceiver receiver =
-                    TelephonyConfigUpdateInstallReceiver.getInstance();
-
-            ConfigParser parser = receiver.getConfigParser(ConfigProviderAdaptor.DOMAIN_DATA);
-            if (parser != null) {
-                DataConfig dataConfig = (DataConfig) parser.getConfig();
-                if (dataConfig != null) {
-                    mDynamicNetworkCapabilities.addAll(dataConfig.getAllNetworkCapabilities());
-                }
+        ConfigParser parser = receiver.getConfigParser(ConfigProviderAdaptor.DOMAIN_DATA);
+        if (parser != null) {
+            DataConfig dataConfig = (DataConfig) parser.getConfig();
+            if (dataConfig != null) {
+                mDynamicNetworkCapabilities.addAll(dataConfig.getAllNetworkCapabilities());
             }
+        }
 
-            receiver.registerCallback(
-                    mHandler::post,
-                    new ConfigProviderAdaptor.Callback() {
-                        @Override
-                        public void onChanged(@Nullable ConfigParser config) {
-                            if (config instanceof DataConfigParser) {
-                                DataConfig dataConfig = (DataConfig) config.getConfig();
-                                updateNetworkOffer(dataConfig);
-                            }
+        receiver.registerCallback(
+                mHandler::post,
+                new ConfigProviderAdaptor.Callback() {
+                    @Override
+                    public void onChanged(@Nullable ConfigParser config) {
+                        if (config instanceof DataConfigParser) {
+                            DataConfig dataConfig = (DataConfig) config.getConfig();
+                            updateNetworkOffer(dataConfig);
                         }
                     }
-            );
-        }
+                }
+        );
 
         // Register the provider and tell connectivity service what network offer telephony can
         // provide

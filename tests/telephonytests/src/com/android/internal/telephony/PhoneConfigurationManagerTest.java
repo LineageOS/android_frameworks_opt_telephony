@@ -141,28 +141,16 @@ public class PhoneConfigurationManagerTest extends TelephonyTest {
         processAllMessages();
     }
 
-    /**
-     * Test that a single phone case results in our phone being active and the RIL called
-     */
-    @Test
-    @SmallTest
-    public void testGetPhoneCount() throws Exception {
-        init(1);
-        doReturn(1).when(mTelephonyManager).getActiveModemCount();
-        assertEquals(1, mPcm.getPhoneCount());
-        doReturn(2).when(mTelephonyManager).getActiveModemCount();
-        assertEquals(2, mPcm.getPhoneCount());
-    }
 
     @Test
     @SmallTest
     public void testEnablePhone() throws Exception {
         init(1);
         // Phone is null. No crash.
-        mPcm.enablePhone(null, true, null);
+        PhoneConfigurationManager.enablePhone(null, true, null);
 
         Message message = new Message();
-        mPcm.enablePhone(mPhone, false, message);
+        PhoneConfigurationManager.enablePhone(mPhone, false, message);
         verify(mMockCi0).enableModem(eq(false), eq(message));
     }
 

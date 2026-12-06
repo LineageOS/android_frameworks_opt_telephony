@@ -33,9 +33,9 @@ import android.telephony.PhoneNumberUtils;
 import android.telephony.ServiceState;
 import android.text.TextUtils;
 
-import com.android.internal.hidden_from_bootclasspath.com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.PhoneInternalInterface.DialArgs;
 import com.android.internal.telephony.emergency.EmergencyNumberTracker;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.IccCardApplicationStatus.AppState;
 import com.android.internal.telephony.uicc.UiccCardApplication;
 import com.android.telephony.Rlog;
@@ -465,6 +465,7 @@ public class GsmCdmaConnection extends Connection {
             case CallFailCause.LOCAL_NETWORK_NO_SERVICE:
                 // fallthrough
             case CallFailCause.LOCAL_SERVICE_UNAVAILABLE:
+            case CallFailCause.SERVICE_OR_OPTION_NOT_AVAILABLE:
                 return DisconnectCause.OUT_OF_SERVICE;
 
             case CallFailCause.ACCESS_CLASS_BLOCKED:

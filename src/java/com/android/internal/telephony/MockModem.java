@@ -24,6 +24,7 @@ import static android.telephony.TelephonyManager.HAL_SERVICE_NETWORK;
 import static android.telephony.TelephonyManager.HAL_SERVICE_SIM;
 import static android.telephony.TelephonyManager.HAL_SERVICE_VOICE;
 
+import android.annotation.UserIdInt;
 import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -77,14 +78,20 @@ public class MockModem {
     private ServiceConnection mConfigServiceConnection;
 
     private byte mPhoneId;
+    private final @UserIdInt int mUserId;
     private String mTag;
 
     MockModem(Context context, String serviceName) {
-        this(context, serviceName, 0);
+        this(context, serviceName, 0, ActivityManager.getCurrentUser());
     }
 
     MockModem(Context context, String serviceName, int phoneId) {
+        this(context, serviceName, phoneId, ActivityManager.getCurrentUser());
+    }
+
+    MockModem(Context context, String serviceName, int phoneId, @UserIdInt int userId) {
         mPhoneId = (byte) phoneId;
+        mUserId = userId;
         mTag = TAG + "-" + mPhoneId;
         mContext = context;
         String[] componentInfo = serviceName.split("/", 2);
@@ -161,7 +168,7 @@ public class MockModem {
         intent.putExtra(PHONE_ID, phoneId);
 
         status = mContext.bindServiceAsUser(intent, serviceConnection, Context.BIND_AUTO_CREATE,
-                UserHandle.of(ActivityManager.getCurrentUser()));
+                UserHandle.of(mUserId));
         return status;
     }
 

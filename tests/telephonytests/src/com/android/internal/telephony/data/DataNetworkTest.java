@@ -51,7 +51,6 @@ import android.os.AsyncResult;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Message;
-import android.platform.test.annotations.DisableFlags;
 import android.platform.test.annotations.EnableFlags;
 import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.AccessNetworkConstants;
@@ -112,6 +111,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.Executor;
+
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class DataNetworkTest extends TelephonyTest {
@@ -1233,12 +1233,168 @@ public class DataNetworkTest extends TelephonyTest {
         // Now attempt to handover to IWLAN but fail it.
         mDataNetworkUT.startHandover(AccessNetworkConstants.TRANSPORT_TYPE_WLAN, null);
         processAllMessages();
-        verifyImsDataNetwork(3, List.of(AccessNetworkType.EUTRAN, AccessNetworkType.EUTRAN,
-                AccessNetworkType.EUTRAN), List.of(TelephonyManager.DATA_CONNECTING,
-                TelephonyManager.DATA_CONNECTED, TelephonyManager.DATA_CONNECTED),
-                List.of(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                AccessNetworkConstants.TRANSPORT_TYPE_WWAN), List.of(0, 0, 0));
+        verifyImsDataNetwork(
+                2,
+                List.of(AccessNetworkType.EUTRAN, AccessNetworkType.EUTRAN),
+                List.of(TelephonyManager.DATA_CONNECTING, TelephonyManager.DATA_CONNECTED),
+                List.of(
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN),
+                List.of(0, 0));
+    }
+
+    @Test
+    public void testImsDataNetwork_HandoverFailure_Suspended() throws Exception {
+        doReturn(mIwlanNetworkRegistrationInfo)
+                .when(mServiceState)
+                .getNetworkRegistrationInfo(
+                        eq(NetworkRegistrationInfo.DOMAIN_PS),
+                        eq(AccessNetworkConstants.TRANSPORT_TYPE_WLAN));
+        doReturn(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)
+                .when(mAccessNetworksManager)
+                .getPreferredTransportByNetworkCapability(NetworkCapabilities.NET_CAPABILITY_IMS);
+
+        NetworkRequestList networkRequestList = new NetworkRequestList();
+        networkRequestList.add(
+                new TelephonyNetworkRequest(
+                        new NetworkRequest.Builder()
+                                .addCapability(NetworkCapabilities.NET_CAPABILITY_IMS)
+                                .build(),
+                        mPhone,
+                        mFeatureFlags));
+
+        // Mock setupDataCall on WLAN to return slotIndex = 0, transport = WWAN (cross-SIM)
+        doAnswer(
+                        invocation -> {
+                            final Message msg = (Message) invocation.getArguments()[10];
+                            DataCallResponse response =
+                                    createDataCallResponse(
+                                            123,
+                                            DataCallResponse.LINK_STATUS_ACTIVE,
+                                            Collections.emptyList(),
+                                            null,
+                                            PreciseDataConnectionState
+                                                    .NETWORK_VALIDATION_UNSUPPORTED,
+                                            AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                                            0);
+                            msg.getData().putParcelable("data_call_response", response);
+                            msg.arg1 = DataServiceCallback.RESULT_SUCCESS;
+                            msg.sendToTarget();
+                            return null;
+                        })
+                .when(mMockedWlanDataServiceManager)
+                .setupDataCall(
+                        anyInt(),
+                        any(DataProfile.class),
+                        anyBoolean(),
+                        anyBoolean(),
+                        anyInt(),
+                        any(),
+                        anyInt(),
+                        any(),
+                        any(),
+                        anyBoolean(),
+                        any(Message.class));
+
+        mDataNetworkUT =
+                new DataNetwork(
+                        mPhone,
+                        mFeatureFlags,
+                        Looper.myLooper(),
+                        mDataServiceManagers,
+                        mImsDataProfile,
+                        networkRequestList,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                        false,
+                        DataAllowedReason.NORMAL,
+                        mDataNetworkCallback);
+        replaceInstance(
+                DataNetwork.class, "mDataCallSessionStats", mDataNetworkUT, mDataCallSessionStats);
+        processAllMessages();
+
+        verifyImsDataNetwork(
+                3,
+                List.of(AccessNetworkType.IWLAN, AccessNetworkType.IWLAN, AccessNetworkType.IWLAN),
+                List.of(
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTED),
+                List.of(
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN),
+                List.of(SubscriptionManager.INVALID_SIM_SLOT_INDEX, 0, 0));
+
+        setFailedSetupDataResponse(
+                mMockedWwanDataServiceManager,
+                DataServiceCallback.RESULT_ERROR_TEMPORARILY_UNAVAILABLE);
+
+        mDataNetworkUT.startHandover(AccessNetworkConstants.TRANSPORT_TYPE_WWAN, null);
+        processAllMessages();
+
+        // Mock WLAN registration state to OOS (to trigger suspension)
+        NetworkRegistrationInfo oosWlanNri =
+                new NetworkRegistrationInfo.Builder()
+                        .setDomain(NetworkRegistrationInfo.DOMAIN_PS)
+                        .setTransportType(AccessNetworkConstants.TRANSPORT_TYPE_WLAN)
+                        .setRegistrationState(
+                                NetworkRegistrationInfo
+                                        .REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING)
+                        .build();
+        doReturn(oosWlanNri)
+                .when(mServiceState)
+                .getNetworkRegistrationInfo(
+                        eq(NetworkRegistrationInfo.DOMAIN_PS),
+                        eq(AccessNetworkConstants.TRANSPORT_TYPE_WLAN));
+
+        mDataNetworkUT.obtainMessage(9 /*EVENT_SERVICE_STATE_CHANGED*/).sendToTarget();
+
+        DataCallResponse wlanUpdateResponse =
+                createDataCallResponse(
+                        123,
+                        DataCallResponse.LINK_STATUS_ACTIVE,
+                        Collections.emptyList(),
+                        null,
+                        PreciseDataConnectionState.NETWORK_VALIDATION_UNSUPPORTED,
+                        AccessNetworkConstants.TRANSPORT_TYPE_INVALID,
+                        SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        mDataNetworkUT
+                .obtainMessage(
+                        8 /*EVENT_DATA_STATE_CHANGED*/,
+                        new AsyncResult(
+                                AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                                new Pair<>(List.of(wlanUpdateResponse), true),
+                                null))
+                .sendToTarget();
+
+        processAllMessages();
+
+        verifyImsDataNetwork(
+                5,
+                List.of(
+                        AccessNetworkType.IWLAN,
+                        AccessNetworkType.IWLAN,
+                        AccessNetworkType.IWLAN,
+                        AccessNetworkType.IWLAN,
+                        AccessNetworkType.IWLAN),
+                List.of(
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTED,
+                        TelephonyManager.DATA_SUSPENDED,
+                        TelephonyManager.DATA_SUSPENDED),
+                List.of(
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN),
+                List.of(
+                        SubscriptionManager.INVALID_SIM_SLOT_INDEX,
+                        0,
+                        0,
+                        0,
+                        SubscriptionManager.INVALID_SIM_SLOT_INDEX));
     }
 
     @Test
@@ -1288,13 +1444,147 @@ public class DataNetworkTest extends TelephonyTest {
         // Now handover to IWLAN
         mDataNetworkUT.startHandover(AccessNetworkConstants.TRANSPORT_TYPE_WLAN, null);
         processAllMessages();
-        verifyImsDataNetwork(3, List.of(AccessNetworkType.EUTRAN, AccessNetworkType.EUTRAN,
-                AccessNetworkType.IWLAN), List.of(TelephonyManager.DATA_CONNECTING,
-                TelephonyManager.DATA_CONNECTED, TelephonyManager.DATA_CONNECTED),
-                List.of(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                AccessNetworkConstants.TRANSPORT_TYPE_WLAN),
-                List.of(0, 0, SubscriptionManager.INVALID_SIM_SLOT_INDEX));
+        verifyImsDataNetwork(
+                4,
+                List.of(
+                        AccessNetworkType.EUTRAN,
+                        AccessNetworkType.EUTRAN,
+                        AccessNetworkType.EUTRAN,
+                        AccessNetworkType.IWLAN),
+                List.of(
+                        TelephonyManager.DATA_CONNECTING,
+                        TelephonyManager.DATA_CONNECTED,
+                        TelephonyManager.DATA_SUSPENDED,
+                        TelephonyManager.DATA_CONNECTED),
+                List.of(
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        AccessNetworkConstants.TRANSPORT_TYPE_WLAN),
+                List.of(0, 0, 0, SubscriptionManager.INVALID_SIM_SLOT_INDEX));
+    }
+
+    @Test
+    public void testQosUpdateDuringHandover_qosFlagTrue() throws Exception {
+        doReturn(true).when(mFeatureFlags).handleQosUpdateDuringHandover();
+        setupDataNetwork();
+
+        setSuccessfulSetupDataResponse(mMockedWlanDataServiceManager, 456);
+        TelephonyNetworkAgent mockNetworkAgent = Mockito.mock(TelephonyNetworkAgent.class);
+        replaceInstance(DataNetwork.class, "mNetworkAgent", mDataNetworkUT, mockNetworkAgent);
+
+        ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+        doAnswer(invocation -> null).when(mMockedWwanDataServiceManager)
+                .startHandover(anyInt(), messageCaptor.capture());
+
+        // Now handover to IWLAN
+        mDataNetworkUT.startHandover(AccessNetworkConstants.TRANSPORT_TYPE_WLAN, null);
+        processAllMessages();
+
+        // QoS update during HandoverState
+        List<QosBearerSession> newQosSessions =
+                List.of(new QosBearerSession(1, mDefaultQos, Collections.emptyList()));
+        DataCallResponse response = new DataCallResponse.Builder()
+                .setCause(0)
+                .setRetryDurationMillis(-1L)
+                .setId(123)
+                .setLinkStatus(DataCallResponse.LINK_STATUS_ACTIVE)
+                .setProtocolType(ApnSetting.PROTOCOL_IPV4V6)
+                .setInterfaceName("ifname")
+                .setAddresses(Arrays.asList(
+                        new LinkAddress(InetAddresses.parseNumericAddress(IPV4_ADDRESS), 32),
+                        new LinkAddress(IPV6_ADDRESS + "/64")))
+                .setDnsAddresses(Arrays.asList(InetAddresses.parseNumericAddress("10.0.2.3"),
+                        InetAddresses.parseNumericAddress("fd00:976a::9")))
+                .setGatewayAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("10.0.2.15"),
+                        InetAddresses.parseNumericAddress("fe80::2")))
+                .setPcscfAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::8"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c202:1d::7"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::5")))
+                .setMtuV4(1234)
+                .setPduSessionId(1)
+                .setQosBearerSessions(newQosSessions)
+                .setTrafficDescriptors(Collections.emptyList())
+                .setDefaultQos(mDefaultQos)
+                .build();
+        mDataNetworkUT.sendMessage(8 /*EVENT_DATA_STATE_CHANGED*/,
+                new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        new Pair<>(List.of(response), false), null));
+        processAllMessages();
+
+        // Since flag is true, network shouldn't be disconnected. Let's just assert connected.
+        assertThat(mDataNetworkUT.isHandoverInProgress()).isTrue();
+        verify(mDataNetworkCallback).onQosSessionsChanged(newQosSessions);
+
+        // Complete the handover
+        messageCaptor.getValue().sendToTarget();
+        processAllMessages();
+
+        verify(mDataNetworkCallback).onHandoverSucceeded(eq(mDataNetworkUT));
+    }
+
+    @Test
+    public void testQosUpdateDuringHandover_qosFlagFalse() throws Exception {
+        doReturn(false).when(mFeatureFlags).handleQosUpdateDuringHandover();
+        setupDataNetwork();
+
+        setSuccessfulSetupDataResponse(mMockedWlanDataServiceManager, 456);
+        TelephonyNetworkAgent mockNetworkAgent = Mockito.mock(TelephonyNetworkAgent.class);
+        replaceInstance(DataNetwork.class, "mNetworkAgent", mDataNetworkUT, mockNetworkAgent);
+
+        ArgumentCaptor<Message> messageCaptor = ArgumentCaptor.forClass(Message.class);
+        doAnswer(invocation -> null).when(mMockedWwanDataServiceManager)
+                .startHandover(anyInt(), messageCaptor.capture());
+
+        // Now handover to IWLAN
+        mDataNetworkUT.startHandover(AccessNetworkConstants.TRANSPORT_TYPE_WLAN, null);
+        processAllMessages();
+
+        // QoS update during HandoverState
+        List<QosBearerSession> newQosSessions =
+                List.of(new QosBearerSession(1, mDefaultQos, Collections.emptyList()));
+        DataCallResponse response = new DataCallResponse.Builder()
+                .setCause(0)
+                .setRetryDurationMillis(-1L)
+                .setId(123)
+                .setLinkStatus(DataCallResponse.LINK_STATUS_ACTIVE)
+                .setProtocolType(ApnSetting.PROTOCOL_IPV4V6)
+                .setInterfaceName("ifname")
+                .setAddresses(Arrays.asList(
+                        new LinkAddress(InetAddresses.parseNumericAddress(IPV4_ADDRESS), 32),
+                        new LinkAddress(IPV6_ADDRESS + "/64")))
+                .setDnsAddresses(Arrays.asList(InetAddresses.parseNumericAddress("10.0.2.3"),
+                        InetAddresses.parseNumericAddress("fd00:976a::9")))
+                .setGatewayAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("10.0.2.15"),
+                        InetAddresses.parseNumericAddress("fe80::2")))
+                .setPcscfAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::8"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c202:1d::7"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::5")))
+                .setMtuV4(1234)
+                .setPduSessionId(1)
+                .setQosBearerSessions(newQosSessions)
+                .setTrafficDescriptors(Collections.emptyList())
+                .setDefaultQos(mDefaultQos)
+                .build();
+        mDataNetworkUT.sendMessage(8 /*EVENT_DATA_STATE_CHANGED*/,
+                new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        new Pair<>(List.of(response), false), null));
+        processAllMessages();
+
+        // Since flag is false, message is deferred, and shouldn't cause disconnect.
+        assertThat(mDataNetworkUT.isHandoverInProgress()).isTrue();
+        verify(mDataNetworkCallback, Mockito.never()).onQosSessionsChanged(Mockito.any());
+
+        // Complete the handover
+        messageCaptor.getValue().sendToTarget();
+        processAllMessages();
+
+        verify(mDataNetworkCallback, Mockito.never()).onQosSessionsChanged(Mockito.any());
+        verify(mDataNetworkCallback).onHandoverSucceeded(eq(mDataNetworkUT));
     }
 
     @Test
@@ -2187,18 +2477,152 @@ public class DataNetworkTest extends TelephonyTest {
                         new Pair<>(List.of(response), true), null)).sendToTarget();
         processAllMessages();
 
+        // Under correct behavior, changing only the IID (same /64 prefix) is compatible.
+        // Agent should NOT be re-created, so register should be called only once.
+        verify(mConnectivityManager, times(1)).registerNetworkAgent(any(), any(NetworkInfo.class),
+                any(LinkProperties.class), any(NetworkCapabilities.class), any(), any(),
+                anyInt());
+
+        assertThat(mDataNetworkUT.getLinkProperties().getAllAddresses()).containsExactly(
+                InetAddresses.parseNumericAddress(IPV6_ADDRESS1));
+    }
+
+    @Test
+    public void testIpChangedV6DifferentPrefix() throws Exception {
+        testCreateDataNetwork();
+
+        final String IPV6_ADDRESS_DIFF_PREFIX = "2001:db8:a00:1::1";
+        DataCallResponse response = new DataCallResponse.Builder()
+                .setCause(0)
+                .setRetryDurationMillis(-1L)
+                .setId(123)
+                .setLinkStatus(2)
+                .setProtocolType(ApnSetting.PROTOCOL_IPV4V6)
+                .setInterfaceName("ifname")
+                .setAddresses(Arrays.asList(new LinkAddress(IPV6_ADDRESS_DIFF_PREFIX + "/64")))
+                .setDnsAddresses(Arrays.asList(InetAddresses.parseNumericAddress("10.0.2.3"),
+                        InetAddresses.parseNumericAddress("fd00:976a::9")))
+                .setGatewayAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("10.0.2.15"),
+                        InetAddresses.parseNumericAddress("fe80::2")))
+                .setPcscfAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::8"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c202:1d::7"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::5")))
+                .setMtuV4(1234)
+                .setMtuV6(5678)
+                .setPduSessionId(1)
+                .setQosBearerSessions(new ArrayList<>())
+                .setTrafficDescriptors(Collections.emptyList())
+                .build();
+
+        // IP changes
+        mDataNetworkUT.obtainMessage(8/*EVENT_DATA_STATE_CHANGED*/,
+                new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        new Pair<>(List.of(response), true), null)).sendToTarget();
+        processAllMessages();
+
         ArgumentCaptor<LinkProperties> linkPropertiesCaptor =
                 ArgumentCaptor.forClass(LinkProperties.class);
 
-        // Agent re-created, so register should be called twice.
+        // Prefix has changed, which is an incompatible update.
+        // Agent should be re-created, so registerNetworkAgent should be called twice.
         verify(mConnectivityManager, times(2)).registerNetworkAgent(any(), any(NetworkInfo.class),
                 linkPropertiesCaptor.capture(), any(NetworkCapabilities.class), any(), any(),
                 anyInt());
-        // The new agent should have the new IP address.
-        assertThat(linkPropertiesCaptor.getValue().getAllAddresses()).containsExactly(
-                InetAddresses.parseNumericAddress(IPV6_ADDRESS1));
 
-        assertThat(linkPropertiesCaptor.getValue()).isEqualTo(mDataNetworkUT.getLinkProperties());
+        assertThat(linkPropertiesCaptor.getValue().getAllAddresses()).containsExactly(
+                InetAddresses.parseNumericAddress(IPV6_ADDRESS_DIFF_PREFIX));
+    }
+
+    @Test
+    public void testIpChangedV6MultipleAddressesCompatible() throws Exception {
+        testCreateDataNetwork();
+
+        // Use multiple IPv6 addresses under different prefixes
+        final String IPV6_ADDR1_OLD = "2001:db8:a00:1::1";
+        final String IPV6_ADDR1_NEW = "2001:db8:a00:1::2"; // same prefix as 1_OLD
+        final String IPV6_ADDR2_OLD = "fe80::1";
+        final String IPV6_ADDR2_NEW = "fe80::2"; // same prefix as 2_OLD
+
+        // Setup the initial state with two IPv6 addresses
+        DataCallResponse responseInit = new DataCallResponse.Builder()
+                .setCause(0)
+                .setRetryDurationMillis(-1L)
+                .setId(123)
+                .setLinkStatus(2)
+                .setProtocolType(ApnSetting.PROTOCOL_IPV4V6)
+                .setInterfaceName("ifname")
+                .setAddresses(Arrays.asList(
+                        new LinkAddress(IPV6_ADDR1_OLD + "/64"),
+                        new LinkAddress(IPV6_ADDR2_OLD + "/64")))
+                .setDnsAddresses(Arrays.asList(InetAddresses.parseNumericAddress("10.0.2.3"),
+                        InetAddresses.parseNumericAddress("fd00:976a::9")))
+                .setGatewayAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("10.0.2.15"),
+                        InetAddresses.parseNumericAddress("fe80::2")))
+                .setPcscfAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::8"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c202:1d::7"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::5")))
+                .setMtuV4(1234)
+                .setMtuV6(5678)
+                .setPduSessionId(1)
+                .setQosBearerSessions(new ArrayList<>())
+                .setTrafficDescriptors(Collections.emptyList())
+                .build();
+
+        // Apply initial state
+        mDataNetworkUT.obtainMessage(8/*EVENT_DATA_STATE_CHANGED*/,
+                new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        new Pair<>(List.of(responseInit), true), null)).sendToTarget();
+        processAllMessages();
+
+        // Reset our mock to clean up register call counts
+        org.mockito.Mockito.reset(mConnectivityManager);
+
+        // Update the state where both addresses get their IID rotated (same prefix)
+        DataCallResponse responseUpdate = new DataCallResponse.Builder()
+                .setCause(0)
+                .setRetryDurationMillis(-1L)
+                .setId(123)
+                .setLinkStatus(2)
+                .setProtocolType(ApnSetting.PROTOCOL_IPV4V6)
+                .setInterfaceName("ifname")
+                .setAddresses(Arrays.asList(
+                        new LinkAddress(IPV6_ADDR1_NEW + "/64"),
+                        new LinkAddress(IPV6_ADDR2_NEW + "/64")))
+                .setDnsAddresses(Arrays.asList(InetAddresses.parseNumericAddress("10.0.2.3"),
+                        InetAddresses.parseNumericAddress("fd00:976a::9")))
+                .setGatewayAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("10.0.2.15"),
+                        InetAddresses.parseNumericAddress("fe80::2")))
+                .setPcscfAddresses(Arrays.asList(
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::8"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c202:1d::7"),
+                        InetAddresses.parseNumericAddress("fd00:976a:c305:1d::5")))
+                .setMtuV4(1234)
+                .setMtuV6(5678)
+                .setPduSessionId(1)
+                .setQosBearerSessions(new ArrayList<>())
+                .setTrafficDescriptors(Collections.emptyList())
+                .build();
+
+        // Apply IP changes
+        mDataNetworkUT.obtainMessage(8/*EVENT_DATA_STATE_CHANGED*/,
+                new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                        new Pair<>(List.of(responseUpdate), true), null)).sendToTarget();
+        processAllMessages();
+
+        // Multiple compatible SLAAC updates should NOT trigger recreation of the agent.
+        // Therefore, registerNetworkAgent should NOT be called on this update (0 times).
+        verify(mConnectivityManager, times(0)).registerNetworkAgent(
+                any(), any(NetworkInfo.class), any(LinkProperties.class),
+                any(NetworkCapabilities.class), any(), any(), anyInt());
+
+        assertThat(mDataNetworkUT.getLinkProperties().getAllAddresses()).containsExactly(
+                InetAddresses.parseNumericAddress(IPV6_ADDR1_NEW),
+                InetAddresses.parseNumericAddress(IPV6_ADDR2_NEW));
     }
 
     @Test
@@ -3023,7 +3447,6 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_ENABLE_TRAFFIC_DESCRIPTOR_CONNECTION_CAPABILITY)
     public void testUpdateNetworkCapabilities_withConnectionCapability() throws Exception {
         // Create a TrafficDescriptor with a specific ConnectionCapability (IMS).
         TrafficDescriptor td = new TrafficDescriptor.Builder()
@@ -3055,9 +3478,39 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_EXPLICIT_DATA_DISCONNECT)
+    public void testUpdateNetworkCapabilities_withConnectionCapability_mcx() throws Exception {
+        // Create a TrafficDescriptor with a specific ConnectionCapability (MCX).
+        TrafficDescriptor td = new TrafficDescriptor.Builder()
+                .setConnectionCapability(
+                        TrafficDescriptor.CONNECTION_CAPABILITY_MISSION_CRITICAL_COMMUNICATIONS)
+                .build();
+
+        // Create a DataProfile containing this TrafficDescriptor.
+        DataProfile dp = new DataProfile.Builder()
+                .setTrafficDescriptor(td)
+                .build();
+
+        // Create a network request that would be satisfied by this profile.
+        NetworkRequest nr = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_MCX).build();
+        TelephonyNetworkRequest telephonyNetworkRequest =
+                new TelephonyNetworkRequest(nr, mPhone, mFeatureFlags);
+        NetworkRequestList requestList = new NetworkRequestList(telephonyNetworkRequest);
+
+        // Create the DataNetwork instance. Its constructor will call updateNetworkCapabilities
+        DataNetwork dataNetwork = new DataNetwork(mPhone, mFeatureFlags,
+                Looper.myLooper(), mDataServiceManagers, dp, requestList,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN, false,
+                DataEvaluation.DataAllowedReason.NORMAL, mDataNetworkCallback);
+        processAllMessages(); // Allow the state machine to initialize.
+
+        // Verify that the resulting NetworkCapabilities contain the correct capability.
+        NetworkCapabilities caps = dataNetwork.getNetworkCapabilities();
+        assertThat(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_MCX)).isTrue();
+    }
+
+    @Test
     public void testExplicitDisconnect_DisconnectsWhenInactive() throws Exception {
-        doReturn(true).when(mFeatureFlags).supportExplicitDataDisconnect();
         setupDataNetwork();
 
         DataCallResponse inactiveCall = new DataCallResponse.Builder()
@@ -3075,28 +3528,7 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
-    @DisableFlags(Flags.FLAG_SUPPORT_EXPLICIT_DATA_DISCONNECT)
-    public void testExplicitDisconnect_DisconnectsWhenInactive_flagDisabled() throws Exception {
-        doReturn(false).when(mFeatureFlags).supportExplicitDataDisconnect();
-        setupDataNetwork();
-        DataCallResponse inactiveCall = new DataCallResponse.Builder()
-                .setCause(0)
-                .setId(123)
-                .setLinkStatus(DataCallResponse.LINK_STATUS_INACTIVE)
-                .setProtocolType(ApnSetting.PROTOCOL_IPV4V6)
-                .build();
-
-        mDataNetworkUT.sendMessage(8/*EVENT_DATA_STATE_CHANGED*/,
-                new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
-                        new Pair<>(List.of(inactiveCall), true), null));
-        processAllMessages();
-        assertThat(mDataNetworkUT.isConnected()).isFalse();
-    }
-
-    @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_EXPLICIT_DATA_DISCONNECT)
     public void testLegacyBehavior_DisconnectsWhenMissing() throws Exception {
-        doReturn(true).when(mFeatureFlags).supportExplicitDataDisconnect();
         setupDataNetwork();
         DataCallResponse legacyCall = new DataCallResponse.Builder()
                 .setCause(0)
@@ -3113,10 +3545,8 @@ public class DataNetworkTest extends TelephonyTest {
     }
 
     @Test
-    @EnableFlags(Flags.FLAG_SUPPORT_EXPLICIT_DATA_DISCONNECT)
     public void testExplicitDisconnect_EmptyListIgnored() throws Exception {
         setupDataNetwork();
-        doReturn(true).when(mFeatureFlags).supportExplicitDataDisconnect();
 
         mDataNetworkUT.sendMessage(8/*EVENT_DATA_STATE_CHANGED*/,
                 new AsyncResult(AccessNetworkConstants.TRANSPORT_TYPE_WWAN,

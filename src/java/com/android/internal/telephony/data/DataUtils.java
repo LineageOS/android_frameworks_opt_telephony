@@ -38,9 +38,13 @@ import android.telephony.data.ApnSetting;
 import android.telephony.data.ApnSetting.ApnType;
 import android.telephony.data.DataCallResponse;
 import android.telephony.data.DataCallResponse.LinkStatus;
+import android.telephony.data.DataProfile;
+import android.telephony.data.TrafficDescriptor;
 import android.telephony.ims.feature.ImsFeature;
 import android.util.ArrayMap;
 
+import com.android.internal.telephony.HalVersion;
+import com.android.internal.telephony.RIL;
 import com.android.internal.telephony.data.DataNetworkController.NetworkRequestList;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.telephony.Rlog;
@@ -53,6 +57,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -541,5 +546,92 @@ public class DataUtils {
             return false;
         }
         return true;
+    }
+
+    /**
+     * Checks if two TrafficDescriptors are equal, considering the HAL version compatibility.
+     *
+     * @param storedTd TrafficDescriptor for stored TD.
+     * @param requestTd TrafficDescriptor for request TD to compare with compatibility.
+     * @param halVersion HAL version of HAL_SERVICE_DATA.
+     * @return {@code true} if two traffic descriptors are equal.
+     */
+    public static boolean areTrafficDescriptorsEqual(
+            @Nullable TrafficDescriptor storedTd,
+            @Nullable TrafficDescriptor requestTd,
+            @NonNull HalVersion halVersion) {
+        // Exact match (covers all versions including HAL > 2.4)
+        if (Objects.equals(storedTd, requestTd)) {
+            return true;
+        }
+
+        // HAL > 2.4: Exact match required. (Already checked above)
+        if (halVersion.greater(RIL.RADIO_HAL_VERSION_2_4)) {
+            return false;
+        }
+
+        if (storedTd == null || requestTd == null) {
+            // HAL <= 2.4: If one is null (and not equal), they are different.
+            return false;
+        }
+
+        // Compare DNN and OsAppId (Required for HAL <= 2.4)
+        if (!Objects.equals(storedTd.getDataNetworkName(), requestTd.getDataNetworkName())) {
+            return false;
+        }
+        if (!Arrays.equals(storedTd.getOsAppId(), requestTd.getOsAppId())) {
+            return false;
+        }
+
+        // Compare connectionCapability (HAL == 2.4)
+        if (halVersion.equals(RIL.RADIO_HAL_VERSION_2_4)) {
+            // HAL 2.4: Allow mismatch only if the requested one is CONNECTION_CAPABILITY_UNKNOWN
+            // (Legacy compatibility)
+            return requestTd.getConnectionCapability()
+                    == TrafficDescriptor.CONNECTION_CAPABILITY_UNKNOWN;
+        }
+
+        // HAL < 2.4: connectionCapability is not supported, so we consider them equal.
+        return true;
+    }
+
+    /**
+     * Checks if two DataProfiles are equal, considering the HAL version compatibility.
+     *
+     * @param dp1 Data profile 1.
+     * @param dp2 Data profile 2.
+     * @param halVersion HAL version.
+     * @return {@code true} if two data profiles are equal.
+     */
+    public static boolean areDataProfilesEqual(@Nullable DataProfile dp1, @Nullable DataProfile dp2,
+            @NonNull HalVersion halVersion) {
+        if (dp1 == dp2) return true;
+        if (dp1 == null || dp2 == null) return false;
+
+        return dp1.getType() == dp2.getType()
+                && Objects.equals(dp1.getApnSetting(), dp2.getApnSetting())
+                && areTrafficDescriptorsEqual(dp1.getTrafficDescriptor(),
+                dp2.getTrafficDescriptor(), halVersion);
+    }
+
+    /**
+     * Checks if two DataProfiles are equal, considering the HAL version compatibility and ignoring
+     * the non-essential APN fields.
+     *
+     * @param dp1 Data profile 1.
+     * @param dp2 Data profile 2.
+     * @param halVersion HAL version.
+     * @param isRoaming {@code true} if the current connection is roaming.
+     * @return {@code true} if two data profiles are equal.
+     */
+    public static boolean areDataProfilesSharingApn(@Nullable DataProfile dp1,
+            @Nullable DataProfile dp2, @NonNull HalVersion halVersion, boolean isRoaming) {
+        if (dp1 == dp2) return true;
+        if (dp1 == null || dp2 == null) return false;
+
+        return dp1.getApnSetting() != null && dp2.getApnSetting() != null
+                && dp1.getApnSetting().equals(dp2.getApnSetting(), isRoaming)
+                && areTrafficDescriptorsEqual(dp1.getTrafficDescriptor(),
+                dp2.getTrafficDescriptor(), halVersion);
     }
 }

@@ -18,6 +18,7 @@ package com.android.internal.telephony.configupdate;
 
 import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC;
 import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID;
+import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
 import static android.telephony.CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
 import static android.telephony.CarrierConfigManager.SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED;
 import static android.telephony.NetworkRegistrationInfo.FIRST_SERVICE_TYPE;
@@ -46,6 +47,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.content.Intent;
+import android.telephony.satellite.SatelliteManager;
 import android.util.ArraySet;
 
 import androidx.annotation.Nullable;
@@ -370,11 +372,29 @@ public class TelephonyConfigUpdateInstallReceiverTest extends TelephonyTest {
         assertTrue(spyReceiver
                 .isValidSatelliteCarrierConfigData(mockParser));
 
+        // Check invalid NtnEmergencyCallToSatelliteHandover (Invalid)
+        doReturn(SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_T911 + 1)
+                .when(mockPlmnConfig).getNtnEmergencyCallToSatelliteHandover();
+        assertFalse(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check invalid NtnEmergencyCallToSatelliteHandover (Invalid - lower bound)
+        doReturn(SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN - 1)
+                .when(mockPlmnConfig).getNtnEmergencyCallToSatelliteHandover();
+        assertFalse(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check normal NtnEmergencyCallToSatelliteHandover (Valid)
+        doReturn(SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_SOS)
+                .when(mockPlmnConfig).getNtnEmergencyCallToSatelliteHandover();
+        assertTrue(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
         doReturn(null).when(mockConfig)
                 .getSatellitePlmnConfigByCarrierId(anyInt(), anyString());
 
         // Check invalid NtnConnectType (Invalid - lower bound)
-        doReturn(CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC - 1)
+        doReturn(CARRIER_ROAMING_NTN_CONNECT_UNKNOWN - 1)
                 .when(mockConfig).getSatelliteNtnConnectTypeByCarrierId(anyInt());
         assertFalse(spyReceiver
                 .isValidSatelliteCarrierConfigData(mockParser));
@@ -417,6 +437,18 @@ public class TelephonyConfigUpdateInstallReceiverTest extends TelephonyTest {
         // normal URL (HTTPS)
         doReturn("https://www.google.com").when(mockConfig)
                 .getSatelliteEntitlementServerUrlByCarrierId(anyInt());
+        assertTrue(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check invalid ConnectHysteresisSec (Invalid - negative)
+        doReturn(-1).when(mockConfig)
+                .getConnectHysteresisSecByCarrierId(anyInt());
+        assertFalse(spyReceiver
+                .isValidSatelliteCarrierConfigData(mockParser));
+
+        // Check normal ConnectHysteresisSec (Valid)
+        doReturn(10).when(mockConfig)
+                .getConnectHysteresisSecByCarrierId(anyInt());
         assertTrue(spyReceiver
                 .isValidSatelliteCarrierConfigData(mockParser));
     }

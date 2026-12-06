@@ -212,6 +212,11 @@ public class SimulatedCommands extends BaseCommands
         Rlog.d(LOG_TAG, str);
     }
 
+    @Override
+    public void setRadioState(int newState, boolean forceNotifyRegistrants) {
+        super.setRadioState(newState, forceNotifyRegistrants);
+    }
+
     //***** CommandsInterface implementation
 
     @Override
@@ -293,6 +298,8 @@ public class SimulatedCommands extends BaseCommands
     @Override
     public void queryFacilityLockForApp(String facility, String pin, int serviceClass,
             String appId, Message result) {
+        SimulatedCommandsVerifier.getInstance().queryFacilityLockForApp(facility, pin,
+                serviceClass, appId, result);
         if (facility != null && facility.equals(CommandsInterface.CB_FACILITY_BA_SIM)) {
             if (result != null) {
                 int[] r = new int[1];
@@ -694,6 +701,7 @@ public class SimulatedCommands extends BaseCommands
 
     @Override
     public void getSignalStrength (Message result) {
+        SimulatedCommandsVerifier.getInstance().getSignalStrength(result);
         if (mSignalStrength == null) {
             mSignalStrength = new SignalStrength(
                     new CellSignalStrengthCdma(),

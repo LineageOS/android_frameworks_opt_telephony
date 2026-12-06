@@ -106,10 +106,10 @@ import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SIM_TY
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SLICING_CONFIG;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SLOT_STATUS;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SMSC_ADDRESS;
+import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SUPPORTED_NETWORK_ALERT_CATEGORIES;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SYSTEM_SELECTION_CHANNELS;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_UICC_APPLICATIONS_ENABLEMENT;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_USAGE_SETTING;
-import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GET_SUPPORTED_NETWORK_ALERT_CATEGORIES;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GSM_BROADCAST_ACTIVATION;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GSM_GET_BROADCAST_CONFIG;
 import static com.android.internal.telephony.RILConstants.RIL_REQUEST_GSM_SET_BROADCAST_CONFIG;
@@ -408,7 +408,6 @@ import com.android.internal.telephony.cdma.sms.CdmaSmsSubaddress;
 import com.android.internal.telephony.cdma.sms.SmsEnvelope;
 import com.android.internal.telephony.data.KeepaliveStatus;
 import com.android.internal.telephony.data.KeepaliveStatus.KeepaliveStatusCode;
-import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.imsphone.ImsCallInfo;
 import com.android.internal.telephony.uicc.AdnCapacity;
 import com.android.internal.telephony.uicc.IccCardApplicationStatus;
@@ -1194,8 +1193,7 @@ public class RILUtils {
             osAppId.osAppId = trafficDescriptor.getOsAppId();
             td.osAppId = osAppId;
         }
-        if (Flags.enableTrafficDescriptorConnectionCapability() && radioHalVersion.greaterOrEqual(
-                RIL.RADIO_HAL_VERSION_2_4)) {
+        if (radioHalVersion.greaterOrEqual(RIL.RADIO_HAL_VERSION_2_4)) {
             td.connectionCapability = (byte) (trafficDescriptor.getConnectionCapability() & 0xFF);
         }
         return td;
@@ -3428,7 +3426,8 @@ public class RILUtils {
                             halNetworkSecurityEvent.arfcn,
                             halNetworkSecurityEvent.plmn,
                             halNetworkSecurityEvent.rat,
-                            halNetworkSecurityEvent.isEmergency);
+                            halNetworkSecurityEvent.isEmergency,
+                            System.currentTimeMillis());
     }
 
     private static LinkAddress convertToLinkAddress(String addressString) {
@@ -3810,7 +3809,7 @@ public class RILUtils {
         if (osAppId != null) {
             builder.setOsAppId(osAppId);
         }
-        if (td.connectionCapability != 0 && Flags.enableTrafficDescriptorConnectionCapability()) {
+        if (td.connectionCapability != 0) {
             builder.setConnectionCapability(td.connectionCapability & 0xFF);
         }
         return builder.build();
@@ -5113,6 +5112,11 @@ public class RILUtils {
                     android.hardware.radio.data.DataNetworkState.CONNECTING;
             case TelephonyManager.DATA_CONNECTED ->
                     android.hardware.radio.data.DataNetworkState.CONNECTED;
+            // HAL does not support SUSPENDED. Map it to CONNECTED to ensure that physical network
+            // properties (e.g. transport type, slot index) are still updated to the RIL during
+            // suspension.
+            case TelephonyManager.DATA_SUSPENDED ->
+                    android.hardware.radio.data.DataNetworkState.CONNECTED;
             case TelephonyManager.DATA_DISCONNECTING ->
                     android.hardware.radio.data.DataNetworkState.DISCONNECTING;
             default ->
@@ -6234,7 +6238,8 @@ public class RILUtils {
                 identifierDisclsoure.protocolMessage,
                 identifierDisclsoure.identifier,
                 identifierDisclsoure.plmn,
-                identifierDisclsoure.isEmergency);
+                identifierDisclsoure.isEmergency,
+                System.currentTimeMillis());
     }
 
     /** Convert an AIDL-based SecurityAlgorithmUpdate to its Java wrapper. */
@@ -6248,7 +6253,8 @@ public class RILUtils {
                 securityAlgorithmUpdate.connectionEvent,
                 securityAlgorithmUpdate.encryption,
                 securityAlgorithmUpdate.integrity,
-                securityAlgorithmUpdate.isUnprotectedEmergency);
+                securityAlgorithmUpdate.isUnprotectedEmergency,
+                System.currentTimeMillis());
     }
 
     /** Convert an AIDL-based SimTypeInfo to its Java wrapper. */

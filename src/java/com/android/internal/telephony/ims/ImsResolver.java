@@ -1447,7 +1447,6 @@ public class ImsResolver implements ImsServiceController.ImsServiceControllerCal
                     .filter(feature -> info.name.getPackageName().equals(
                             getCarrierConfiguredPackageName(feature.slotId, feature.featureType)))
                     .toList());
-            return imsFeaturesBySlot;
         }
         if (isDeviceService(info)) {
             imsFeaturesBySlot.addAll(info.getSupportedFeatures().stream()
@@ -2073,8 +2072,8 @@ public class ImsResolver implements ImsServiceController.ImsServiceControllerCal
                     // NOTE: METADATA_OVERRIDE_PERM_CHECK should only be set for testing.
                     if (TextUtils.equals(serviceInfo.permission,
                             Manifest.permission.BIND_IMS_SERVICE)
-                            || serviceInfo.metaData.getBoolean(METADATA_OVERRIDE_PERM_CHECK,
-                            false)) {
+                            || (serviceInfo.metaData != null && serviceInfo.metaData.getBoolean(
+                            METADATA_OVERRIDE_PERM_CHECK, false))) {
                         infos.add(info);
                     } else {
                         Log.w(TAG, "ImsService is not protected with BIND_IMS_SERVICE permission: "

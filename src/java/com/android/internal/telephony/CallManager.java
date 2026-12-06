@@ -867,8 +867,7 @@ public class CallManager {
                         incomingRejected = true;
                     }
                     boolean hasMoreThanOneRingingCall = hasMoreThanOneRingingCall();
-                    if (Flags.allowMultipleIncomingForDsda() && hasMoreThanOneRingingCall
-                            && isSimultaneousCallingEnabled()) {
+                    if (hasMoreThanOneRingingCall && isSimultaneousCallingEnabled()) {
                         if (VDBG) Rlog.d(LOG_TAG, "Allow ringing call on other sub.");
                         // Allow pass through for DSDA. Let this be caught by Telecom instead so
                         // that the call can be logged as a missed call.

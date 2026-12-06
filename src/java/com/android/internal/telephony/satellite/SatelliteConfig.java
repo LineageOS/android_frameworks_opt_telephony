@@ -16,6 +16,9 @@
 
 package com.android.internal.telephony.satellite;
 
+import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
+import static android.telephony.satellite.SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.Context;
@@ -140,12 +143,19 @@ public class SatelliteConfig {
                         new HashSet<>(capabilityProto.getAllowedServicesList());
 
                 Integer ntnConnectType = null;
+                Integer ntnEmergencyCallToSatelliteHandover = null;
                 if (capabilityProto.hasNtnConnectType()) {
                     ntnConnectType = capabilityProto.getNtnConnectType();
                 }
+                if (capabilityProto.hasNtnEmergencyCallToSatelliteHandover()) {
+                    ntnEmergencyCallToSatelliteHandover =
+                            capabilityProto.getNtnEmergencyCallToSatelliteHandover();
+                }
 
                 ProviderCapability providerCapability =
-                        new ProviderCapability(ntnConnectType, allowedServices);
+                        new ProviderCapability(ntnConnectType,
+                                allowedServices,
+                                ntnEmergencyCallToSatelliteHandover);
                 config.mProviderCapabilities.put(carrierPlmn, providerCapability);
             }
 
@@ -169,6 +179,18 @@ public class SatelliteConfig {
             if (carrierProto.hasEntitlementServerUrl()) {
                 config.mEntitlementServerUrl =
                         carrierProto.getEntitlementServerUrl();
+            }
+            if (carrierProto.hasConnectionHysteresisSec()) {
+                config.mConnectHysteresisSec =
+                        carrierProto.getConnectionHysteresisSec();
+            }
+            if (carrierProto.hasSatelliteNetworkAttachControlledWithFplmn()) {
+                config.mIsSatelliteNetworkAttachControlledWithFplmn =
+                        carrierProto.getSatelliteNetworkAttachControlledWithFplmn();
+            }
+            if (carrierProto.hasUpsellSupported()) {
+                config.mIsUpsellSupported =
+                        carrierProto.getUpsellSupported();
             }
             mSatelliteCarrierConfig.put(carrierId, config);
         }
@@ -344,8 +366,17 @@ public class SatelliteConfig {
         }
 
         return config.mProviderCapabilities.entrySet().stream()
-                .filter(e -> e.getValue().getNtnConnectType() != null)
-                .map(e -> new PlmnConfig(e.getKey(), e.getValue().getNtnConnectType()))
+                .map(e -> {
+                    Integer connectType = e.getValue().getNtnConnectType();
+                    int ntnConnectType = (connectType != null) ? connectType
+                            : CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
+
+                    Integer handoverType = e.getValue().getNtnEmergencyCallToSatelliteHandover();
+                    int ntnHandoverType = (handoverType != null) ? handoverType
+                            : EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+
+                    return new PlmnConfig(e.getKey(), ntnConnectType, ntnHandoverType);
+                })
                 .collect(Collectors.toList());
     }
 
@@ -379,12 +410,51 @@ public class SatelliteConfig {
         }
 
         return config.mProviderCapabilities.entrySet().stream()
-                .filter(e -> e.getKey().equals(plmn) && e.getValue().getNtnConnectType() != null)
-                .map(e -> new PlmnConfig(e.getKey(), e.getValue().getNtnConnectType()))
+                .filter(e -> e.getKey().equals(plmn))
+                .map(e -> {
+                    Integer connectType = e.getValue().getNtnConnectType();
+                    int ntnConnectType = (connectType != null) ? connectType :
+                            CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
+
+                    Integer handoverType = e.getValue().getNtnEmergencyCallToSatelliteHandover();
+                    int ntnHandoverType = (handoverType != null) ? handoverType
+                            : EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+
+                    return new PlmnConfig(e.getKey(), ntnConnectType, ntnHandoverType);
+                })
                 .findFirst()
                 .orElse(null);
     }
 
+    /**
+     * Get the satellite configuration of satellite connection hysteresis time
+     * for the given subId which the device continues in satellite mode after it loses
+     * the connection with the satellite network.
+     *
+     * @param subId the subscription identifier.
+     * @return The connection hysteresis in seconds for the subscription id.
+     * Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Integer getConnectHysteresisSecBySubId(int subId) {
+        int carrierId = SatelliteServiceUtils.getCarrierIdFromSubscription(subId);
+        return getConnectHysteresisSecByCarrierId(carrierId);
+    }
+
+    /**
+     * Get the satellite configuration of satellite connection hysteresis time
+     * for the given carrierId which the device continues in satellite mode after it loses
+     * the connection with the satellite network.
+     *
+     * @param carrierId the carrier identifier.
+     * @return The connection hysteresis in seconds for the carrier.
+     * Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Integer getConnectHysteresisSecByCarrierId(int carrierId) {
+        SatelliteCarrierConfig config = mSatelliteCarrierConfig.get(carrierId);
+        return (config != null) ? config.mConnectHysteresisSec : null;
+    }
 
     /**
      * @param subId the subscription identifier.
@@ -450,6 +520,50 @@ public class SatelliteConfig {
     public String getSatelliteEntitlementServerUrlByCarrierId(int carrierId) {
         SatelliteCarrierConfig config = mSatelliteCarrierConfig.get(carrierId);
         return (config != null) ? config.mEntitlementServerUrl : null;
+    }
+
+    /**
+     * @param subId the subscription identifier.
+     * @return Whether satellite network attach controlled with FPLMN is enabled for the
+     * subscription id. Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Boolean isSatelliteNetworkAttachControlledWithFplmnBySubId(int subId) {
+        int carrierId = SatelliteServiceUtils.getCarrierIdFromSubscription(subId);
+        return isSatelliteNetworkAttachControlledWithFplmnByCarrierId(carrierId);
+    }
+
+    /**
+     * @param carrierId the carrier identifier.
+     * @return Whether satellite network attach controlled with FPLMN is enabled for the carrier.
+     * Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Boolean isSatelliteNetworkAttachControlledWithFplmnByCarrierId(int carrierId) {
+        SatelliteCarrierConfig config = mSatelliteCarrierConfig.get(carrierId);
+        return (config != null) ? config.mIsSatelliteNetworkAttachControlledWithFplmn : null;
+    }
+
+    /**
+     * @param subId the subscription identifier.
+     * @return Whether carrier roaming satellite upsell is supported for the
+     * subscription id. Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Boolean isUpsellSupportedBySubId(int subId) {
+        int carrierId = SatelliteServiceUtils.getCarrierIdFromSubscription(subId);
+        return isUpsellSupportedByCarrierId(carrierId);
+    }
+
+    /**
+     * @param carrierId the carrier identifier.
+     * @return Whether carrier roaming satellite upsell is supported for the carrier.
+     * Returns {@code null} if it is not set.
+     */
+    @Nullable
+    public Boolean isUpsellSupportedByCarrierId(int carrierId) {
+        SatelliteCarrierConfig config = mSatelliteCarrierConfig.get(carrierId);
+        return (config != null) ? config.mIsUpsellSupported : null;
     }
 
     /**
@@ -750,20 +864,26 @@ public class SatelliteConfig {
                 + "}";
     }
 
-    /** Represents the satellite configuration(ntnConnectType) for a specific PLMN. */
+    /** Represents the satellite configuration(ntnConnectType, ntnEmergencyCallToSatelliteHandover)
+     *  for a specific PLMN. */
     public static class PlmnConfig {
         /** The Public Land Mobile Network string. */
         @NonNull private final String mPlmn;
         /** The Non-Terrestrial Network connect type for this PLMN. */
         private final int mNtnConnectType;
+        /** The NTN emergency call to satellite handover for this PLMN. */
+        private final int mNtnEmergencyCallToSatelliteHandover;
 
         /**
          * @param plmn The PLMN string.
          * @param ntnConnectType The NTN connect type.
+         * @param ntnEmergencyCallToSatelliteHandover The NTN emergency call to satellite handover.
          */
-        public PlmnConfig(@NonNull String plmn, int ntnConnectType) {
+        public PlmnConfig(@NonNull String plmn, int ntnConnectType,
+                int ntnEmergencyCallToSatelliteHandover) {
             this.mPlmn = plmn;
             this.mNtnConnectType = ntnConnectType;
+            this.mNtnEmergencyCallToSatelliteHandover = ntnEmergencyCallToSatelliteHandover;
         }
 
         /** @return The PLMN string. */
@@ -776,6 +896,11 @@ public class SatelliteConfig {
         public int getNtnConnectType() {
             return mNtnConnectType;
         }
+
+        /** @return The NTN emergency call to satellite handover. */
+        public int getNtnEmergencyCallToSatelliteHandover() {
+            return mNtnEmergencyCallToSatelliteHandover;
+        }
     }
 
     /**
@@ -787,12 +912,16 @@ public class SatelliteConfig {
         private final Integer mNtnConnectType;
         @NonNull
         private final Set<Integer> mAllowedServices;
+        @Nullable
+        private final Integer mNtnEmergencyCallToSatelliteHandover;
 
         ProviderCapability(
                 @Nullable Integer ntnConnectType,
-                @NonNull Set<Integer> allowedServices) {
+                @NonNull Set<Integer> allowedServices,
+                @Nullable Integer ntnEmergencyCallToSatelliteHandover) {
             this.mNtnConnectType = ntnConnectType;
             this.mAllowedServices = allowedServices;
+            this.mNtnEmergencyCallToSatelliteHandover = ntnEmergencyCallToSatelliteHandover;
         }
 
         @Nullable
@@ -805,11 +934,18 @@ public class SatelliteConfig {
             return mAllowedServices;
         }
 
+        @Nullable
+        Integer getNtnEmergencyCallToSatelliteHandover() {
+            return mNtnEmergencyCallToSatelliteHandover;
+        }
+
         @Override
         public String toString() {
             return "ProviderCapability{"
                     + "mNtnConnectType=" + mNtnConnectType
                     + ", mAllowedServices=" + mAllowedServices
+                    + ", mNtnEmergencyCallToSatelliteHandover="
+                    + mNtnEmergencyCallToSatelliteHandover
                     + "}";
         }
     }
@@ -830,6 +966,12 @@ public class SatelliteConfig {
         Boolean mIsEntitlementSupported;
         @Nullable
         String mEntitlementServerUrl;
+        @Nullable
+        Integer mConnectHysteresisSec;
+        @Nullable
+        Boolean mIsSatelliteNetworkAttachControlledWithFplmn;
+        @Nullable
+        Boolean mIsUpsellSupported;
 
         @Override
         public String toString() {
@@ -848,6 +990,12 @@ public class SatelliteConfig {
                     + mIsEntitlementSupported
                     + ", mEntitlementServerUrl='"
                     + mEntitlementServerUrl + '\''
+                    + ", mConnectHysteresisSec="
+                    + mConnectHysteresisSec
+                    + ", mIsSatelliteNetworkAttachControlledWithFplmn="
+                    + mIsSatelliteNetworkAttachControlledWithFplmn
+                    + ", mIsUpsellSupported="
+                    + mIsUpsellSupported
                     + '}';
         }
     }

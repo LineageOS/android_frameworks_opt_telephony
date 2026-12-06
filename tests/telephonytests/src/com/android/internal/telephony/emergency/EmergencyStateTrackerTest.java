@@ -34,6 +34,7 @@ import static com.android.internal.telephony.emergency.EmergencyConstants.MODE_E
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
@@ -41,6 +42,7 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyBoolean;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyLong;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
@@ -140,6 +142,7 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
 
         doReturn(TelephonyManager.SIM_STATE_READY)
                 .when(mTelephonyManagerProxy).getSimState(anyInt());
+        doReturn(true).when(mFeatureFlags).updateEmergencyRegistrationResultWithScanResults();
     }
 
     @After
@@ -695,6 +698,42 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
         verify(testPhone).setEmergencyMode(eq(MODE_EMERGENCY_WWAN), any());
     }
 
+    @Test
+    @SmallTest
+    public void testOnEmergencyTransportChanged_skipSmsWhenCallInProgress() {
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+        Phone testPhone = setupTestPhoneForEmergencyCall(/* isRoaming= */ true,
+                /* isRadioOn= */ true);
+
+        // Start an emergency call to set mOngoingConnection (Call in progress)
+        emergencyStateTracker.startEmergencyCall(testPhone, mTestConnection1, false);
+        processAllMessages();
+
+        // Verify the mode change for call after checking radio and switching dds
+        verify(testPhone).setEmergencyMode(eq(MODE_EMERGENCY_WWAN), any());
+
+        // Start an emergency SMS to set mSmsPhone
+        emergencyStateTracker.startEmergencySms(testPhone, TEST_SMS_ID, false);
+        processAllMessages();
+
+        // Request transport change for SMS (WLAN)
+        emergencyStateTracker.onEmergencyTransportChanged(
+                EmergencyStateTracker.EMERGENCY_TYPE_SMS, MODE_EMERGENCY_WLAN);
+        processAllMessages();
+
+        // Verify the mode change for SMS should be skipped since a call is in progress
+        verify(testPhone, never()).setEmergencyMode(eq(MODE_EMERGENCY_WLAN), any());
+
+        // Request transport change for Call (WWAN)
+        emergencyStateTracker.onEmergencyTransportChanged(
+                EmergencyStateTracker.EMERGENCY_TYPE_CALL, MODE_EMERGENCY_WWAN);
+        processAllMessages();
+
+        // Verify that the mode change request for Call should not be skipped
+        verify(testPhone).setEmergencyMode(eq(MODE_EMERGENCY_WWAN), any());
+    }
+
     /**
      * Test that after endCall() is called, EmergencyStateTracker will enter ECM if the call was
      * ACTIVE and send related intents.
@@ -1200,7 +1239,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testEndNewCallDuringActiveCallAndNewCall() throws Exception {
-        doReturn(true).when(mFeatureFlags).handleSecondEmergencyCall();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/* isRoaming= */ true,
@@ -1852,6 +1890,101 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
                 Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
         // Ensure that SCBM is exited.
         assertFalse(emergencyStateTracker.isInScbm());
+    }
+
+    @Test
+    @SmallTest
+    public void testStartEmergencyCallWhileCallActiveAndInEcmOnSamePhone_flagEnabled() {
+        doReturn(true).when(mFeatureFlags).ignoreEcbmExitOnSecondEmergencyCall();
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+        Phone phone0 = setupTestPhoneForEmergencyCall(/* isRoaming= */ true,
+                /* isRadioOn= */ true);
+        setUpAsyncResultForSetEmergencyMode(phone0, E_REG_RESULT);
+        setEcmSupportedConfig(phone0, true);
+
+        // 1st emergency call is started and ended to enter ECM.
+        CompletableFuture<Integer> future = emergencyStateTracker.startEmergencyCall(phone0,
+                mTestConnection1, false);
+        processAllMessages();
+        assertEquals(future.getNow(DisconnectCause.ERROR_UNSPECIFIED),
+                Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
+        emergencyStateTracker.onEmergencyCallStateChanged(Call.State.ACTIVE, mTestConnection1);
+        emergencyStateTracker.onEmergencyCallDomainUpdated(
+                PhoneConstants.PHONE_TYPE_IMS, mTestConnection1);
+        emergencyStateTracker.endCall(mTestConnection1);
+        assertTrue(emergencyStateTracker.isInEcm());
+
+        // Emergency call (1st ECC) is initiated while in ECM.
+        future = emergencyStateTracker.startEmergencyCall(phone0, mTestConnection1, false);
+        processAllMessages();
+        assertEquals(future.getNow(DisconnectCause.ERROR_UNSPECIFIED),
+                Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
+        emergencyStateTracker.onEmergencyCallStateChanged(Call.State.ACTIVE, mTestConnection1);
+        emergencyStateTracker.onEmergencyCallDomainUpdated(
+                PhoneConstants.PHONE_TYPE_IMS, mTestConnection1);
+
+        assertTrue(emergencyStateTracker.isInEcm());
+        assertTrue(emergencyStateTracker.isInEmergencyCall());
+
+        clearInvocations(phone0);
+
+        // Now initiate 2nd ECC on top of 1st ECC while in ECM.
+        CompletableFuture<Integer> future2 = emergencyStateTracker.startEmergencyCall(phone0,
+                mTestConnection2, false);
+        processAllMessages();
+
+        // When flag is enabled, it skips exiting ECBM.
+        verify(phone0, never()).stopEmergencyCallbackMode(anyInt(), anyInt());
+        assertTrue(future2.isDone());
+    }
+
+    @Test
+    @SmallTest
+    public void testStartEmergencyCallWhileCallActiveAndInEcmOnSamePhone_flagDisabled() {
+        doReturn(false).when(mFeatureFlags).ignoreEcbmExitOnSecondEmergencyCall();
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+        Phone phone0 = setupTestPhoneForEmergencyCall(/* isRoaming= */ true,
+                /* isRadioOn= */ true);
+        setUpAsyncResultForSetEmergencyMode(phone0, E_REG_RESULT);
+        setEcmSupportedConfig(phone0, true);
+
+        // 1st emergency call is started and ended to enter ECM.
+        CompletableFuture<Integer> future = emergencyStateTracker.startEmergencyCall(phone0,
+                mTestConnection1, false);
+        processAllMessages();
+        assertEquals(future.getNow(DisconnectCause.ERROR_UNSPECIFIED),
+                Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
+        emergencyStateTracker.onEmergencyCallStateChanged(Call.State.ACTIVE, mTestConnection1);
+        emergencyStateTracker.onEmergencyCallDomainUpdated(
+                PhoneConstants.PHONE_TYPE_IMS, mTestConnection1);
+        emergencyStateTracker.endCall(mTestConnection1);
+        assertTrue(emergencyStateTracker.isInEcm());
+
+        // Emergency call (1st ECC) is initiated while in ECM.
+        future = emergencyStateTracker.startEmergencyCall(phone0, mTestConnection1, false);
+        processAllMessages();
+        assertEquals(future.getNow(DisconnectCause.ERROR_UNSPECIFIED),
+                Integer.valueOf(DisconnectCause.NOT_DISCONNECTED));
+        emergencyStateTracker.onEmergencyCallStateChanged(Call.State.ACTIVE, mTestConnection1);
+        emergencyStateTracker.onEmergencyCallDomainUpdated(
+                PhoneConstants.PHONE_TYPE_IMS, mTestConnection1);
+
+        assertTrue(emergencyStateTracker.isInEcm());
+        assertTrue(emergencyStateTracker.isInEmergencyCall());
+
+        clearInvocations(phone0);
+
+        // Now initiate 2nd ECC on top of 1st ECC while in ECM.
+        CompletableFuture<Integer> future2 = emergencyStateTracker.startEmergencyCall(phone0,
+                mTestConnection2, false);
+        processAllMessages();
+
+        // When flag is disabled, it re-enters ECBM exit flow.
+        verify(phone0).stopEmergencyCallbackMode(eq(EMERGENCY_CALLBACK_MODE_CALL),
+                eq(TelephonyManager.STOP_REASON_OUTGOING_EMERGENCY_CALL_INITIATED));
+        assertFalse(future2.isDone());
     }
 
     @Test
@@ -3834,7 +3967,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testCallEmergencyModeChanged() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -3860,7 +3992,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSmsEmergencyModeChanged() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -3886,7 +4017,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testCallAndSmsEmergencyModeChangedOnSamePhone() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -3934,7 +4064,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSmsAndCallEmergencyModeChangedOnSamePhone() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -3996,7 +4125,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSmsAndCallEmergencyModeChangedOnDifferentPhone() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -4034,7 +4162,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testCallEmergencyModeChangedWithEcbm() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -4070,7 +4197,6 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testSmsEmergencyModeChangedWithScbm() {
-        doReturn(true).when(mFeatureFlags).domainSelectionEmergencyModeNotification();
         EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
                 /*isSuplDdsSwitchRequiredForEmergencyCall*/ true);
         Phone phone0 = setupTestPhoneForEmergencyCall(/*isRoaming*/ false, /*isRadioOn*/ true);
@@ -4099,6 +4225,46 @@ public class EmergencyStateTrackerTest extends TelephonyTest {
 
         verify(phone0).notifyDomainSelectionEmergencyModeExited(
                 eq(DOMAIN_SELECTION_EMERGENCY_TYPE_SMS));
+    }
+
+
+    @Test
+    @SmallTest
+    public void testUpdateEmergencyRegistrationResultWhenNotInEmergencyMode() {
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+
+        assertNull(emergencyStateTracker.getEmergencyRegistrationResult());
+
+        emergencyStateTracker.updateEmergencyRegistrationResult(E_REG_RESULT);
+
+        assertNull(emergencyStateTracker.getEmergencyRegistrationResult());
+    }
+
+    @Test
+    @SmallTest
+    public void testUpdateEmergencyRegistrationResultWhenInEmergencyMode() {
+        EmergencyStateTracker emergencyStateTracker = setupEmergencyStateTracker(
+                /* isSuplDdsSwitchRequiredForEmergencyCall= */ true);
+        Phone testPhone = setupTestPhoneForEmergencyCall(true /* isRoaming */,
+                true /* isRadioOn */);
+        setUpAsyncResultForSetEmergencyMode(testPhone, E_REG_RESULT);
+
+        CompletableFuture<Integer> unused = emergencyStateTracker.startEmergencyCall(testPhone,
+                mTestConnection1, false);
+        processAllMessages();
+
+        assertEquals(E_REG_RESULT, emergencyStateTracker.getEmergencyRegistrationResult());
+
+        EmergencyRegistrationResult newResult = new EmergencyRegistrationResult(
+                AccessNetworkConstants.AccessNetworkType.UTRAN,
+                NetworkRegistrationInfo.REGISTRATION_STATE_HOME,
+                NetworkRegistrationInfo.DOMAIN_CS,
+                true, true, 0, 1, "001", "01", "US");
+
+        emergencyStateTracker.updateEmergencyRegistrationResult(newResult);
+
+        assertEquals(newResult, emergencyStateTracker.getEmergencyRegistrationResult());
     }
 
     private EmergencyStateTracker setupEmergencyStateTracker(

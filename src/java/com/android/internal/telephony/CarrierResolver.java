@@ -82,6 +82,13 @@ public class CarrierResolver extends Handler {
     private static final String TEST_ACTION = "com.android.internal.telephony"
             + ".ACTION_TEST_OVERRIDE_CARRIER_ID";
 
+    /**
+     * Internal signal to indicate a SIM refresh reset has occurred.
+     * This is used to trigger an identity flush to prevent stale carrier identity
+     * from leaking during the refresh window.
+     */
+    public static final String SIM_STATE_REFRESH_RESET = "SIM_REFRESH_RESET";
+
     // cached version of the carrier list, so that we don't need to re-query it every time.
     private Integer mCarrierListVersion;
     // cached matching rules based mccmnc to speed up resolution
@@ -220,10 +227,16 @@ public class CarrierResolver extends Handler {
             case IccCardConstants.INTENT_VALUE_ICC_CARD_IO_ERROR:
                 // only clear carrier id on absent to avoid transition to unknown carrier id during
                 // intermediate states of sim refresh
-                handleSimAbsent();
+                resetCarrierInfo();
                 break;
             case IccCardConstants.INTENT_VALUE_ICC_LOADED:
                 handleSimLoaded(false);
+                break;
+            case SIM_STATE_REFRESH_RESET:
+                if (mFeatureFlags.resetCarrierIdOnSimRefresh()) {
+                    logd("resolveSubscriptionCarrierId: reset carrier id due to sim refresh");
+                    resetCarrierInfo();
+                }
                 break;
         }
     }
@@ -245,7 +258,7 @@ public class CarrierResolver extends Handler {
                 isSimOverride);
     }
 
-    private void handleSimAbsent() {
+    private void resetCarrierInfo() {
         mCarrierMatchingRulesOnMccMnc.clear();
         mSpn = null;
         mPreferApn = null;

@@ -17,17 +17,31 @@
 package com.android.internal.telephony.satellite;
 
 import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC;
+import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID;
 import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL;
+import static android.telephony.CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
+import static android.telephony.CarrierConfigManager.KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT;
 
 import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
-import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.telephony.flags.Flags;
+import android.annotation.Nullable;
+import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PersistableBundle;
 import android.telephony.CarrierConfigManager;
 import android.telephony.satellite.EnableRequestAttributes;
 import android.telephony.satellite.SatelliteManager;
+import android.util.Log;
 
+import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.Flags;
+
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
@@ -38,7 +52,10 @@ import java.util.function.Consumer;
  * (e.g., Manual or Automatic) based on the request.
  */
 @FlaggedApi(Flags.FLAG_SATELLITE_UPSELL_26Q4)
-public class SatelliteEnablementController {
+public class SatelliteEnablementController extends Handler {
+
+    private static final String TAG = "SatEnablementController";
+    @Nullable private static SatelliteEnablementController sInstance;
     private static final int SATELLITE_ENABLED_FOR_UNKNOWN =
             1 << SatelliteManager.SATELLITE_ENABLEMENT_REQUEST_REASON_UNKNOWN;
     private static final int SATELLITE_ENABLED_FOR_PURCHASE =
@@ -57,19 +74,87 @@ public class SatelliteEnablementController {
             new ConcurrentHashMap<>();
     private final ManualEnablementController mManualSatelliteController;
     private final AutoEnablementController mAutoSatelliteController;
+    private final Set<RestrictionChangeListener> mRestrictionChangeListeners =
+            ConcurrentHashMap.newKeySet();
+
+    @NonNull private final FeatureFlags mFeatureFlags;
+    @NonNull private final Context mContext;
+
+
+    /** Listener for restriction changes. */
+    public interface RestrictionChangeListener {
+        /** Called when restriction changes. */
+        void onRestrictionChanged(int subId);
+    }
 
     /**
-     * Creates a new instance of SatelliteEnablementController.
+     * Register a listener to receive notifications when satellite attach restrictions change
+     * for any subscription.
+     *
+     * @param listener The listener to register.
      */
-    public SatelliteEnablementController() {
-        this(new ManualEnablementController(), new AutoEnablementController());
+    public void registerRestrictionChangeListener(@NonNull RestrictionChangeListener listener) {
+        logd("registerRestrictionChangeListener: listener=" + listener);
+        mRestrictionChangeListeners.add(listener);
+    }
+
+    /**
+     * Unregister a listener so it no longer receives notifications when satellite attach
+     * restrictions change.
+     *
+     * @param listener The listener to unregister.
+     */
+    public void unregisterRestrictionChangeListener(@NonNull RestrictionChangeListener listener) {
+        logd("unregisterRestrictionChangeListener: listener=" + listener);
+        mRestrictionChangeListeners.remove(listener);
+    }
+
+    /**
+     * Create the SatelliteEnablementController singleton instance.
+     * @param context The Context to use to create the SatelliteEnablementController.
+     * @param looper The looper for the handler.
+     * @param featureFlags The feature flag.
+     */
+    public static void make(@NonNull Context context, @NonNull Looper looper,
+            @NonNull FeatureFlags featureFlags) {
+        if (sInstance == null) {
+            ManualEnablementController.make(looper, featureFlags);
+            AutoEnablementController.make(context, looper, featureFlags);
+            sInstance = new SatelliteEnablementController(context, looper, featureFlags,
+                    ManualEnablementController.getInstance(),
+                    AutoEnablementController.getInstance());
+        }
+    }
+
+    /**
+     * Get the SatelliteEnablementController singleton instance.
+     */
+    @Nullable
+    public static SatelliteEnablementController getInstance() {
+        return sInstance;
+    }
+
+    /**
+     * Set the SatelliteEnablementController singleton instance for testing.
+     */
+    @VisibleForTesting
+    public static void setInstance(@Nullable SatelliteEnablementController instance) {
+        sInstance = instance;
     }
 
     @VisibleForTesting
-    public SatelliteEnablementController(ManualEnablementController manualSatelliteController,
-            AutoEnablementController autoSatelliteController) {
-        mManualSatelliteController = manualSatelliteController;
-        mAutoSatelliteController = autoSatelliteController;
+    public SatelliteEnablementController(
+            @NonNull Context context, @NonNull Looper looper, @NonNull FeatureFlags featureFlags,
+            @NonNull ManualEnablementController manualEnablementController,
+            @NonNull AutoEnablementController autoEnablementController) {
+        super(looper);
+        mContext = context;
+
+        mFeatureFlags = featureFlags;
+        mAutoSatelliteController = autoEnablementController;
+        mManualSatelliteController = manualEnablementController;
+        registerRestrictionChangeListener(autoEnablementController);
+        registerRestrictionChangeListener(manualEnablementController);
     }
 
     /**
@@ -83,18 +168,29 @@ public class SatelliteEnablementController {
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener) {
         setSatelliteEnabledForReason(subId, attributes.getConnectType(),
                 attributes.getSatelliteEnablementRequestReason(), attributes.isEnabled());
+        boolean isEnabled = isSatelliteEnabled(subId, attributes.getConnectType());
 
         SatelliteEnablementStrategy enablementController =
                 getEnablementController(attributes.getConnectType());
+        logd("requestSatelliteEnabled: subId = " + subId
+                + " connectType = " + attributes.getConnectType()
+                + " enabled = " + attributes.isEnabled()
+                + " isEnabled = " + isEnabled);
+
+        // TODO(b/509718939): Handle enablement controller selection for Hybrid connections
         if (enablementController != null) {
-            if (isSatelliteEnabled(subId, attributes.getConnectType())) {
-                enablementController.enableSatellite(attributes, executor, resultListener);
+            if (isEnabled) {
+                enablementController.enableSatellite(subId, attributes, executor, resultListener);
             } else {
-                enablementController.disableSatellite(attributes, executor, resultListener);
+                enablementController.disableSatellite(subId, attributes, executor, resultListener);
             }
         } else {
-            // Handle unsupported connect type
-            resultListener.accept(SatelliteManager.SATELLITE_RESULT_INVALID_ARGUMENTS);
+            Log.w(TAG, "requestSatelliteEnabled: No enablement controller found for connectType="
+                    + SatelliteServiceUtils.carrierRoamingNtnConnectTypeToString(
+                            attributes.getConnectType())
+                    + ", subId=" + subId);
+            executor.execute(() -> resultListener.accept(
+                    SatelliteManager.SATELLITE_RESULT_INVALID_ARGUMENTS));
         }
     }
 
@@ -115,20 +211,176 @@ public class SatelliteEnablementController {
      */
     private void setSatelliteEnabledForReason(int subId, int connectType, int reason,
             boolean enabled) {
+        logd("setSatelliteEnabledForReason: subId = " + subId
+                + " connectType = " + connectType
+                + " reason = " + reason
+                + " enabled = " + enabled);
         int flag = 1 << reason;
 
         // Ensure subId map exists, then update the mask for the specific connectType
         mSatelliteDisabledMaskMap.computeIfAbsent(subId, k -> new ConcurrentHashMap<>())
                 .compute(connectType, (k, currentMask) -> {
-                    int mask = (currentMask == null) ? 0 : currentMask;
+                    int oldMask = (currentMask == null) ? 0 : currentMask;
+                    int newMask;
                     if (enabled) {
-                        return mask & ~flag; // Remove the disablement reason
+                        newMask = oldMask & ~flag; // Remove the disablement reason
                     } else {
-                        return mask | flag;  // Add the disablement reason
+                        newMask = oldMask | flag;  // Add the disablement reason
                     }
+                    logd("setSatelliteEnabledForReason: subId=" + subId
+                            + ", connectType=" + SatelliteServiceUtils
+                                    .carrierRoamingNtnConnectTypeToString(connectType)
+                            + ", oldMask=" + oldMask
+                            + ", newMask=" + newMask);
+                    return newMask;
                 });
         // TODO: persist satellite enablement state on SubscriptionManager DB
         // persistSatelliteDisabledFlags(subId);
+    }
+
+    /**
+     * Add a restriction reason for the carrier.
+     */
+    public void addAttachRestrictionForCarrier(int subId, int restrictionReason,
+            @NonNull Executor executor, @NonNull Consumer<Integer> callback) {
+
+        if (!isRestrictionApplicable(subId, restrictionReason)) {
+            loge("addAttachRestrictionForCarrier: restrictionReason=" + restrictionReason
+                    + " not applicable for subId=" + subId);
+            executor.execute(() -> callback.accept(
+                    SatelliteManager.SATELLITE_RESULT_INVALID_ARGUMENTS));
+            return;
+        }
+        int connectType = SatelliteServiceUtils.getSubscriptionConnectType(mContext, subId);
+        if (connectType == CARRIER_ROAMING_NTN_CONNECT_UNKNOWN) {
+            loge("addAttachRestrictionForCarrier: invalid connectType=" + connectType
+                    + " for subId=" + subId);
+            executor.execute(() -> callback.accept(
+                    SatelliteManager.SATELLITE_RESULT_NOT_SUPPORTED));
+            return;
+        }
+
+        boolean changed = false;
+
+        if (connectType == CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC) {
+            changed = mAutoSatelliteController.addRestriction(subId, restrictionReason);
+        } else if (connectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL) {
+            changed = mManualSatelliteController.addRestriction(subId, restrictionReason);
+        } else {
+            boolean autoModeChanged = mAutoSatelliteController.addRestriction(
+                    subId, restrictionReason);
+            boolean manualModeChanged = mManualSatelliteController.addRestriction(
+                    subId, restrictionReason);
+            changed = autoModeChanged || manualModeChanged;
+        }
+
+        if (changed) {
+            logd("addAttachRestrictionForCarrier: restrictionReason=" + restrictionReason
+                    + " changed for subId=" + subId);
+            notifyRestrictionChanged(subId);
+        }
+        executor.execute(() -> callback.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS));
+    }
+
+    /**
+     * Remove a restriction reason for the carrier.
+     */
+    public void removeAttachRestrictionForCarrier(int subId, int restrictionReason,
+            @NonNull Executor executor, @NonNull Consumer<Integer> callback) {
+
+        if (!isRestrictionApplicable(subId, restrictionReason)) {
+            loge("removeAttachRestrictionForCarrier: restrictionReason=" + restrictionReason
+                    + " not applicable for subId=" + subId);
+            executor.execute(() -> callback.accept(
+                    SatelliteManager.SATELLITE_RESULT_INVALID_ARGUMENTS));
+            return;
+        }
+        int connectType = SatelliteServiceUtils.getSubscriptionConnectType(mContext, subId);
+        if (connectType == CARRIER_ROAMING_NTN_CONNECT_UNKNOWN) {
+            loge("removeAttachRestrictionForCarrier: invalid connectType=" + connectType
+                    + " for subId=" + subId);
+            executor.execute(() -> callback.accept(
+                    SatelliteManager.SATELLITE_RESULT_NOT_SUPPORTED));
+            return;
+        }
+        boolean changed = false;
+
+        if (connectType == CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC) {
+            changed = mAutoSatelliteController.removeRestriction(subId, restrictionReason);
+        } else if (connectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL) {
+            changed = mManualSatelliteController.removeRestriction(subId, restrictionReason);
+        } else {
+            boolean autoModeChanged = mAutoSatelliteController.removeRestriction(
+                    subId, restrictionReason);
+            boolean manualModeChanged = mManualSatelliteController.removeRestriction(
+                    subId, restrictionReason);
+            changed = autoModeChanged || manualModeChanged;
+        }
+
+        if (changed) {
+            logd("removeAttachRestrictionForCarrier: restrictionReason=" + restrictionReason
+                    + " changed for subId=" + subId);
+            notifyRestrictionChanged(subId);
+        }
+        executor.execute(() -> callback.accept(SatelliteManager.SATELLITE_RESULT_SUCCESS));
+    }
+
+    /**
+     * Get the restrictions for the carrier.
+     */
+    @NonNull
+    public Set<Integer> getRestrictions(int subId) {
+        int connectType = SatelliteServiceUtils.getSubscriptionConnectType(mContext, subId);
+        logd("getRestrictions: subId=" + subId + ", connectType=" + connectType);
+        if (connectType == CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC) {
+            Set<Integer> res = mAutoSatelliteController.getRestrictions(subId);
+            logd("getRestrictions: AUTO res=" + res);
+            return res;
+        } else if (connectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL) {
+            Set<Integer> res = mManualSatelliteController.getRestrictions(subId);
+            logd("getRestrictions: MANUAL res=" + res);
+            return res;
+        } else if (connectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID) {
+            // Satellite Restrictions during Hybrid mode are the union of restrictions from AUTO and
+            // MANUAL modes. So, it could contain restrictions that are applicable to either modes.
+            // Now, its up to Applications to be aware of restrictions applicability for AUTO and
+            // MANUAL modes, and act accordingly i.e. A hybrid satellite subscription, could be
+            // entitled (AUTO), but not provisioned (MANUAL). In that case, the restriction
+            // reasons will have provisioned, but it doesn't stop the user from using satellite
+            // connectivity through AUTO mode.
+            Set<Integer> restrictions = new HashSet<>();
+            restrictions.addAll(mAutoSatelliteController.getRestrictions(subId));
+            restrictions.addAll(mManualSatelliteController.getRestrictions(subId));
+            logd("getRestrictions: HYBRID res=" + restrictions);
+            return Collections.unmodifiableSet(restrictions);
+        } else {
+            loge("getRestrictions: invalid connectType=" + connectType);
+            return Collections.emptySet();
+        }
+    }
+
+    private boolean isRestrictionApplicable(int subId, int reason) {
+        int connectType = SatelliteServiceUtils.getSubscriptionConnectType(mContext, subId);
+        if (connectType == CARRIER_ROAMING_NTN_CONNECT_AUTOMATIC) {
+            return mAutoSatelliteController.isRestrictionApplicable(reason);
+        } else if (connectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL) {
+            return mManualSatelliteController.isRestrictionApplicable(reason);
+        } else if (connectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID) {
+            return mAutoSatelliteController.isRestrictionApplicable(reason)
+                    || mManualSatelliteController.isRestrictionApplicable(reason);
+        }
+        return false;
+    }
+
+
+
+    private void notifyRestrictionChanged(int subId) {
+        Set<Integer> currentRestrictions = getRestrictions(subId);
+        logd("notifyRestrictionChanged: subId=" + subId + ", restrictions=" + currentRestrictions
+                + ", notifying " + mRestrictionChangeListeners.size() + " listeners");
+        for (RestrictionChangeListener listener : mRestrictionChangeListeners) {
+            listener.onRestrictionChanged(subId);
+        }
     }
 
     private SatelliteEnablementStrategy getEnablementController(
@@ -141,5 +393,21 @@ public class SatelliteEnablementController {
             default:
                 return null;
         }
+    }
+
+    private static void logd(@NonNull String log) {
+        Log.d(TAG, log);
+    }
+
+    private static void loge(@NonNull String log) {
+        Log.e(TAG, log);
+    }
+
+    private static void logv(@NonNull String log) {
+        Log.v(TAG, log);
+    }
+
+    private static void logw(@NonNull String log) {
+        Log.w(TAG, log);
     }
 }

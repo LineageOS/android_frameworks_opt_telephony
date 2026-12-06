@@ -20,6 +20,7 @@ import static android.telephony.TelephonyManager.ACTION_MULTI_SIM_CONFIG_CHANGED
 import static android.telephony.TelephonyManager.EXTRA_ACTIVE_SIM_SUPPORTED_COUNT;
 
 import android.annotation.NonNull;
+import android.annotation.UserIdInt;
 import android.content.Context;
 import android.content.Intent;
 import android.os.AsyncResult;
@@ -425,42 +426,12 @@ public class PhoneConfigurationManager {
      * @param enable true or false
      * @param result the message to sent back when it's done.
      */
-    public void enablePhone(Phone phone, boolean enable, Message result) {
+    public static void enablePhone(Phone phone, boolean enable, Message result) {
         if (phone == null) {
             log("enablePhone failed phone is null");
             return;
         }
         phone.mCi.enableModem(enable, result);
-    }
-
-    /**
-     * Get phone status (enabled/disabled)
-     * first query cache, if the status is not in cache,
-     * add it to cache and return a default value true (non-blocking).
-     *
-     * @param phone which phone to operate on
-     */
-    public boolean getPhoneStatus(Phone phone) {
-        if (phone == null) {
-            log("getPhoneStatus failed phone is null");
-            return false;
-        }
-
-        int phoneId = phone.getPhoneId();
-
-        //use cache if the status has already been updated/queried
-        try {
-            return getPhoneStatusFromCache(phoneId);
-        } catch (NoSuchElementException ex) {
-            // Return true if modem status cannot be retrieved. For most cases, modem status
-            // is on. And for older version modems, GET_MODEM_STATUS and disable modem are not
-            // supported. Modem is always on.
-            //TODO: this should be fixed in R to support a third status UNKNOWN b/131631629
-            return true;
-        } finally {
-            //in either case send an asynchronous request to retrieve the phone status
-            updatePhoneStatus(phone);
-        }
     }
 
     /**
@@ -473,9 +444,10 @@ public class PhoneConfigurationManager {
      * @param phone which phone to operate on
      * @param result message that will be updated with result
      */
-    public void getPhoneStatusFromModem(Phone phone, Message result) {
+    public static void getPhoneStatusFromModem(Phone phone, Message result) {
         if (phone == null) {
             log("getPhoneStatus failed phone is null");
+            return;
         }
         phone.mCi.getModemStatus(result);
     }
@@ -485,8 +457,9 @@ public class PhoneConfigurationManager {
      * @param phoneId
      */
     public boolean getPhoneStatusFromCache(int phoneId) throws NoSuchElementException {
-        if (mPhoneStatusMap.containsKey(phoneId)) {
-            return mPhoneStatusMap.get(phoneId);
+        Boolean status = mPhoneStatusMap.get(phoneId);
+        if (status != null) {
+            return status;
         } else {
             throw new NoSuchElementException("phoneId not found: " + phoneId);
         }
@@ -513,7 +486,7 @@ public class PhoneConfigurationManager {
     /**
      * Returns how many phone objects the device supports.
      */
-    public int getPhoneCount() {
+    private int getPhoneCount() {
         return mTelephonyManager.getActiveModemCount();
     }
 
@@ -783,8 +756,8 @@ public class PhoneConfigurationManager {
      * This is invoked from shell commands during CTS testing only.
      * @return true if the modem service is set successfully, false otherwise.
      */
-    public boolean setModemService(String serviceName) {
-        log("setModemService: " + serviceName);
+    public boolean setModemService(String serviceName, @UserIdInt int userId) {
+        log("setModemService: " + serviceName + " for user " + userId);
         boolean statusRadioConfig = false;
         boolean statusRil = false;
         final boolean isAllowed = SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, true);
@@ -794,7 +767,7 @@ public class PhoneConfigurationManager {
         // Check for ALLOW_MOCK_MODEM_PROPERTY and BOOT_ALLOW_MOCK_MODEM_PROPERTY on user builds
         if (isAllowed || isAllowedForBoot || DEBUG) {
             if (mRadioConfig != null) {
-                statusRadioConfig = mRadioConfig.setModemService(serviceName);
+                statusRadioConfig = mRadioConfig.setModemService(serviceName, userId);
             }
 
             if (!statusRadioConfig) {
@@ -804,16 +777,16 @@ public class PhoneConfigurationManager {
 
             for (int i = 0; i < getPhoneCount(); i++) {
                 if (mPhones[i] != null) {
-                    statusRil = mPhones[i].mCi.setModemService(serviceName);
+                    statusRil = mPhones[i].mCi.setModemService(serviceName, userId);
                 }
 
                 if (!statusRil) {
                     loge("setModemService: switch modem for radio " + i + " fail");
 
                     // Disconnect the switched service
-                    mRadioConfig.setModemService(null);
+                    mRadioConfig.setModemService(null, userId);
                     for (int t = 0; t < i; t++) {
-                        mPhones[t].mCi.setModemService(null);
+                        mPhones[t].mCi.setModemService(null, userId);
                     }
                     return false;
                 }

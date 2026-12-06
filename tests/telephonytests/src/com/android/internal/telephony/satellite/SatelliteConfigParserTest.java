@@ -116,6 +116,9 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         carrierSupportedSatelliteServiceBuilder.setEmergencyMessagingSupported(true);
         carrierSupportedSatelliteServiceBuilder.setEntitlementSupported(true);
         carrierSupportedSatelliteServiceBuilder.setEntitlementServerUrl("https://test.url");
+        carrierSupportedSatelliteServiceBuilder.setConnectionHysteresisSec(30);
+        carrierSupportedSatelliteServiceBuilder.setSatelliteNetworkAttachControlledWithFplmn(true);
+        carrierSupportedSatelliteServiceBuilder.setUpsellSupported(true);
 
         // carriersupportedservices#providercapability
         TelephonyConfigData.SatelliteProviderCapabilityProto.Builder
@@ -126,6 +129,7 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         satelliteProviderCapabilityBuilder.addAllowedServices(SERVICE_TYPE_DATA);
         satelliteProviderCapabilityBuilder.addAllowedServices(SERVICE_TYPE_SMS);
         satelliteProviderCapabilityBuilder.setNtnConnectType(CARRIER_ROAMING_NTN_CONNECT_HYBRID);
+        satelliteProviderCapabilityBuilder.setNtnEmergencyCallToSatelliteHandover(1);
         carrierSupportedSatelliteServiceBuilder.addSupportedSatelliteProviderCapabilities(
                 satelliteProviderCapabilityBuilder);
 
@@ -938,14 +942,20 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         assertEquals(true, config.isEmergencyMessagingSupportedByCarrierId(1));
         assertEquals(true, config.isSatelliteEntitlementSupportedByCarrierId(1));
         assertEquals("https://test.url", config.getSatelliteEntitlementServerUrlByCarrierId(1));
+        assertEquals(Integer.valueOf(30), config.getConnectHysteresisSecByCarrierId(1));
+        assertEquals(true, config.isSatelliteNetworkAttachControlledWithFplmnByCarrierId(1));
+        assertEquals(true, config.isUpsellSupportedByCarrierId(1));
 
         List<SatelliteConfig.PlmnConfig> plmnConfigs = config.getSatellitePlmnConfigsByCarrierId(1);
         assertNotNull(plmnConfigs);
-        assertEquals(1, plmnConfigs.size());
+        assertEquals(2, plmnConfigs.size());
         assertEquals(PLMN_310160, plmnConfigs.get(0).getPlmn());
         assertEquals(CARRIER_ROAMING_NTN_CONNECT_HYBRID, plmnConfigs.get(0).getNtnConnectType());
+        assertEquals(1, plmnConfigs.get(0).getNtnEmergencyCallToSatelliteHandover());
         assertEquals(CARRIER_ROAMING_NTN_CONNECT_HYBRID,
                 config.getSatellitePlmnConfigByCarrierId(1, PLMN_310160).getNtnConnectType());
+        assertEquals(1, config.getSatellitePlmnConfigByCarrierId(1, PLMN_310160)
+                        .getNtnEmergencyCallToSatelliteHandover());
 
         assertEquals(true, config.isSatelliteAttachSupportedBySubId(0));
         assertEquals(Integer.valueOf(1), config.getSatelliteDataSupportModeBySubId(0));
@@ -953,12 +963,19 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         assertEquals(true, config.isEmergencyMessagingSupportedBySubId(0));
         assertEquals(true, config.isSatelliteEntitlementSupportedBySubId(0));
         assertEquals("https://test.url", config.getSatelliteEntitlementServerUrlBySubId(0));
-        assertEquals(1, config.getSatellitePlmnConfigsBySubId(0).size());
+        assertEquals(Integer.valueOf(30), config.getConnectHysteresisSecBySubId(0));
+        assertEquals(true, config.isSatelliteNetworkAttachControlledWithFplmnBySubId(0));
+        assertEquals(true, config.isUpsellSupportedBySubId(0));
+        assertEquals(2, config.getSatellitePlmnConfigsBySubId(0).size());
         assertEquals(CARRIER_ROAMING_NTN_CONNECT_HYBRID,
                 config.getSatellitePlmnConfigBySubId(0, PLMN_310160).getNtnConnectType());
+        assertEquals(1, config.getSatellitePlmnConfigBySubId(0, PLMN_310160)
+                        .getNtnEmergencyCallToSatelliteHandover());
 
         // Test with carrier id that doesn't exist
         assertNull(config.isSatelliteAttachSupportedByCarrierId(2));
+        assertNull(config.getConnectHysteresisSecByCarrierId(2));
+        assertNull(config.isUpsellSupportedByCarrierId(2));
     }
 
     @Test
@@ -998,6 +1015,9 @@ public class SatelliteConfigParserTest extends TelephonyTest {
         assertNull(config.isEmergencyMessagingSupportedByCarrierId(10));
         assertNull(config.isSatelliteEntitlementSupportedByCarrierId(10));
         assertNull(config.getSatelliteEntitlementServerUrlByCarrierId(10));
+        assertNull(config.getConnectHysteresisSecByCarrierId(10));
+        assertNull(config.isSatelliteNetworkAttachControlledWithFplmnByCarrierId(10));
+        assertNull(config.isUpsellSupportedByCarrierId(10));
 
         List<SatelliteConfig.PlmnConfig> plmnConfigs =
                 config.getSatellitePlmnConfigsByCarrierId(10);

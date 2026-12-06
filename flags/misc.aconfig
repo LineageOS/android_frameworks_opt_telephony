@@ -9,14 +9,6 @@ flag {
   bug: "275225402"
 }
 
-# OWNER=tjstuart TARGET=24Q3
-flag {
-  name: "stop_spamming_emergency_notification"
-  namespace: "telephony"
-  description: "When set, the no wifi emergency calling availability notif will have a do not ask again button"
-  bug: "275225402"
-}
-
 # OWNER=avinashmp TARGET=24Q3
 flag {
   name: "enable_wps_check_api_flag"
@@ -90,6 +82,59 @@ flag {
     namespace: "telephony"
     description: "Offload synchronous binder calls during startup to background threads to avoid ANR."
     bug: "434431577"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=sivaramireddy TARGET=26Q4
+flag {
+    name: "fix_cs_fallback_ss_on_vowifi"
+    namespace: "telephony"
+    description: "Fixes CS fallback failure for Supplementary Services over VoWiFi on 5G SA networks by explicitly checking WWAN PS registration state."
+    bug: "423776768"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=sangyun TARGET=26Q3
+flag {
+    name: "radio_power_race_fix"
+    namespace: "telephony"
+    description: "Fix race condition in radio power state management during airplane mode toggle"
+    bug: "519049086"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=sangyun TARGET=27Q1
+flag {
+    name: "telephony_injection_single_class_loader"
+    namespace: "telephony"
+    description: "Gate the single PathClassLoader injection for shared_libraries in TelephonyComponentFactory."
+    bug: "538908133"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=aleksandermj TARGET=27Q1
+flag {
+    name: "allow_unsupported_modem_activity_info"
+    namespace: "telephony"
+    description: "Don't assume modem activity info is supported by the radio HAL."
+    bug: "491043769"
+    is_exported: true
+}
+
+# OWNER=arunvoddu TARGET=26Q4
+flag {
+    name: "fix_registry_service_null_crash"
+    namespace: "telephony"
+    description: "Harden TelephonyRegistryManager against null service and report anomaly"
+    bug: "409726549"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

@@ -66,7 +66,6 @@ import android.telephony.CellInfo;
 import android.telephony.DataSpecificRegistrationInfo;
 import android.telephony.NetworkRegistrationInfo;
 import android.telephony.PhysicalChannelConfig;
-import android.telephony.RadioAccessFamily;
 import android.telephony.ServiceState;
 import android.telephony.ServiceState.RilRadioTechnology;
 import android.telephony.SubscriptionManager;
@@ -250,9 +249,6 @@ public class ServiceStateTracker extends Handler {
     protected static final int EVENT_SIM_RECORDS_LOADED                     = 16;
     protected static final int EVENT_SIM_READY                              = 17;
     protected static final int EVENT_LOCATION_UPDATES_ENABLED               = 18;
-    protected static final int EVENT_GET_ALLOWED_NETWORK_TYPES              = 19;
-    protected static final int EVENT_SET_ALLOWED_NETWORK_TYPES              = 20;
-    protected static final int EVENT_RESET_ALLOWED_NETWORK_TYPES            = 21;
     protected static final int EVENT_CHECK_REPORT_GPRS                      = 22;
     protected static final int EVENT_RESTRICTED_STATE_CHANGED               = 23;
     protected static final int EVENT_SET_RADIO_POWER_OFF               = 38;
@@ -311,8 +307,18 @@ public class ServiceStateTracker extends Handler {
     private CarrierDisplayNameResolver mCdnr;
 
     private boolean mImsRegistrationOnOff = false;
+    /**
+     * Indicates that the device is in a system-level shutdown process.
+     *
+     * This flag becomes true during a system-level shutdown (via {@link #requestShutdown()})
+     * and tells telephony components to ignore SIM detaches to avoid losing default preferences.
+     *
+     * To support dynamic modem shutdown/recovery (where the radio is powered back on while in
+     * the RADIO_POWER_UNAVAILABLE state), this flag is conditionally reset back to false
+     * when a radio power-on is explicitly requested (mDesiredPowerState becomes true).
+     */
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    private boolean mDeviceShuttingDown = false;
+    private volatile boolean mDeviceShuttingDown = false;
     private CarrierDisplayNameData mCarrierDisplayNameData =
             new CarrierDisplayNameData.Builder().build();
     /** Keep track of SPN display rules, so we only broadcast intent if something changes. */
@@ -460,9 +466,6 @@ public class ServiceStateTracker extends Handler {
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private final ContentResolver mCr;
 
-    //GSM
-    @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
-    private int mAllowedNetworkTypes;
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private int mMaxDataCalls = 1;
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
@@ -1225,9 +1228,11 @@ public class ServiceStateTracker extends Handler {
                     ar = (AsyncResult) msg.obj;
                     if (ar.exception != null) {
                         log("EVENT_GET_CELL_INFO_LIST: error ret null, e=" + ar.exception);
+                        mLastCellInfoList = null;
                         ex = ar.exception;
                     } else if (ar.result == null) {
                         loge("Invalid CellInfo result");
+                        mLastCellInfoList = null;
                     } else {
                         cellInfo = (List<CellInfo>) ar.result;
                         updateOperatorNameForCellInfo(cellInfo);
@@ -1390,39 +1395,6 @@ public class ServiceStateTracker extends Handler {
                             .requestNetworkRegistrationInfo(NetworkRegistrationInfo.DOMAIN_CS,
                             obtainMessage(EVENT_GET_LOC_DONE, null));
                 }
-                break;
-
-            case EVENT_SET_ALLOWED_NETWORK_TYPES:
-                ar = (AsyncResult) msg.obj;
-                // Don't care the result, only use for dereg network (COPS=2)
-                message = obtainMessage(EVENT_RESET_ALLOWED_NETWORK_TYPES, ar.userObj);
-                mCi.setAllowedNetworkTypesBitmap(mAllowedNetworkTypes, message);
-                break;
-
-            case EVENT_RESET_ALLOWED_NETWORK_TYPES:
-                ar = (AsyncResult) msg.obj;
-                if (ar.userObj != null) {
-                    AsyncResult.forMessage(((Message) ar.userObj)).exception
-                            = ar.exception;
-                    ((Message) ar.userObj).sendToTarget();
-                }
-                break;
-
-            case EVENT_GET_ALLOWED_NETWORK_TYPES:
-                ar = (AsyncResult) msg.obj;
-
-                if (ar.exception == null) {
-                    mAllowedNetworkTypes = ((int[]) ar.result)[0];
-                } else {
-                    mAllowedNetworkTypes = RadioAccessFamily.getRafFromNetworkType(
-                            RILConstants.NETWORK_MODE_GLOBAL);
-                }
-
-                message = obtainMessage(EVENT_SET_ALLOWED_NETWORK_TYPES, ar.userObj);
-                int toggledNetworkType = RadioAccessFamily.getRafFromNetworkType(
-                        RILConstants.NETWORK_MODE_GLOBAL);
-
-                mCi.setAllowedNetworkTypesBitmap(toggledNetworkType, message);
                 break;
 
             case EVENT_CHECK_REPORT_GPRS:
@@ -2441,16 +2413,22 @@ public class ServiceStateTracker extends Handler {
             dataSpn = String.format(wfcDataSpnFormat, originalSpn);
             showSpn = true;
             showPlmn = false;
-        } else if (!TextUtils.isEmpty(plmn) && !TextUtils.isEmpty(wfcVoiceSpnFormat)) {
+        } else if (!TextUtils.isEmpty(wfcVoiceSpnFormat)) {
             // Show PLMN + Wi-Fi Calling if there is no valid SPN in the above case
-            String originalPlmn = plmn.trim();
+            String originalPlmn = TextUtils.emptyIfNull(plmn).trim();
 
             if (mIccRecords != null && mCarrierConfig.getBoolean(
                     CarrierConfigManager.KEY_WFC_CARRIER_NAME_OVERRIDE_BY_PNN_BOOL)) {
-                originalPlmn = mIccRecords.getPnnHomeName();
+                String pnnName = mIccRecords.getPnnHomeName();
+                if (!TextUtils.isEmpty(pnnName)) {
+                    originalPlmn = pnnName;
+                }
             }
 
-            plmn = String.format(wfcVoiceSpnFormat, originalPlmn);
+            if (!TextUtils.isEmpty(originalPlmn) || !wfcVoiceSpnFormat.contains("%s")) {
+                plmn = String.format(wfcVoiceSpnFormat, originalPlmn);
+                showPlmn = true;
+            }
         } else if (mSS.getState() == ServiceState.STATE_POWER_OFF
                 || (showPlmn && TextUtils.equals(spn, plmn))) {
             // airplane mode or spn equals plmn, do not show spn
@@ -2484,7 +2462,7 @@ public class ServiceStateTracker extends Handler {
         if (satelliteModemStateListener != null
                 && satelliteModemStateListener.isInConnectedState()
                 || (!TextUtils.isEmpty(operator)
-                        && sc != null && sc.isInCarrierRoamingNbIotNtn())) {
+                        && sc != null && sc.isInCarrierRoamingNbIotNtn(mPhone))) {
             // override satellite display name
             mNewSS.setOperatorName(
                     satelliteDisplayName, satelliteDisplayName, mNewSS.getOperatorNumeric());
@@ -2551,6 +2529,11 @@ public class ServiceStateTracker extends Handler {
                     + ", pending radio off=" + hasMessages(EVENT_POWER_OFF_RADIO_IMS_DEREG_TIMEOUT);
             log(tmpLog);
             mRadioPowerLog.log(tmpLog);
+        }
+
+        if (mDesiredPowerState && mDeviceShuttingDown
+                && TelephonyManager.RADIO_POWER_UNAVAILABLE == mCi.getRadioState()) {
+            mDeviceShuttingDown = false;
         }
 
         if (mDesiredPowerState && mDeviceShuttingDown) {
@@ -2752,7 +2735,6 @@ public class ServiceStateTracker extends Handler {
         switch (mCi.getRadioState()) {
             case TelephonyManager.RADIO_POWER_UNAVAILABLE:
                 handlePollStateInternalForRadioOffOrUnavailable(false);
-                mDeviceShuttingDown = false;
                 pollStateDone();
                 break;
 
@@ -2812,6 +2794,8 @@ public class ServiceStateTracker extends Handler {
         mPhone.getSignalStrengthController().setSignalStrengthDefaultValues();
         mLastNitzData = null;
         mNitzState.handleNetworkUnavailable();
+        mLastCellInfoList = null;
+        mLastPhysicalChannelConfigList = null;
     }
 
     /**
@@ -3081,12 +3065,12 @@ public class ServiceStateTracker extends Handler {
         mMaxDataCalls = mNewMaxDataCalls;
         mRejectCode = mNewRejectCode;
 
-        if (!Objects.equals(mSS, mNewSS)) {
-            mServiceStateChangedRegistrants.notifyRegistrants();
-        }
-
         ServiceState oldMergedSS = new ServiceState(mPhone.getServiceState());
         mSS = new ServiceState(mNewSS);
+
+        if (hasChanged) {
+            mServiceStateChangedRegistrants.notifyRegistrants();
+        }
 
         mNewSS.setOutOfService(false);
 
@@ -3096,7 +3080,9 @@ public class ServiceStateTracker extends Handler {
         boolean isPsRegistered = mSS.getNetworkRegistrationInfo(NetworkRegistrationInfo.DOMAIN_PS,
                 AccessNetworkConstants.TRANSPORT_TYPE_WWAN).isNetworkRegistered();
         if (isCsRegistered || isPsRegistered) {
-            mLastKnownCellIdentity = mCellIdentity;
+            if (mCellIdentity != null) {
+                mLastKnownCellIdentity = mCellIdentity;
+            }
             removeMessages(EVENT_RESET_LAST_KNOWN_CELL_IDENTITY);
         }
 
@@ -4429,7 +4415,6 @@ public class ServiceStateTracker extends Handler {
         pw.println(" mLastCellInfoReqTime=" + mLastCellInfoReqTime);
         dumpCellInfoList(pw);
         pw.flush();
-        pw.println(" mAllowedNetworkTypes=" + mAllowedNetworkTypes);
         pw.println(" mMaxDataCalls=" + mMaxDataCalls);
         pw.println(" mNewMaxDataCalls=" + mNewMaxDataCalls);
         pw.println(" mReasonDataDenied=" + mReasonDataDenied);
@@ -4710,6 +4695,17 @@ public class ServiceStateTracker extends Handler {
                     log("getCombinedRegState: return STATE_IN_SERVICE for IWLAN as "
                             + "Data is in service and WFC is enabled");
                     regState = dataRegState;
+                } else {
+                    // Remain IN_SERVICE if WWAN PS is active even if WFC is
+                    // disabled or unregistered on IWLAN.
+                    NetworkRegistrationInfo wwanPsNri = ss.getNetworkRegistrationInfo(
+                            NetworkRegistrationInfo.DOMAIN_PS,
+                            AccessNetworkConstants.TRANSPORT_TYPE_WWAN);
+                    if (wwanPsNri != null && wwanPsNri.isInService()) {
+                        log("getCombinedRegState: return STATE_IN_SERVICE for IWLAN as "
+                                + "WWAN Data (PS) is in service");
+                        regState = dataRegState;
+                    }
                 }
             } else {
                 log("getCombinedRegState: return STATE_IN_SERVICE as Data is in service");
@@ -4743,11 +4739,10 @@ public class ServiceStateTracker extends Handler {
         }
 
         if (mFeatureFlags.updateCarrierNameAfterSimReady()) {
-            if (!mIsSimReadyForDisplay && mIccRecords != null && mIccRecords.getRecordsLoaded()) {
-                mIsSimReadyForDisplay = true;
-            }
-            if (!mIsSimReadyForDisplay) {
-                return false;
+            // If the flag is already set, or if records are loaded currently, allow the name.
+            boolean recordsLoaded = mIccRecords != null && mIccRecords.getRecordsLoaded();
+            if (!mIsSimReadyForDisplay && !recordsLoaded) {
+                return false; // Only discard if records are truly not ready.
             }
         }
 

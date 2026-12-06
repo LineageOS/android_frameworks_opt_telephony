@@ -97,6 +97,17 @@ flag {
   is_exported: true
 }
 
+# OWNER=sangyun TARGET=27Q1
+flag {
+  name: "enable_traffic_descriptor_mcx_connection_capability"
+  namespace: "telephony"
+  description: "Enables support for mapping NET_CAPABILITY_MCX to 5G connection capability in TrafficDescriptor for URSP matching."
+  bug: "545686836"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
 # OWNER=navaldubey TARGET=26Q2
 flag {
     name: "enable_carrier_config_apn_string_restriction"
@@ -107,58 +118,6 @@ flag {
     metadata {
         purpose: PURPOSE_BUGFIX
     }
-}
-
-# OWNER=navaldubey TARGET=26Q2
-flag {
-    name: "skip_connectivity_manager_captive_portal_check"
-    namespace: "telephony"
-    description: "Controls the removal of a deprecated API call in CarrierDefaultApp's CaptivePortalActivity."
-    bug: "451378239"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=hongbozeng TARGET=26Q2
-flag {
-  name: "remove_tethering_condition_when_enabling_indications"
-  namespace: "telephony"
-  description: "Remove tethering condition when enabling indications"
-  bug:"455450987"
-}
-
-# OWNER=navaldubey TARGET=26Q2
-flag {
-    name: "support_explicit_data_disconnect"
-    namespace: "telephony"
-    description: "Controls if explicit disconnect HAL behaviour should be supported or not."
-    bug: "438335285"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=rambowang TARGET=26Q2
-flag {
-  name: "ads_respect_owners_preference"
-  namespace: "telephony"
-  description: "Controls if ADSC respects owner's preferred data network instead of default one"
-  bug:"481016179"
-  metadata {
-    purpose: PURPOSE_BUGFIX
-  }
-}
-
-# OWNER=sangyun TARGET=26Q2
-flag {
-  name: "fix_data_setup_retry_race_condition"
-  namespace: "telephony"
-  description: "Fix race condition between setup throttle and unthrottle."
-  bug:"474435447"
-  metadata {
-    purpose: PURPOSE_BUGFIX
-  }
 }
 
 # OWNER=ysnam TARGET=26Q3
@@ -172,13 +131,122 @@ flag {
   }
 }
 
-# OWNER=jayachandranc TARGET=26Q3
+
+# OWNER=nagendranb TARGET=26Q3
 flag {
-  name: "ignore_inactive_data_calls_in_poll"
+  name: "cancel_obsolete_data_retry_on_apn_change"
   namespace: "telephony"
-  description: "Ignore inactive data calls when comparing polled data call list with the last known list."
-  bug:"493615414"
+  description: "Cancel obsolete data setup retry when preferred APN has changed."
+  bug: "498840449"
   metadata {
     purpose: PURPOSE_BUGFIX
   }
 }
+
+# OWNER=jayachandranc TARGET=26Q3
+flag {
+  name: "make_metered_unmetered_configurable_for_slice_network"
+  namespace: "telephony"
+  description: "Introduction of new CarrierConfig keys to enable metered/unmetered configuration for specific network slices."
+  bug:"441544602"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=sangyun TARGET=26Q3
+flag {
+  name: "fix_ims_pdn_disconnect_upon_sim_removal"
+  namespace: "telephony"
+  description: "Delay IMS callback unregistration and network teardown upon SIM removal."
+  bug: "467840246"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=nagendranb TARGET=26Q4
+flag {
+  name: "ignore_network_suggested_retry_fallback"
+  namespace: "telephony"
+  description: "Support falling back to other matched APNs when network-suggested retry is ignored."
+  bug: "295114604"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=arunvoddu TARGET=26Q4
+flag {
+  name: "reset_carrier_id_on_sim_refresh"
+  namespace: "telephony"
+  description: "Reset the carrier ID during a SIM refresh to avoid using stale carrier identity for APN selection."
+  bug: "419419105"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=nharold TARGET=26Q4
+flag {
+  name: "keep_preferred_opportunistic_sub_sticky_when_roaming"
+  namespace: "telephony"
+  description: "Keep preferred opportunistic subscription sticky when roaming."
+  bug: "521970022"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=nagendranb TARGET=26Q4
+flag {
+  name: "gaming_and_streaming_slice"
+  namespace: "telephony"
+  description: "Enable support for gaming and streaming slice."
+  bug: "513097690"
+}
+
+# OWNER=sewookseo TARGET=26Q4
+flag {
+  name: "handle_qos_update_during_handover"
+  namespace: "telephony"
+  description: "Support QoS update during handover state."
+  bug: "529430090"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=nagendranb TARGET=26Q4
+flag {
+  name: "reset_timers_on_sa_to_lte_transit"
+  namespace: "telephony"
+  description: "Reset 5G icon grace period timers upon 5G SA to 4G LTE inter-RAT handover"
+  bug: "537543758"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=navaldubey TARGET=26Q4
+flag {
+  name: "enable_5g_plus_sa_icon"
+  namespace: "telephony"
+  description: "Enable 5G+ icon display and configurable grace timers for 5G Standalone (SA) networks."
+  bug: "503736390"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+
+# OWNER=nagendranb TARGET=27Q1
+flag {
+  name: "async_radio_interface_capabilities_query"
+  namespace: "telephony"
+  description: "Asynchronously query radio interface capabilities in NetworkTypeController to avoid boot initialization race conditions."
+  bug: "545448080"
+  metadata {
+    purpose: PURPOSE_BUGFIX
+  }
+}
+

@@ -29,6 +29,7 @@ import static com.android.internal.telephony.RILConstants.*;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.UserIdInt;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.Context;
 import android.content.pm.PackageManager;
@@ -37,6 +38,7 @@ import android.hardware.radio.V1_0.RadioError;
 import android.hardware.radio.V1_0.RadioIndicationType;
 import android.hardware.radio.V1_0.RadioResponseInfo;
 import android.hardware.radio.V1_0.RadioResponseType;
+import android.hardware.radio.data.ImsDataNetworkInfo;
 import android.hardware.radio.modem.ImeiInfo;
 import android.hardware.radio.network.PrioritizedNetworkScanRequest;
 import android.hardware.radio.network.SatelliteNetworkInfo;
@@ -117,6 +119,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * RIL implementation of the CommandsInterface.
@@ -280,6 +283,13 @@ public class RIL extends BaseCommands implements CommandsInterface {
     // instead of the latest HalVersion, will be invoked.
     private final ConcurrentHashMap<Integer, HalVersion> mCompatOverrides =
             new ConcurrentHashMap<>();
+
+    // Last notified IMS data network info. Used to deduplicate notifications to the HAL. We skip
+    // sending the update if the converted HAL ImsDataNetworkInfo (which is sent to the
+    // Radio HAL) is identical to the last notified one (e.g. because multiple framework states can
+    // map to the same HAL state).
+    private final AtomicReference<ImsDataNetworkInfo> mLastNotifiedImsDataNetworkInfo =
+            new AtomicReference<>();
 
     //***** Events
     static final int EVENT_WAKE_LOCK_TIMEOUT = 2;
@@ -545,14 +555,14 @@ public class RIL extends BaseCommands implements CommandsInterface {
      *
      * @param serviceName the service name we want to bind to
      */
-    public boolean setModemService(String serviceName) {
+    public boolean setModemService(String serviceName, @UserIdInt int userId) {
         boolean serviceBound = true;
 
         if (serviceName != null) {
             riljLog("Binding to MockModemService");
             mMockModem = null;
 
-            mMockModem = new MockModem(mContext, serviceName, mPhoneId);
+            mMockModem = new MockModem(mContext, serviceName, mPhoneId, userId);
 
             // Disable HIDL service
             if (mRadioProxy != null) {
@@ -1892,12 +1902,17 @@ public class RIL extends BaseCommands implements CommandsInterface {
 
     @Override
     public void getSignalStrength(Message result) {
+        getSignalStrength(result, mRILDefaultWorkSource);
+    }
+
+    @Override
+    public void getSignalStrength(Message result, WorkSource workSource) {
         RadioNetworkProxy networkProxy = getRadioServiceProxy(RadioNetworkProxy.class);
         if (!canMakeRequest("getSignalStrength", networkProxy, result, RADIO_HAL_VERSION_1_4)) {
             return;
         }
 
-        RILRequest rr = obtainRequest(RIL_REQUEST_SIGNAL_STRENGTH, result, mRILDefaultWorkSource);
+        RILRequest rr = obtainRequest(RIL_REQUEST_SIGNAL_STRENGTH, result, workSource);
 
         if (RILJ_LOGD) {
             riljLog(rr.serialString() + "> " + RILUtils.requestToString(rr.mRequest));
@@ -4398,6 +4413,29 @@ public class RIL extends BaseCommands implements CommandsInterface {
             return;
         }
 
+        ImsDataNetworkInfo info =
+                RILUtils.convertToHalImsDataNetworkInfo(
+                        accessNetwork,
+                        dataNetworkState,
+                        physicalTransportType,
+                        physicalNetworkSlotIndex);
+
+        ImsDataNetworkInfo lastInfo = mLastNotifiedImsDataNetworkInfo.get();
+        if (lastInfo != null
+                && lastInfo.accessNetwork == info.accessNetwork
+                && lastInfo.dataNetworkState == info.dataNetworkState
+                && lastInfo.physicalTransportType == info.physicalTransportType
+                && lastInfo.physicalNetworkModemId == info.physicalNetworkModemId) {
+            if (RILJ_LOGD) {
+                riljLog("notifyImsDataNetwork: duplicate, skip");
+            }
+            if (result != null) {
+                AsyncResult.forMessage(result, null, null);
+                result.sendToTarget();
+            }
+            return;
+        }
+
         RILRequest rr = obtainRequest(RIL_REQUEST_NOTIFY_IMS_DATA_NETWORK, result,
                 mRILDefaultWorkSource);
         if (RILJ_LOGD) {
@@ -4415,11 +4453,14 @@ public class RIL extends BaseCommands implements CommandsInterface {
                             + physicalNetworkSlotIndex);
         }
 
-        radioServiceInvokeHelper(HAL_SERVICE_DATA, rr, "notifyImsDataNetwork", () -> {
-            dataProxy.notifyImsDataNetwork(rr.mSerial,
-                    RILUtils.convertToHalImsDataNetworkInfo(accessNetwork, dataNetworkState,
-                    physicalTransportType, physicalNetworkSlotIndex));
-        });
+        radioServiceInvokeHelper(
+                HAL_SERVICE_DATA,
+                rr,
+                "notifyImsDataNetwork",
+                () -> {
+                    dataProxy.notifyImsDataNetwork(rr.mSerial, info);
+                    mLastNotifiedImsDataNetworkInfo.set(info);
+                });
     }
 
     /**

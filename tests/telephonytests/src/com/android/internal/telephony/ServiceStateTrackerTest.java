@@ -24,6 +24,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -32,7 +33,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.anyInt;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
@@ -441,6 +444,48 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         sst.setRadioPower(true);
         processAllMessages();
         assertEquals(TelephonyManager.RADIO_POWER_ON, mSimulatedCommands.getRadioState());
+    }
+
+    @Test
+    public void testDeviceShuttingDownStateOnRadioUnavailable() {
+        // 1. Initially false
+        assertFalse(sst.isDeviceShuttingDown());
+
+        // 2. Trigger shutdown -> becomes true
+        sst.requestShutdown();
+        assertTrue(sst.isDeviceShuttingDown());
+
+        // 3. Trigger radio state change to RADIO_POWER_UNAVAILABLE
+        // The fix ensures mDeviceShuttingDown is NOT reset here!
+        mSimulatedCommands.requestShutdown(null);
+        processAllMessages();
+
+        // 4. Verify it stays TRUE
+        assertTrue(sst.isDeviceShuttingDown());
+    }
+
+    @Test
+    public void testDeviceShuttingDownStateResetsOnDesiredPowerOn() {
+        // 1. Initially false
+        assertFalse(sst.isDeviceShuttingDown());
+
+        // 2. Trigger shutdown -> becomes true
+        sst.requestShutdown();
+        assertTrue(sst.isDeviceShuttingDown());
+
+        // 3. Trigger radio state change to RADIO_POWER_UNAVAILABLE
+        mSimulatedCommands.requestShutdown(null);
+        processAllMessages();
+        assertTrue(sst.isDeviceShuttingDown());
+
+        // 4. Try to turn radio ON.
+        // The fix logic states if mDesiredPowerState == true AND radio is UNAVAILABLE,
+        // we deliberately reset mDeviceShuttingDown to false to allow recovery.
+        sst.setRadioPower(true);
+        processAllMessages();
+
+        // it should now be reset to false
+        assertFalse(sst.isDeviceShuttingDown());
     }
 
     @Test
@@ -908,6 +953,95 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         sst.requestAllCellInfo(null, null);
         processAllMessages();
         assertEquals(sst.getAllCellInfo(), list);
+    }
+
+    @Test
+    public void testClearCellInfoListOnRadioOffOrUnavailable() {
+        sst.setCellInfoMinInterval(0);
+        ArrayList<CellInfo> list = new ArrayList();
+        list.add(getCellInfoGsm());
+        mSimulatedCommands.setCellInfoList(list);
+
+        // Populate cache
+        sst.requestAllCellInfo(null, null);
+        processAllMessages();
+        assertEquals(list, sst.getAllCellInfo());
+
+        // Simulate radio power off
+        sst.setRadioPower(false);
+        processAllMessages();
+        assertNull(sst.getAllCellInfo());
+
+        // Repopulate cache and verify unavailable
+        sst.setRadioPower(true);
+        processAllMessages();
+        sst.requestAllCellInfo(null, null);
+        processAllMessages();
+        assertEquals(list, sst.getAllCellInfo());
+
+        sst.setRadioPower(false);
+        mSimulatedCommands.setRadioState(TelephonyManager.RADIO_POWER_UNAVAILABLE, true);
+        processAllMessages();
+        assertNull(sst.getAllCellInfo());
+    }
+
+    @Test
+    public void testClearCellInfoListOnNullResult() {
+        ArrayList<CellInfo> list = new ArrayList();
+        list.add(getCellInfoGsm());
+        mSimulatedCommands.setCellInfoList(list);
+
+        // Populate cache
+        sst.requestAllCellInfo(null, null);
+        processAllMessages();
+        assertEquals(list, sst.getAllCellInfo());
+
+        // Set cell info list result to null and verify cache is cleared on next query response
+        sst.sendMessage(sst.obtainMessage(ServiceStateTracker.EVENT_GET_CELL_INFO_LIST,
+                new AsyncResult(null, null, null)));
+        processAllMessages();
+        assertNull(sst.getAllCellInfo());
+    }
+
+    @Test
+    public void testClearCellInfoListOnError() {
+        ArrayList<CellInfo> list = new ArrayList();
+        list.add(getCellInfoGsm());
+        mSimulatedCommands.setCellInfoList(list);
+
+        // Populate cache
+        sst.requestAllCellInfo(null, null);
+        processAllMessages();
+        assertEquals(list, sst.getAllCellInfo());
+
+        // Simulate RIL query failure with exception and verify cache is cleared
+        sst.sendMessage(sst.obtainMessage(ServiceStateTracker.EVENT_GET_CELL_INFO_LIST,
+                new AsyncResult(null, null,
+                        new CommandException(CommandException.Error.RADIO_NOT_AVAILABLE))));
+        processAllMessages();
+        assertNull(sst.getAllCellInfo());
+    }
+
+    @Test
+    public void testClearPhysicalChannelConfigListOnRadioOffOrUnavailable() {
+        sendPhyChanConfigChange(new int[]{10000}, TelephonyManager.NETWORK_TYPE_LTE, 1);
+        assertNotNull(sst.getPhysicalChannelConfigList());
+
+        // Simulate radio power off
+        sst.setRadioPower(false);
+        processAllMessages();
+        assertNull(sst.getPhysicalChannelConfigList());
+
+        // Repopulate and test unavailable
+        sst.setRadioPower(true);
+        processAllMessages();
+        sendPhyChanConfigChange(new int[]{10000}, TelephonyManager.NETWORK_TYPE_LTE, 1);
+        assertNotNull(sst.getPhysicalChannelConfigList());
+
+        sst.setRadioPower(false);
+        mSimulatedCommands.setRadioState(TelephonyManager.RADIO_POWER_UNAVAILABLE, true);
+        processAllMessages();
+        assertNull(sst.getPhysicalChannelConfigList());
     }
 
     @Test
@@ -2811,6 +2945,63 @@ public class ServiceStateTrackerTest extends TelephonyTest {
     }
 
     @Test
+    public void testUpdateSpnDisplay_flightModeWifiCalling_showWifiCalling() {
+        mBundle.putBoolean(
+                CarrierConfigManager.KEY_ENABLE_CARRIER_DISPLAY_NAME_RESOLVER_BOOL, false);
+        // set empty service provider name
+        mBundle.putString(CarrierConfigManager.KEY_CARRIER_NAME_STRING, "");
+        mBundle.putInt(CarrierConfigManager.KEY_WFC_SPN_FORMAT_IDX_INT, 7);
+        mBundle.putInt(CarrierConfigManager.KEY_WFC_DATA_SPN_FORMAT_IDX_INT, 7);
+        mBundle.putInt(CarrierConfigManager.KEY_WFC_FLIGHT_MODE_SPN_FORMAT_IDX_INT, 7);
+        sendCarrierConfigUpdate(PHONE_ID);
+
+        // Flight mode and connected to IWLAN
+        doReturn(ServiceState.STATE_POWER_OFF).when(mServiceState).getState();
+        doReturn(ServiceState.STATE_POWER_OFF).when(mServiceState).getVoiceRegState();
+        doReturn(ServiceState.STATE_IN_SERVICE).when(mServiceState).getDataRegState();
+        doReturn(TelephonyManager.NETWORK_TYPE_IWLAN).when(mServiceState).getDataNetworkType();
+        doReturn("").when(mServiceState).getOperatorAlphaLong();
+        doReturn("").when(mServiceState).getOperatorAlphaShort();
+        doReturn("").when(mServiceState).getOperatorAlpha();
+        doReturn("").when(mServiceState).getOperatorNumeric();
+        doReturn(mNetworkRegistrationInfo).when(mServiceState).getNetworkRegistrationInfo(
+                anyInt(), anyInt());
+
+        // Ensure sst uses our mock
+        sst.mSS = mServiceState;
+
+        // Neutralize other sources of carrier name
+        doReturn("").when(mSimRecords).getServiceProviderName();
+        doReturn("").when(mSimRecords).getPnnHomeName();
+        doReturn(null).when(mUiccProfile).getOperatorBrandOverride();
+
+        // wifi-calling is enabled
+        doReturn(mImsPhone).when(mPhone).getImsPhone();
+        doReturn(true).when(mImsPhone).isWifiCallingEnabled();
+        doReturn(true).when(mPhone).isImsRegistered();
+
+        String[] wfcSpnFormats = {
+                "%s", "%s Wi-Fi Calling", "WLAN Call", "%s WLAN Call", "%s Wi-Fi",
+                "WiFi Calling | %s", "%s VoWifi", "Wi-Fi Calling", "Wi-Fi",
+                "WiFi Calling", "VoWifi", "%s WiFi Calling", "Wi-Fi Call"
+        };
+        Resources mockResources = mContext.getResources();
+        doReturn(wfcSpnFormats).when(mockResources).getStringArray(
+                com.android.internal.R.array.wfcSpnFormats);
+
+        // update the spn
+        sst.updateCarrierDisplayName();
+
+        // Carrier name should be "Wi-Fi Calling"
+        verify(mSubscriptionManagerService, atLeastOnce())
+                .setCarrierName(anyInt(), eq("Wi-Fi Calling"));
+
+        Bundle b = getExtrasFromLastSpnUpdateIntent();
+        assertThat(b.getString(TelephonyManager.EXTRA_PLMN)).isEqualTo("Wi-Fi Calling");
+        assertThat(b.getBoolean(TelephonyManager.EXTRA_SHOW_PLMN)).isTrue();
+    }
+
+    @Test
     public void testUpdateSpnDisplay_flightModeNoWifiCalling_showSpnAndPlmn() {
         // Flight mode and connected to WiFI
         doReturn(ServiceState.STATE_POWER_OFF).when(mServiceState).getVoiceRegState();
@@ -3034,6 +3225,7 @@ public class ServiceStateTrackerTest extends TelephonyTest {
 
         // wifi-calling is disable
         doReturn(false).when(mPhone).isWifiCallingEnabled();
+        mockWwanPsOutOfService();
 
         // update the spn
         sst.updateCarrierDisplayName();
@@ -3091,6 +3283,7 @@ public class ServiceStateTrackerTest extends TelephonyTest {
 
         // wifi-calling is enabled
         doReturn(true).when(mPhone).isWifiCallingEnabled();
+        mockWwanPsOutOfService();
 
         // update the spn
         sst.updateCarrierDisplayName();
@@ -3218,6 +3411,28 @@ public class ServiceStateTrackerTest extends TelephonyTest {
                 .build();
     }
 
+    private static NetworkRegistrationInfo makeNetworkRegistrationInfo(
+            int domain, int transport, int accessNetworkTech, int regState) {
+        return new NetworkRegistrationInfo.Builder()
+                .setDomain(domain)
+                .setTransportType(transport)
+                .setAccessNetworkTechnology(accessNetworkTech)
+                .setRegistrationState(regState)
+                .build();
+    }
+
+    private void mockWwanPsOutOfService() {
+        NetworkRegistrationInfo wwanOosNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                TelephonyManager.NETWORK_TYPE_UNKNOWN,
+                NetworkRegistrationInfo
+                        .REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        doReturn(wwanOosNri).when(mServiceState).getNetworkRegistrationInfo(
+                eq(NetworkRegistrationInfo.DOMAIN_PS),
+                eq(AccessNetworkConstants.TRANSPORT_TYPE_WWAN));
+    }
+
     @Test
     public void testCellIdentitySort() {
         final CellIdentityLte cellIdentityLte =
@@ -3327,6 +3542,7 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         doReturn(ServiceState.STATE_OUT_OF_SERVICE).when(mServiceState).getState();
         doReturn(TelephonyManager.NETWORK_TYPE_IWLAN).when(mServiceState).getDataNetworkType();
         doReturn(false).when(mImsPhone).isWifiCallingEnabled();
+        mockWwanPsOutOfService();
         assertEquals(ServiceState.STATE_OUT_OF_SERVICE, sst.getCombinedRegState(mServiceState));
 
         // Check emrgency
@@ -3342,6 +3558,72 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         // Check emergency
         doReturn(ServiceState.STATE_EMERGENCY_ONLY).when(mServiceState).getState();
         assertEquals(ServiceState.STATE_EMERGENCY_ONLY, sst.getCombinedRegState(mServiceState));
+    }
+
+    @Test
+    public void testGetCombinedRegState_WwanPsInService_WfcDisabled() {
+        ServiceState serviceState = new ServiceState();
+        // Voice is Out of Service (Common in 5G SA without VoNR)
+        serviceState.setVoiceRegState(ServiceState.STATE_OUT_OF_SERVICE);
+        // Overall Data is In Service
+        serviceState.setDataRegState(ServiceState.STATE_IN_SERVICE);
+
+        // Mock WFC as disabled
+        doReturn(mImsPhone).when(mPhone).getImsPhone();
+        doReturn(false).when(mImsPhone).isWifiCallingEnabled();
+
+        // Simulate device being camped on IWLAN
+        NetworkRegistrationInfo wlanNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                TelephonyManager.NETWORK_TYPE_IWLAN,
+                NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        serviceState.addNetworkRegistrationInfo(wlanNri);
+
+        // Simulate Cellular Data (WWAN) also being IN SERVICE
+        NetworkRegistrationInfo wwanNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                TelephonyManager.NETWORK_TYPE_NR,
+                NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        serviceState.addNetworkRegistrationInfo(wwanNri);
+
+        // Verify that the combined state remains IN_SERVICE because WWAN PS is active,
+        // even though WFC is disabled and Voice is OOS.
+        assertEquals(ServiceState.STATE_IN_SERVICE, sst.getCombinedRegState(serviceState));
+    }
+
+    @Test
+    public void testGetCombinedRegState_WwanPsOutOfService_WfcDisabled() {
+        ServiceState serviceState = new ServiceState();
+        // Voice is Out of Service
+        serviceState.setVoiceRegState(ServiceState.STATE_OUT_OF_SERVICE);
+        // Overall Data is In Service (Via Wi-Fi)
+        serviceState.setDataRegState(ServiceState.STATE_IN_SERVICE);
+
+        // Mock WFC as disabled
+        doReturn(mImsPhone).when(mPhone).getImsPhone();
+        doReturn(false).when(mImsPhone).isWifiCallingEnabled();
+
+        // Simulate device being camped on IWLAN
+        NetworkRegistrationInfo wlanNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WLAN,
+                TelephonyManager.NETWORK_TYPE_IWLAN,
+                NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        serviceState.addNetworkRegistrationInfo(wlanNri);
+
+        // Simulate Cellular Data (WWAN) being OUT OF SERVICE
+        NetworkRegistrationInfo wwanNri = makeNetworkRegistrationInfo(
+                NetworkRegistrationInfo.DOMAIN_PS,
+                AccessNetworkConstants.TRANSPORT_TYPE_WWAN,
+                TelephonyManager.NETWORK_TYPE_UNKNOWN,
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        serviceState.addNetworkRegistrationInfo(wwanNri);
+
+        // Verify that the combined state falls back to OUT_OF_SERVICE because both
+        // WFC is disabled and there is no active cellular data connection to fall back on.
+        assertEquals(ServiceState.STATE_OUT_OF_SERVICE, sst.getCombinedRegState(serviceState));
     }
 
 
@@ -3639,4 +3921,37 @@ public class ServiceStateTrackerTest extends TelephonyTest {
         assertThat(b.getBoolean(TelephonyManager.EXTRA_SHOW_PLMN)).isTrue();
     }
 
+    @Test
+    public void testServiceStateChangedNotificationOrder() {
+        Handler mockHandler = Mockito.mock(Handler.class);
+        final ServiceState[] stateDuringNotification = new ServiceState[1];
+
+        doAnswer(invocation -> {
+            stateDuringNotification[0] = sst.getServiceState();
+            return true;
+        }).when(mockHandler).sendMessageAtTime(any(Message.class), anyLong());
+
+        // Initial state: OUT_OF_SERVICE
+        mSimulatedCommands.setVoiceRegState(
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        mSimulatedCommands.setDataRegState(
+                NetworkRegistrationInfo.REGISTRATION_STATE_NOT_REGISTERED_OR_SEARCHING);
+        sst.pollState();
+        processAllMessages();
+        assertEquals(ServiceState.STATE_OUT_OF_SERVICE, sst.getServiceState().getState());
+
+        sst.registerForServiceStateChanged(mockHandler, 1, null);
+
+        // Change state to IN_SERVICE
+        mSimulatedCommands.setVoiceRegState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        mSimulatedCommands.setDataRegState(NetworkRegistrationInfo.REGISTRATION_STATE_HOME);
+        sst.pollState();
+        processAllMessages();
+
+        verify(mockHandler).sendMessageAtTime(any(), anyLong());
+        // Verify that when notifyRegistrants() was called, the state was already IN_SERVICE
+        assertEquals(ServiceState.STATE_IN_SERVICE, stateDuringNotification[0].getState());
+
+        sst.unregisterForServiceStateChanged(mockHandler);
+    }
 }

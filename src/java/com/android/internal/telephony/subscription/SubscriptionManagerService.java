@@ -18,6 +18,8 @@ package com.android.internal.telephony.subscription;
 
 import static android.content.pm.PackageManager.FEATURE_TELEPHONY_SUBSCRIPTION;
 
+import static com.android.internal.messages.nano.SystemMessageProto.SystemMessage.NOTE_ID_SIM_PROTECTION;
+
 import android.Manifest;
 import android.annotation.CallbackExecutor;
 import android.annotation.ColorInt;
@@ -26,17 +28,24 @@ import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.RequiresPermission;
 import android.annotation.UserIdInt;
-import android.app.ActivityManager;
 import android.app.AppOpsManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
+import android.app.admin.DevicePolicyManager;
+import android.app.admin.PolicyIdentifier;
+import android.app.admin.ResolvedDeviceWidePolicyCallback;
+import android.app.admin.policy.DeviceConnectivityManagement.MobileNetworks;
 import android.app.compat.CompatChanges;
-import android.app.privatecompute.flags.Flags;
 import android.compat.annotation.ChangeId;
 import android.compat.annotation.EnabledSince;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.net.Uri;
@@ -96,6 +105,7 @@ import android.util.RecurrenceRule;
 import com.android.internal.R;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CarrierResolver;
+import com.android.internal.telephony.ICarrierPresetSimPinCallback;
 import com.android.internal.telephony.ISetOpportunisticDataCallback;
 import com.android.internal.telephony.ISub;
 import com.android.internal.telephony.IccCard;
@@ -112,6 +122,7 @@ import com.android.internal.telephony.euicc.EuiccController;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.satellite.SatelliteController;
 import com.android.internal.telephony.subscription.SubscriptionDatabaseManager.SubscriptionDatabaseManagerCallback;
+import com.android.internal.telephony.uicc.IccCardStatus.CardState;
 import com.android.internal.telephony.uicc.IccRecords;
 import com.android.internal.telephony.uicc.IccUtils;
 import com.android.internal.telephony.uicc.UiccCard;
@@ -158,6 +169,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -170,9 +182,19 @@ import java.util.stream.Stream;
  */
 public class SubscriptionManagerService extends ISub.Stub {
     private static final String LOG_TAG = "SMSVC";
+    private static final boolean DEBUG = !"user".equals(Build.TYPE);
     private static final String ALLOW_MOCK_MODEM_PROPERTY = "persist.radio.allow_mock_modem";
     private static final String BOOT_ALLOW_MOCK_MODEM_PROPERTY = "ro.boot.radio.allow_mock_modem";
     private static final String PRIVATE_NETWORK_MCC = "999";
+
+    private static final String NOTIFICATION_CHANNEL_ID = "sim_notifications";
+    private static final String NOTIFICATION_TAG = "com.android.telephony";
+    private static final String EXTRA_SHOW_FRAGMENT_ARGS = ":settings:show_fragment_args";
+
+    // XML file name and key for tracking the last known active Default Data Subscription
+    private static final String PREFS_NAME = "multisim_settings_prefs";
+    private static final String KEY_LAST_ACTIVE_DDS = "last_active_dds";
+    private static final String KEY_PHYSICAL_SIM_DISALLOWED = "physical_sim_disallowed";
 
     private static final int CHECK_BOOTSTRAP_TIMER_IN_MS = 20 * 60 * 1000; // 20 minutes
     private static CountDownTimer bootstrapProvisioningTimer;
@@ -254,6 +276,14 @@ public class SubscriptionManagerService extends ISub.Stub {
     @ChangeId
     @EnabledSince(targetSdkVersion = Build.VERSION_CODES.VANILLA_ICE_CREAM)
     public static final long FILTER_ACCESSIBLE_SUBS_BY_USER = 296076674L;
+
+    /**
+     * Apps targeting CINNAMON_BUN and beyond will receive the ONS-set preferred opportunistic data
+     * subscription when calling getPreferredDataSubscriptionId.
+     */
+    @ChangeId
+    @EnabledSince(targetSdkVersion = Build.VERSION_CODES.CINNAMON_BUN)
+    public static final long GET_OPPT_SUB_RETURNS_OPPT_SET_SUB = 510863698L;
 
     /** Wrap Binder methods for testing. */
     @NonNull
@@ -372,6 +402,14 @@ public class SubscriptionManagerService extends ISub.Stub {
     /** The context */
     @NonNull
     private final Context mContext;
+    /**
+     * Device Encrypted SharedPreferences which are accessible before the user unlocks the
+     * device. This is strictly required because Telephony runs during Direct Boot.
+     */
+    private final SharedPreferences mDeviceProtectedPrefs;
+
+    /** Whether physical SIM is disallowed by device policy. */
+    private volatile boolean mIsPhysicalSimDisallowed = false;
 
     /** Feature flags */
     @NonNull
@@ -485,6 +523,9 @@ public class SubscriptionManagerService extends ISub.Stub {
 
     /** Vendor API level from system property. */
     private final int mVendorApiLevel;
+
+    /** A database of default SIM PINs. */
+    private CarrierPresetPinDatabase mCarrierPresetPinDatabase;
 
     /**
      * {@code true} if a user profile can only see the SIMs associated with it, unless it possesses
@@ -822,10 +863,17 @@ public class SubscriptionManagerService extends ISub.Stub {
      */
     public SubscriptionManagerService(@NonNull Context context, @NonNull Looper looper,
             @NonNull FeatureFlags featureFlags) {
+        super(new android.os.PermissionEnforcer(context));
         logl("Created SubscriptionManagerService");
         sInstance = this;
         mContext = context;
         mFeatureFlags = featureFlags;
+        mDeviceProtectedPrefs = context.createDeviceProtectedStorageContext()
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (android.app.admin.flags.Flags.physicalSimPolicy()) {
+            mIsPhysicalSimDisallowed = mDeviceProtectedPrefs.getBoolean(
+                    KEY_PHYSICAL_SIM_DISALLOWED, false);
+        }
         mTelephonyManager = context.getSystemService(TelephonyManager.class);
         mSubscriptionManager = context.getSystemService(SubscriptionManager.class);
         mEuiccManager = context.getSystemService(EuiccManager.class);
@@ -836,7 +884,12 @@ public class SubscriptionManagerService extends ISub.Stub {
 
         mUiccController = UiccController.getInstance();
         mHandler = new Handler(looper);
-        mBackgroundHandler = new Handler(WorkerThread.get().getLooper());
+        // TODO(b/542285259): Remove this thread by fixing the EuiccController not to
+        // block on external components.
+        HandlerThread backgroundThread = new HandlerThread(LOG_TAG);
+        backgroundThread.start();
+
+        mBackgroundHandler = new Handler(backgroundThread.getLooper());
 
         mDefaultVoiceSubId = new WatchedInt(Settings.Global.getInt(mContext.getContentResolver(),
                 Settings.Global.MULTI_SIM_VOICE_CALL_SUBSCRIPTION,
@@ -931,6 +984,8 @@ public class SubscriptionManagerService extends ISub.Stub {
                     }
                 });
 
+        mCarrierPresetPinDatabase = new CarrierPresetPinDatabase(mContext, dbLooper);
+
         // Broadcast sub Id on service initialized.
         broadcastSubId(TelephonyIntents.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED,
                 getDefaultDataSubId());
@@ -978,6 +1033,9 @@ public class SubscriptionManagerService extends ISub.Stub {
                 updateEmbeddedSubscriptions();
             }
         }, new IntentFilter(Intent.ACTION_USER_UNLOCKED));
+
+        registerDevicePolicyCallback();
+
         logl("Registered iSub service");
     }
 
@@ -1568,9 +1626,24 @@ public class SubscriptionManagerService extends ISub.Stub {
 
                     builder.setEmbedded(1);
 
+                    if (mFeatureFlags.reenableUiccApplicationsOnEmbeddedSubscriptions()
+                            && !subInfo.areUiccApplicationsEnabled()) {
+                        logl("updateEmbeddedSubscriptions: UICC applications were unexpectedly "
+                                + "disabled for embedded subscription subId="
+                                + subInfo.getSubscriptionId()
+                                + ". Re-enabling UICC applications.");
+                        builder.setUiccApplicationsEnabled(1);
+                        if (embeddedProfile.getState()
+                                == EuiccProfileInfo.PROFILE_STATE_ENABLED) {
+                            setUiccApplicationsEnabledInternal(subInfo, true);
+                        }
+                    }
+
                     List<UiccAccessRule> ruleList = embeddedProfile.getUiccAccessRules();
                     if (ruleList != null && !ruleList.isEmpty()) {
-                        builder.setNativeAccessRules(embeddedProfile.getUiccAccessRules());
+                        builder.setNativeAccessRules(ruleList);
+                    } else {
+                        builder.setNativeAccessRules(new byte[0]);
                     }
                     builder.setRemovableEmbedded(isRemovable);
 
@@ -1599,7 +1672,8 @@ public class SubscriptionManagerService extends ISub.Stub {
                         // id if there is no valid carrier id present.
                         if (carrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
                             builder.setCarrierId(CarrierResolver
-                                    .getCarrierIdFromIdentifier(mContext, cid));
+                                    .getCarrierIdFromIdentifier(
+                                            mContext, cid, true /* useParentCid */));
                         }
                         String mcc = cid.getMcc();
                         String mnc = cid.getMnc();
@@ -1773,8 +1847,9 @@ public class SubscriptionManagerService extends ISub.Stub {
      * Update the subscription on the logical SIM slot index (i.e. phone id).
      *
      * @param phoneId The phone id (i.e. Logical SIM slot index)
+     * @param storedIccid the ICCID for the PIN managed by the platform, null if not present
      */
-    private void updateSubscription(int phoneId) {
+    private void updateSubscription(int phoneId, @Nullable String storedIccid) {
         int simState = mSimState[phoneId];
         log("updateSubscription: phoneId=" + phoneId + ", simState="
                 + TelephonyManager.simStateToString(simState));
@@ -1784,7 +1859,12 @@ public class SubscriptionManagerService extends ISub.Stub {
             }
         }
 
+        UiccSlot uiccSlot = mUiccController.getUiccSlotForPhone(phoneId);
         if (simState == TelephonyManager.SIM_STATE_ABSENT) {
+            if (uiccSlot != null && uiccSlot.getCardState() == CardState.CARDSTATE_ABSENT) {
+                onSimAbsent(phoneId, storedIccid);
+            }
+
             SatelliteController satelliteController = SatelliteController.getInstance();
             boolean isSatelliteEnabledOrBeingEnabled = false;
             if (satelliteController != null) {
@@ -1792,7 +1872,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                         satelliteController.isSatelliteEnabledOrBeingEnabled();
             }
 
-            if (!isSatelliteEnabledOrBeingEnabled) {
+            if (!isSatelliteEnabledOrBeingEnabled && !mIsPhysicalSimDisallowed) {
                 // Re-enable the pSIM when it's removed, so it will be in enabled state when it gets
                 // re-inserted again. (pre-U behavior)
                 List<String> iccIds = getIccIdsOfInsertedPhysicalSims();
@@ -1813,7 +1893,12 @@ public class SubscriptionManagerService extends ISub.Stub {
             if (mSlotIndexToSubId.containsKey(phoneId)) {
                 markSubscriptionsInactive(phoneId);
             }
+        } else if (mIsPhysicalSimDisallowed && isPhysicalSim(phoneId, uiccSlot)) {
+            logl("Physical SIM is disallowed by device policy. Marking inactive.");
+            markSubscriptionsInactive(phoneId);
+            return;
         } else if (simState == TelephonyManager.SIM_STATE_NOT_READY) {
+            onSimPresent(phoneId);
             // Check if this is the final state. Only update the subscription if NOT_READY is a
             // final state.
             IccCard iccCard = PhoneFactory.getPhone(phoneId).getIccCard();
@@ -1827,6 +1912,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 markSubscriptionsInactive(phoneId);
             }
         } else {
+            onSimPresent(phoneId);
             String iccId = getIccId(phoneId);
             log("updateSubscription: Found iccId=" + SubscriptionInfo.getPrintableId(iccId)
                     + " on phone " + phoneId);
@@ -1967,12 +2053,166 @@ public class SubscriptionManagerService extends ISub.Stub {
         updateGroupDisabled();
         updateDefaultSubId();
 
-        if (mSlotIndexToSubId.containsKey(phoneId) &&
-                isEsimBootStrapProvisioningActiveForSubId(mSlotIndexToSubId.get(phoneId))) {
+        Integer subId = mSlotIndexToSubId.get(phoneId);
+        if (subId != null
+                && isEsimBootStrapProvisioningActiveForSubId(subId)) {
             startEsimBootstrapTimer();
         } else {
             cancelEsimBootstrapTimer();
         }
+    }
+
+    private void createNotificationChannel() {
+        NotificationManager notificationManager = getNotificationManager();
+        if (notificationManager == null) {
+            return;
+        }
+
+        if (notificationManager.getNotificationChannel(NOTIFICATION_CHANNEL_ID) != null) {
+            return;
+        }
+
+        CharSequence name = mContext.getString(R.string.notification_channel_sim);
+        String description = mContext.getString(R.string.notification_channel_sim_desc);
+        int importance = NotificationManager.IMPORTANCE_HIGH;
+
+        NotificationChannel channel = new NotificationChannel(NOTIFICATION_CHANNEL_ID, name,
+                importance);
+        channel.setDescription(description);
+
+        notificationManager.createNotificationChannel(channel);
+    }
+
+    private void onSimAbsent(int slotId, @Nullable String storedIccid) {
+        if (storedIccid == null) {
+            log("onSimAbsent: storedIccid is null for slotId " + slotId);
+            return;
+        }
+
+        Integer previousSubId = mSlotIndexToSubId.get(slotId);
+        if (previousSubId != null) {
+            SubscriptionInfoInternal previousSubInfo = mSubscriptionDatabaseManager
+                    .getSubscriptionInfoInternal(previousSubId);
+            if (previousSubInfo != null) {
+                String previousIccid = previousSubInfo.getCardString();
+                if (previousIccid != null && !getStrippedIccid(previousIccid).equalsIgnoreCase(
+                        getStrippedIccid(storedIccid))) {
+                    log("onSimAbsent: removed SIM was not the protected SIM for slotId " + slotId);
+                    return;
+                }
+            }
+        }
+
+        NotificationManager notificationManager =
+                getNotificationManager();
+        if (notificationManager == null) {
+            return;
+        }
+
+        createNotificationChannel();
+
+        Notification.Builder builder = new Notification.Builder(
+                mContext,
+                NOTIFICATION_CHANNEL_ID);
+        builder.setAutoCancel(false);
+        Bundle extras = new Bundle();
+        extras.putString(Notification.EXTRA_SUBSTITUTE_APP_NAME,
+                mContext.getString(R.string.sim_notifications_substitute_app_name));
+        builder.setExtras(extras);
+
+        SubscriptionInfoInternal subInfoInternal = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternalByIccId(getStrippedIccid(storedIccid));
+        if (subInfoInternal == null) {
+            loge("onSimAbsent: subInfoInternal is null for storedIccid");
+            return;
+        }
+
+        String contentTitle;
+        CharSequence name = subInfoInternal.getDisplayName();
+        if (!TextUtils.isEmpty(name)) {
+            contentTitle =
+                    mContext.getString(R.string.sim_protection_title, name);
+        } else {
+            contentTitle =
+                    mContext.getString(R.string.sim_protection_title_no_carrier);
+        }
+        String contentText =
+                mContext.getString(
+                        R.string.sim_protection_notification_text);
+
+        // Interaction with the notification starts the Settings activity to
+        // authenticate the user and view the SIM PIN.
+        Intent intent = new Intent(TelephonyManager.ACTION_SHOW_AUTO_SIM_PIN_MANAGEMENT);
+        Bundle args = new Bundle();
+        args.putBoolean(TelephonyManager.EXTRA_SHOW_PIN_DIALOG, true);
+        args.putInt(Settings.EXTRA_SUB_ID, subInfoInternal.getSubscriptionId());
+        if (!TextUtils.isEmpty(name)) {
+            args.putCharSequence(TelephonyManager.EXTRA_SIM_NAME, name);
+        }
+        intent.putExtra(EXTRA_SHOW_FRAGMENT_ARGS, args);
+        intent.setPackage(mContext.getString(R.string.config_settingsPackageName));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+        PendingIntent pendingIntent =
+                PendingIntent.getActivity(
+                        mContext,
+                        0,
+                        intent,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        builder.setContentIntent(pendingIntent);
+        builder.addAction(
+                new Notification.Action.Builder(
+                        null,
+                        mContext.getString(
+                                R.string.sim_protection_view_pin),
+                        pendingIntent)
+                        .build());
+
+        builder.setContentTitle(contentTitle);
+        builder.setSmallIcon(com.android.internal.R.drawable.ic_notification_sim_badge);
+        builder.setContentText(contentText);
+        notificationManager.notifyAsUser(NOTIFICATION_TAG, NOTE_ID_SIM_PROTECTION + slotId,
+                builder.build(), UserHandle.ALL);
+        log("onSimAbsent: SIM protection notification posted for slotId " + slotId);
+    }
+
+    private void onSimPresent(int slotId) {
+        String currentIccid = getIccId(slotId);
+        if (TextUtils.isEmpty(currentIccid)) {
+            return;
+        }
+
+        SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternalByIccId(currentIccid);
+        String cardString = subInfo != null ? subInfo.getCardString() : currentIccid;
+
+        if (mUiccController.getPinStorage().isPinPlatformManaged(cardString)) {
+            cancelSimProtectionNotification(slotId);
+        }
+    }
+
+    /**
+     * Cancels the SIM protection notification for the specified slot.
+     *
+     * @param slotId The slot ID to cancel the notification for.
+     */
+    public void cancelSimProtectionNotification(int slotId) {
+        NotificationManager notificationManager = getNotificationManager();
+        if (notificationManager != null) {
+            if (slotId == SubscriptionManager.INVALID_SIM_SLOT_INDEX) {
+                for (int i = 0; i < mTelephonyManager.getSupportedModemCount(); i++) {
+                    notificationManager.cancelAsUser(NOTIFICATION_TAG, NOTE_ID_SIM_PROTECTION + i,
+                            UserHandle.ALL);
+                }
+            } else {
+                notificationManager.cancelAsUser(NOTIFICATION_TAG, NOTE_ID_SIM_PROTECTION + slotId,
+                        UserHandle.ALL);
+            }
+        }
+    }
+
+    private NotificationManager getNotificationManager() {
+        return mContext.getSystemService(NotificationManager.class);
     }
 
     private void cancelEsimBootstrapTimer() {
@@ -2082,13 +2322,14 @@ public class SubscriptionManagerService extends ISub.Stub {
             return;
         }
 
-        if (!mSlotIndexToSubId.containsKey(phoneId)) {
+        Integer subIdObj = mSlotIndexToSubId.get(phoneId);
+        if (subIdObj == null) {
             log("updateSubscriptionByCarrierConfig: No subscription is active for phone being "
                     + "updated.");
             return;
         }
 
-        int subId = mSlotIndexToSubId.get(phoneId);
+        int subId = subIdObj;
 
         SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
                 .getSubscriptionInfoInternal(subId);
@@ -2109,6 +2350,12 @@ public class SubscriptionManagerService extends ISub.Stub {
         if (carrierConfigAccessRules != null) {
             mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
                     subId, carrierConfigAccessRules);
+        } else {
+            // If the OEM and Carrier packages do not provide an updated list of carrier
+            // privilege rules when the subscription loads, then clear the cached rules to
+            // revoke management privileges when the subscription is inactive.
+            mSubscriptionDatabaseManager.setCarrierConfigAccessRules(
+                    subId, new UiccAccessRule[]{});
         }
 
         boolean isOpportunistic = config.getBoolean(
@@ -2711,8 +2958,7 @@ public class SubscriptionManagerService extends ISub.Stub {
 
                 int subId = insertSubscriptionInfo(iccId, slotIndex, displayName, subscriptionType);
                 updateGroupDisabled();
-                if (mFeatureFlags.remoteSimSubIdSet()
-                        && subscriptionType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM) {
+                if (subscriptionType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM) {
                     mRemoteSubIds.add(subId);
                 } else {
                     mSlotIndexToSubId.put(slotIndex, subId);
@@ -2767,8 +3013,7 @@ public class SubscriptionManagerService extends ISub.Stub {
                 loge("The subscription type does not match.");
                 return false;
             }
-            if (mFeatureFlags.remoteSimSubIdSet()
-                    && subscriptionType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM) {
+            if (subscriptionType == SubscriptionManager.SUBSCRIPTION_TYPE_REMOTE_SIM) {
                 mRemoteSubIds.remove(subInfo.getSubscriptionId());
             } else {
                 mSlotIndexToSubId.remove(subInfo.getSimSlotIndex());
@@ -2848,11 +3093,10 @@ public class SubscriptionManagerService extends ISub.Stub {
                         + subId);
             }
 
-            if (getNameSourcePriority(subInfo.getDisplayNameSource())
-                    > getNameSourcePriority(nameSource)
-                    || (getNameSourcePriority(subInfo.getDisplayNameSource())
-                    == getNameSourcePriority(nameSource))
-                    && (TextUtils.equals(displayName, subInfo.getDisplayName()))) {
+            int oldPriority = getNameSourcePriority(subInfo.getDisplayNameSource());
+            int newPriority = getNameSourcePriority(nameSource);
+            if (oldPriority > newPriority || (oldPriority == newPriority
+                    && TextUtils.equals(displayName, subInfo.getDisplayName()))) {
                 log("No need to update the display name. nameSource="
                         + SubscriptionManager.displayNameSourceToString(nameSource)
                         + ", existing name=" + subInfo.getDisplayName() + ", source="
@@ -3113,8 +3357,10 @@ public class SubscriptionManagerService extends ISub.Stub {
     public int getPreferredDataSubscriptionId() {
         enforcePermissions("getPreferredDataSubscriptionId",
                 Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
-        final long token = Binder.clearCallingIdentity();
+        boolean shouldUseOpptSetSub =
+                CompatChanges.isChangeEnabled(GET_OPPT_SUB_RETURNS_OPPT_SET_SUB);
 
+        final long token = Binder.clearCallingIdentity();
         try {
             PhoneSwitcher phoneSwitcher = PhoneSwitcher.getInstance();
             if (phoneSwitcher == null) {
@@ -3123,7 +3369,11 @@ public class SubscriptionManagerService extends ISub.Stub {
                 return getDefaultDataSubId();
             }
 
-            return phoneSwitcher.getAutoSelectedDataSubId();
+            if (shouldUseOpptSetSub) {
+                return phoneSwitcher.getOpportunisticSetDataSubId();
+            } else {
+                return phoneSwitcher.getAutoSelectedDataSubId();
+            }
         } finally {
             Binder.restoreCallingIdentity(token);
         }
@@ -3204,6 +3454,21 @@ public class SubscriptionManagerService extends ISub.Stub {
     @RequiresPermission(Manifest.permission.MODIFY_PHONE_STATE)
     public void removeSubscriptionsFromGroup(@NonNull int[] subIdList,
             @NonNull ParcelUuid groupUuid, @NonNull String callingPackage) {
+        if (mFeatureFlags.secureRemoveSubscriptionsFromGroup()) {
+            // Verify that the callingPackage belongs to the calling UID
+            int callingUid = BINDER_WRAPPER.getCallingUid();
+            try {
+                int packageUid = mContext.getPackageManager().getPackageUidAsUser(
+                        callingPackage, UserHandle.getUserId(callingUid));
+                if (packageUid != callingUid) {
+                    throw new SecurityException("packageName " + callingPackage
+                            + " does not belong to " + callingUid);
+                }
+            } catch (PackageManager.NameNotFoundException e) {
+                throw new SecurityException("packageName " + callingPackage + " does not exist");
+            }
+        }
+
         // If it doesn't have modify phone state permission, or carrier privilege permission,
         // a SecurityException will be thrown. If it's due to invalid parameter or internal state,
         // it will return null.
@@ -3392,6 +3657,30 @@ public class SubscriptionManagerService extends ISub.Stub {
     }
 
     /**
+     * Check if the subscription is part of a group that contains at least one
+     * opportunistic subscription.
+     *
+     * @param subId The subscription id.
+     * @return {@code true} if the subscription is grouped and has at least one
+     *         opportunistic sub in the group.
+     */
+    @Override
+    public boolean hasGroupedOpportunisticSubscriptions(int subId) {
+        mContext.enforceCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE,
+                "hasGroupedOpportunisticSubscriptions");
+        SubscriptionInfo subInfo = getSubscriptionInfo(subId);
+        if (subInfo == null) return false;
+        ParcelUuid groupUuid = subInfo.getGroupUuid();
+        if (groupUuid == null) return false;
+        String groupUuidString = groupUuid.toString();
+
+        return mSubscriptionDatabaseManager.getAllSubscriptions().stream()
+                .anyMatch(info -> groupUuidString.equals(info.getGroupUuid())
+                        && info.isOpportunistic());
+    }
+
+    /**
      * Get slot index associated with the subscription.
      *
      * @param subId The subscription id.
@@ -3406,7 +3695,7 @@ public class SubscriptionManagerService extends ISub.Stub {
             subId = getDefaultSubId();
         }
 
-        if (mFeatureFlags.remoteSimSubIdSet() && mRemoteSubIds.contains(subId)) {
+        if (mRemoteSubIds.contains(subId)) {
             return SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB;
         }
 
@@ -3431,27 +3720,18 @@ public class SubscriptionManagerService extends ISub.Stub {
             slotIndex = getSlotIndex(getDefaultSubId());
         }
 
-        if (mFeatureFlags.remoteSimSubIdSet()) {
-            if (slotIndex == SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB) {
-                // The last inserted remote SIM subscription has the largest sub ID, due to the
-                // database auto-increment
-                return !mRemoteSubIds.isEmpty() ? mRemoteSubIds.getLargest()
-                        : SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-            }
-            if (!SubscriptionManager.isValidSlotIndex(slotIndex)) {
-                return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-            }
+        if (slotIndex == SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB) {
+            // The last inserted remote SIM subscription has the largest sub ID, due to the
+            // database auto-increment
+            return !mRemoteSubIds.isEmpty() ? mRemoteSubIds.getLargest()
+                    : SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+        } else if (!SubscriptionManager.isValidSlotIndex(slotIndex)) {
+            return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
         } else {
-            // Check that we have a valid slotIndex or the slotIndex is for a remote SIM (remote SIM
-            // uses special slot index that may be invalid otherwise)
-            if (slotIndex != SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB
-                    && !SubscriptionManager.isValidSlotIndex(slotIndex)) {
-                return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-            }
+            return mSlotIndexToSubId.getOrDefault(slotIndex,
+                    SubscriptionManager.INVALID_SUBSCRIPTION_ID);
         }
 
-        return mSlotIndexToSubId.getOrDefault(slotIndex,
-                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
     }
 
     /**
@@ -3467,35 +3747,21 @@ public class SubscriptionManagerService extends ISub.Stub {
             subId = getDefaultDataSubId();
         }
 
-        if (mFeatureFlags.remoteSimSubIdSet()) {
-            // Check whether the subId is active
-            if (!mSlotIndexToSubId.containsValue(subId) && !mRemoteSubIds.contains(subId)) {
-                int[] activeLocalSubIds = getActiveLocalSubIdList();
-                int[] activeRemoteSubIds = getActiveRemoteSubIdList();
-                if (activeLocalSubIds.length > 0) {
-                    // If the subId is not active, use the first active local subscription's subId.
-                    subId = activeLocalSubIds[0];
-                    log("updateDefaultSubId: First available active sub = " + subId
-                            + ", type = local");
-                } else if (activeRemoteSubIds.length > 0) {
-                    // Otherwise, use the first active remote subscription's subId.
-                    subId = activeRemoteSubIds[0];
-                    log("updateDefaultSubId: First available active sub = " + subId
-                            + ", type = remote");
-                } else {
-                    subId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-                }
-            }
-        } else {
-            // If the subId is not active, use the first active subscription's subId.
-            if (!mSlotIndexToSubId.containsValue(subId)) {
-                int[] activeSubIds = getActiveSubIdList(true);
-                if (activeSubIds.length > 0) {
-                    subId = activeSubIds[0];
-                    log("updateDefaultSubId: First available active sub = " + subId);
-                } else {
-                    subId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
-                }
+        // Check whether the subId is active
+        if (!mSlotIndexToSubId.containsValue(subId) && !mRemoteSubIds.contains(subId)) {
+            int[] activeLocalSubIds = getActiveLocalSubIdList();
+            int[] activeRemoteSubIds = getActiveRemoteSubIdList();
+            if (activeLocalSubIds.length > 0) {
+                // If the subId is not active, use the first active local subscription's subId.
+                subId = activeLocalSubIds[0];
+                log("updateDefaultSubId: First available active sub = " + subId + ", type = local");
+            } else if (activeRemoteSubIds.length > 0) {
+                // Otherwise, use the first active remote subscription's subId.
+                subId = activeRemoteSubIds[0];
+                log("updateDefaultSubId: First available active sub = " + subId
+                        + ", type = remote");
+            } else {
+                subId = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
             }
         }
 
@@ -3583,6 +3849,14 @@ public class SubscriptionManagerService extends ISub.Stub {
     }
 
     /**
+     * Public getter so MultiSimSettingController can retrieve the backup during recovery.
+     */
+    public int getLastActiveDefaultDataSubId() {
+        return mDeviceProtectedPrefs.getInt(
+                KEY_LAST_ACTIVE_DDS, SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+    }
+
+    /**
      * @return Subscription id of the default cellular data. This reflects the user's default data
      * choice, which might be a little bit different than the active one returned by
      * {@link #getPreferredDataSubscriptionId()}.
@@ -3613,6 +3887,12 @@ public class SubscriptionManagerService extends ISub.Stub {
         final long token = Binder.clearCallingIdentity();
         try {
             if (mDefaultDataSubId.set(subId)) {
+
+                // Silently track the last active DDS for crash recovery
+                if (subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    mDeviceProtectedPrefs.edit().putInt(KEY_LAST_ACTIVE_DDS, subId).apply();
+                }
+
                 remapRafIfApplicable();
 
                 MultiSimSettingController.getInstance().notifyDefaultDataSubChanged();
@@ -3799,10 +4079,6 @@ public class SubscriptionManagerService extends ISub.Stub {
      * @return Array of the active local subscription ids.
      */
     @NonNull private int[] getActiveLocalSubIdList() {
-        if (!mFeatureFlags.remoteSimSubIdSet()) {
-            // This method was added with and is only used with mFeatureFlags.remoteSimSubIdSet()
-            return new int[]{};
-        }
         return filterSubIdStreamVisibilityAsUser(
                 mSlotIndexToSubId.values().stream(),
                 true,
@@ -3815,10 +4091,6 @@ public class SubscriptionManagerService extends ISub.Stub {
      * @return Array of the active remote subscription ids.
      */
     @NonNull private int[] getActiveRemoteSubIdList() {
-        if (!mFeatureFlags.remoteSimSubIdSet()) {
-            // This method was added with and is only used with mFeatureFlags.remoteSimSubIdSet()
-            return new int[]{};
-        }
         return filterSubIdStreamVisibilityAsUser(
                 mRemoteSubIds.stream(),
                 true,
@@ -3841,7 +4113,7 @@ public class SubscriptionManagerService extends ISub.Stub {
             return subInfo != null && (!visibleOnly || subInfo.isVisible())
                             && isSubscriptionAssociatedWithUserInternal(
                             subInfo, user.getIdentifier());
-        }).mapToInt(x -> x).toArray();
+        }).mapToInt(x -> x).sorted().toArray();
     }
 
     /**
@@ -3854,16 +4126,8 @@ public class SubscriptionManagerService extends ISub.Stub {
      */
     @NonNull private int[] getActiveSubIdListAsUser(
             boolean visibleOnly, @NonNull final UserHandle user) {
-        Stream<Integer> activeSubIdStream;
-        if (mFeatureFlags.remoteSimSubIdSet()) {
-            activeSubIdStream = Stream.concat(
-                    mSlotIndexToSubId.values().stream(),
-                    mRemoteSubIds.stream());
-        } else {
-            // Only includes the most recently inserted remote SIM, which might actually be missing
-            // due to a bug that was fixed with mFeatureFlags.remoteSimSubIdSet()
-            activeSubIdStream = mSlotIndexToSubId.values().stream();
-        }
+        Stream<Integer> activeSubIdStream = Stream.concat(
+                mSlotIndexToSubId.values().stream(), mRemoteSubIds.stream());
         return filterSubIdStreamVisibilityAsUser(activeSubIdStream, visibleOnly, user);
     }
 
@@ -4084,6 +4348,21 @@ public class SubscriptionManagerService extends ISub.Stub {
     }
 
     /**
+     * Check if a subscription is active. Unlike {@link #isActiveSubId(int, String, String)},
+     * this method is for internal system components and does not enforce permissions.
+     *
+     * @return true if the subscription is actively mapped and loaded.
+     */
+    public boolean isActiveSubId(int subId) {
+        if (subId == SubscriptionManager.DEFAULT_SUBSCRIPTION_ID) {
+            subId = getDefaultSubId();
+        }
+        SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternal(subId);
+        return subInfo != null && subInfo.isActive();
+    }
+
+    /**
      * Get active data subscription id. Active data subscription refers to the subscription
      * currently chosen to provide cellular internet connection to the user. This may be
      * different from getDefaultDataSubscriptionId().
@@ -4110,6 +4389,116 @@ public class SubscriptionManagerService extends ISub.Stub {
         } finally {
             Binder.restoreCallingIdentity(token);
         }
+    }
+
+    /**
+     * Registers a callback with {@link DevicePolicyManager} to listen for device-wide physical
+     * SIM policy updates and reads the initial policy state.
+     */
+    private void registerDevicePolicyCallback() {
+        if (android.app.admin.flags.Flags.physicalSimPolicy()) {
+            DevicePolicyManager dpm = mContext.getSystemService(DevicePolicyManager.class);
+            if (dpm != null) {
+                try {
+                    dpm.addResolvedDeviceWidePolicyCallback(
+                            MobileNetworks.PHYSICAL_SIM, mContext.getMainExecutor(),
+                            new ResolvedDeviceWidePolicyCallback<Integer>() {
+                                @Override
+                                public void onValueChanged(PolicyIdentifier<Integer> identifier,
+                                        Integer newValue, Integer oldValue) {
+                                    logl("DPM physical sim policy changed: " + newValue);
+                                    handlePhysicalSimPolicyChange(newValue);
+                                }
+                            });
+                    Integer initialValue =
+                            dpm.getResolvedDeviceWidePolicy(MobileNetworks.PHYSICAL_SIM);
+                    logl("DPM Initial policy value on boot for physical SIM: " + initialValue);
+                    handlePhysicalSimPolicyChange(initialValue);
+                } catch (Exception e) {
+                    loge("Failed to register DPM callback: " + e);
+                }
+            }
+        }
+    }
+
+    /**
+     * Sets whether physical SIM cards are allowed by device policy.
+     *
+     * @param policyValue the resolved DPM policy value.
+     */
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
+    public void handlePhysicalSimPolicyChange(@Nullable Integer policyValue) {
+        logl("handlePhysicalSimPolicyChange called with: " + policyValue);
+        if (!android.app.admin.flags.Flags.physicalSimPolicy()) {
+            return;
+        }
+        boolean isDisallowed = (policyValue != null
+                && policyValue == MobileNetworks.PHYSICAL_SIM_DISALLOWED);
+        boolean wasDisallowed = mIsPhysicalSimDisallowed;
+        if (wasDisallowed != isDisallowed) {
+            mIsPhysicalSimDisallowed = isDisallowed;
+            mDeviceProtectedPrefs.edit().putBoolean(
+                    KEY_PHYSICAL_SIM_DISALLOWED, isDisallowed).apply();
+            mHandler.post(() -> {
+                if (isDisallowed) {
+                    disablePhysicalSimSubscriptions();
+                    for (int slotIndex = 0; slotIndex < mSimState.length; slotIndex++) {
+                        updateSubscription(slotIndex, null);
+                    }
+                }
+            });
+        }
+    }
+
+    /**
+     * Disables UICC applications on all physical SIM subscriptions in the database when
+     * physical SIMs are disallowed by device policy.
+     *
+     * <p>When physical SIMs are disallowed, all physical SIM subscriptions are set to
+     * {@code areUiccApplicationsEnabled = false} in the database to ensure consistency with
+     * hardware slot inactivation. When the policy is removed/lifted, physical SIM subscriptions
+     * remain disabled until the user explicitly re-enables them in Settings, avoiding multi-SIM
+     * (DSDS) slot conflicts and preventing modification of historical records.
+     */
+    private void disablePhysicalSimSubscriptions() {
+        if (mSubscriptionDatabaseManager == null) {
+            return;
+        }
+        mSubscriptionDatabaseManager.getAllSubscriptions().stream()
+                .filter(subInfo -> !subInfo.isEmbedded())
+                .forEach(subInfo -> {
+                    if (subInfo.areUiccApplicationsEnabled()) {
+                        setUiccApplicationsEnabledInternal(subInfo, false);
+                    }
+                });
+    }
+
+    /**
+     * Checks whether the given phone ID corresponds to a physical SIM card.
+     *
+     * @param phoneId the phone/slot ID to check.
+     * @param uiccSlot the UICC slot instance for the phone ID, or {@code null} if unpopulated.
+     * @return {@code true} if the slot is determined to be a physical SIM, {@code false} otherwise.
+     */
+    private boolean isPhysicalSim(int phoneId, @Nullable UiccSlot uiccSlot) {
+        if (uiccSlot != null) {
+            return !uiccSlot.isEuicc();
+        }
+        String iccId = getIccId(phoneId);
+        SubscriptionInfoInternal subInfo = !TextUtils.isEmpty(iccId)
+                ? mSubscriptionDatabaseManager.getSubscriptionInfoInternalByIccId(iccId)
+                : mSubscriptionDatabaseManager.getSubscriptionInfoInternal(getSubId(phoneId));
+        return subInfo != null && !subInfo.isEmbedded();
+    }
+
+    /**
+     * Returns whether physical SIMs are currently disallowed by device policy.
+     *
+     * @return {@code true} if physical SIMs are disallowed.
+     */
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
+    public boolean isPhysicalSimDisallowed() {
+        return mIsPhysicalSimDisallowed;
     }
 
     /**
@@ -4171,7 +4560,6 @@ public class SubscriptionManagerService extends ISub.Stub {
 
         final long identity = Binder.clearCallingIdentity();
         try {
-
             SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
                     .getSubscriptionInfoInternal(subId);
             if (subInfo == null) {
@@ -4179,14 +4567,31 @@ public class SubscriptionManagerService extends ISub.Stub {
                         + "doesn't exist. subId=" + subId);
             }
 
-            if (subInfo.areUiccApplicationsEnabled() != enabled) {
-                mSubscriptionDatabaseManager.setUiccApplicationsEnabled(subId, enabled);
-                mSubscriptionManagerServiceCallbacks.forEach(
-                        callback -> callback.invokeFromExecutor(
-                                () -> callback.onUiccApplicationsEnabledChanged(subId)));
+            if (enabled && !subInfo.isEmbedded() && mIsPhysicalSimDisallowed) {
+                logl("setUiccApplicationsEnabled: cannot enable physical SIM (policy enforced)");
+                throw new SecurityException("Cannot enable physical SIM because physical SIMs are "
+                        + "disallowed by device policy.");
             }
+            setUiccApplicationsEnabledInternal(subInfo, enabled);
         } finally {
             Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    /**
+     * Internal helper to set UICC applications enabled status in database and notify callbacks.
+     *
+     * @param subInfo SubscriptionInfoInternal object.
+     * @param enabled {@code true} if UICC applications are enabled.
+     */
+    private void setUiccApplicationsEnabledInternal(
+            @NonNull SubscriptionInfoInternal subInfo, boolean enabled) {
+        if (subInfo.areUiccApplicationsEnabled() != enabled) {
+            int subId = subInfo.getSubscriptionId();
+            mSubscriptionDatabaseManager.setUiccApplicationsEnabled(subId, enabled);
+            mSubscriptionManagerServiceCallbacks.forEach(
+                    callback -> callback.invokeFromExecutor(
+                            () -> callback.onUiccApplicationsEnabledChanged(subId)));
         }
     }
 
@@ -4332,6 +4737,7 @@ public class SubscriptionManagerService extends ISub.Stub {
         checkPhoneNumberSource(source);
         subId = checkAndGetSubId(subId);
         if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) return "";
+        if (!canAccessPhoneNumberForSubscriber(subId)) return "";
 
         final long identity = Binder.clearCallingIdentity();
         try {
@@ -4373,6 +4779,27 @@ public class SubscriptionManagerService extends ISub.Stub {
         }
 
         throw new IllegalArgumentException("Invalid number source " + source);
+    }
+
+    private boolean canAccessPhoneNumberForSubscriber(int subId) {
+        if (!mFeatureFlags.enforceSubscriptionUserFilter()) {
+            return true;
+        }
+        SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternal(subId);
+        if (subInfo == null) {
+            return true;
+        }
+        if (isSubscriptionAssociatedWithUserInternal(subInfo,
+                BINDER_WRAPPER.getCallingUserHandle().getIdentifier())) {
+            return true;
+        }
+        try {
+            enforcePermissionAccessAllUserProfiles();
+            return true;
+        } catch (SecurityException e) {
+            return false;
+        }
     }
 
     private @NonNull String getPhoneNumberFromSourceInternal(
@@ -4454,6 +4881,7 @@ public class SubscriptionManagerService extends ISub.Stub {
 
         subId = checkAndGetSubId(subId);
         if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) return "";
+        if (!canAccessPhoneNumberForSubscriber(subId)) return "";
         boolean isCarrierPrivileged =
                 TelephonyPermissions.checkCarrierPrivilegeForSubId(mContext, subId);
 
@@ -4533,6 +4961,7 @@ public class SubscriptionManagerService extends ISub.Stub {
 
         subId = checkAndGetSubId(subId);
         if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) return "";
+        if (!canAccessPhoneNumberForSubscriber(subId)) return "";
         boolean isCarrierPrivileged =
                 TelephonyPermissions.checkCarrierPrivilegeForSubId(mContext, subId);
         final long identity = Binder.clearCallingIdentity();
@@ -5050,12 +5479,13 @@ public class SubscriptionManagerService extends ISub.Stub {
         mHandler.post(() -> {
             logl("updateSimStateForInactivePort: slotIndex=" + slotIndex + ", iccId="
                     + SubscriptionInfo.getPrintableId(iccId));
-            if (mSlotIndexToSubId.containsKey(slotIndex)) {
+            Integer subIdObj = mSlotIndexToSubId.get(slotIndex);
+            if (subIdObj != null) {
                 // Re-enable the UICC application , so it will be in enabled state when it becomes
                 // active again. (Pre-U behavior)
                 mSubscriptionDatabaseManager.setUiccApplicationsEnabled(
-                        mSlotIndexToSubId.get(slotIndex), true);
-                updateSubscription(slotIndex);
+                        subIdObj, true);
+                updateSubscription(slotIndex, iccId);
             }
             if (!TextUtils.isEmpty(iccId)) {
                 // When port is inactive, sometimes valid iccid is present in the slot status,
@@ -5098,6 +5528,27 @@ public class SubscriptionManagerService extends ISub.Stub {
     public void updateSimState(int slotIndex, @SimState int simState,
             @Nullable @CallbackExecutor Executor executor,
             @Nullable Runnable updateCompleteCallback) {
+        final String storedIccid;
+        if (simState == TelephonyManager.SIM_STATE_ABSENT) {
+            String previousIccid = null;
+            Integer previousSubId = mSlotIndexToSubId.get(slotIndex);
+            if (previousSubId != null) {
+                SubscriptionInfoInternal previousSubInfo = mSubscriptionDatabaseManager
+                        .getSubscriptionInfoInternal(previousSubId);
+                if (previousSubInfo != null) {
+                    previousIccid = previousSubInfo.getCardString();
+                }
+            }
+            if (previousIccid != null && mUiccController.getPinStorage()
+                    .isPinPlatformManaged(previousIccid)) {
+                storedIccid = previousIccid;
+            } else {
+                storedIccid = null;
+            }
+        } else {
+            storedIccid = null;
+        }
+
         mHandler.post(() -> {
             mSimState[slotIndex] = simState;
             logl("updateSimState: slot " + slotIndex + " "
@@ -5110,14 +5561,19 @@ public class SubscriptionManagerService extends ISub.Stub {
                 case TelephonyManager.SIM_STATE_PERM_DISABLED:
                 case TelephonyManager.SIM_STATE_CARD_IO_ERROR:
                 case TelephonyManager.SIM_STATE_LOADED:
-                    updateSubscription(slotIndex);
+                    updateSubscription(slotIndex, storedIccid);
                     break;
                 case TelephonyManager.SIM_STATE_NOT_READY:
                 case TelephonyManager.SIM_STATE_READY:
                     updateEmbeddedSubscriptions();
-                    updateSubscription(slotIndex);
+                    updateSubscription(slotIndex, storedIccid);
                     break;
                 case TelephonyManager.SIM_STATE_CARD_RESTRICTED:
+                    if (mFeatureFlags.refactorUiccProfileToUseCorrectCardState()) {
+                        // Disable the SIM in case the card is restricted.
+                        markSubscriptionsInactive(slotIndex);
+                        break;
+                    }
                 default:
                     // No specific things needed to be done. Just return and broadcast the SIM
                     // states.
@@ -5409,11 +5865,11 @@ public class SubscriptionManagerService extends ISub.Stub {
      */
     private boolean isSameAppIncludingPccUid(int uid1, int uid2) {
         int appUid1 = uid1;
-        if (Flags.enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid1)) {
+        if (Process.isPrivateComputeCoreUid(uid1)) {
             appUid1 = mPackageManager.getAppUidForPrivateComputeCoreUid(uid1);
         }
         int appUid2 = uid2;
-        if (Flags.enablePccFrameworkSupport() && Process.isPrivateComputeCoreUid(uid2)) {
+        if (Process.isPrivateComputeCoreUid(uid2)) {
             appUid2 = mPackageManager.getAppUidForPrivateComputeCoreUid(uid2);
         }
         return UserHandle.isSameApp(appUid1, appUid2);
@@ -6247,7 +6703,7 @@ public class SubscriptionManagerService extends ISub.Stub {
     }
 
     private boolean isMockModemAllowed() {
-        return (SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, true)
+        return (DEBUG || SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, false)
                 || SystemProperties.getBoolean(BOOT_ALLOW_MOCK_MODEM_PROPERTY, false));
     }
 
@@ -6270,20 +6726,11 @@ public class SubscriptionManagerService extends ISub.Stub {
     }
 
     private boolean canManageSubscription(SubscriptionInfo subInfo, String packageName) {
-        if (!mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal()) {
-            if (UserManager.isHeadlessSystemUserMode()) {
-                return mSubscriptionManager.canManageSubscriptionAsUser(subInfo, packageName,
-                    UserHandle.of(ActivityManager.getCurrentUser()));
-            } else {
-                return mSubscriptionManager.canManageSubscription(subInfo, packageName);
-            }
-        } else {
-            UserHandle user = BINDER_WRAPPER.getCallingUserHandle();
-            // Callers really should already take care of this, but there are too many to
-            // make a change easily.
-            return Binder.withCleanCallingIdentity(() ->
-                    canManageSubscriptionAsUserInternal(subInfo, packageName, user));
-        }
+        UserHandle user = BINDER_WRAPPER.getCallingUserHandle();
+        // Callers really should already take care of this, but there are too many to
+        // make a change easily.
+        return Binder.withCleanCallingIdentity(() ->
+                canManageSubscriptionAsUserInternal(subInfo, packageName, user));
     }
 
     @Override
@@ -6305,8 +6752,15 @@ public class SubscriptionManagerService extends ISub.Stub {
 
     private boolean canManageSubscriptionAsUserInternal(@NonNull SubscriptionInfo subInfo,
             @NonNull String packageName, @NonNull UserHandle user) {
+        return hasCarrierIdMatchWithCarrierPrivileges(subInfo, packageName, user)
+            || hasNativeRulesPrivileges(subInfo, packageName, user);
+    }
 
-        // iterate through the visible subs for the current user or subs that are not assigned
+    private boolean hasCarrierIdMatchWithCarrierPrivileges(
+            @NonNull SubscriptionInfo subInfo,
+            @NonNull String packageName,
+            @NonNull UserHandle user) {
+        // iterate through the active subs for the current user or subs that are not assigned
         // to any user, such as occurs on certain device types / user configurations.
         // Yes, this approach seems ridiculous, but concatenating primitive arrays is ridiculous.
         int[] subIdsForCurrentUser = getActiveSubIdListAsUser(
@@ -6320,6 +6774,9 @@ public class SubscriptionManagerService extends ISub.Stub {
                 subIdsForCurrentUser.length, subIdsForNullUser.length);
 
         for (int subId : activeSubIds) {
+            SubscriptionInfo activeSubInfo = getSubscriptionInfo(subId);
+            if (activeSubInfo == null) continue;
+
             TelephonyManager tm = mTelephonyManager.createForSubscriptionId(subId);
 
             final boolean hasCarrierPrivilegesOnSub =
@@ -6333,10 +6790,68 @@ public class SubscriptionManagerService extends ISub.Stub {
                 // Package is currently carrier privileged on a different sub owned by the same
                 // Carrier as the target subscription
                 if (subInfo.getCarrierId() != TelephonyManager.UNKNOWN_CARRIER_ID
-                        && tm.getSimCarrierId() == subInfo.getCarrierId()) {
+                        && activeSubInfo.getCarrierId() == subInfo.getCarrierId()) {
                     return true;
                 }
             }
+        }
+        return false;
+    }
+
+    @Override
+    @EnforcePermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE)
+    public void getCarrierPresetSimPin(int subId, @NonNull ICarrierPresetSimPinCallback callback) {
+        getCarrierPresetSimPin_enforcePermission();
+        if (callback == null) {
+            return;
+        }
+        SubscriptionInfoInternal subInfo = mSubscriptionDatabaseManager
+                .getSubscriptionInfoInternal(subId);
+
+        try {
+            if (subInfo == null) {
+                callback.onResult(null);
+                return;
+            }
+        } catch (RemoteException ex) {
+            loge("RemoteException while providing carrier-preset PIN" + ex);
+            return;
+        }
+
+        mCarrierPresetPinDatabase.getPresetPin(subInfo.getCarrierId(),
+                new Consumer<String>() {
+                    @Override
+                    public void accept(String pin) {
+                        try {
+                            callback.onResult(pin);
+                        } catch (RemoteException ex) {
+                            loge("RemoteException while providing carrier-preset PIN" + ex);
+                        }
+                    }
+                });
+    }
+
+    private boolean hasNativeRulesPrivileges(
+            @NonNull SubscriptionInfo subInfo,
+            @NonNull String packageName,
+            @NonNull UserHandle user) {
+        if (ArrayUtils.isEmpty(subInfo.getNativeAccessRules())) return false;
+
+        try {
+            PackageInfo packageInfo = mPackageManager.getPackageInfoAsUser(
+                    packageName,
+                    PackageManager.GET_SIGNING_CERTIFICATES,
+                    user.getIdentifier());
+            if (packageInfo != null) {
+                for (UiccAccessRule rule : subInfo.getNativeAccessRules()) {
+                    int status = rule.getCarrierPrivilegeStatus(packageInfo);
+                    if (status == TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS) {
+                        return true;
+                    }
+                }
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            loge("Unexpectedly checking an unknown package: " + packageName);
         }
         return false;
     }
@@ -6442,9 +6957,7 @@ public class SubscriptionManagerService extends ISub.Stub {
             mSlotIndexToSubId.forEach((slotIndex, subId)
                     -> pw.println("Logical SIM slot " + slotIndex + ": subId=" + subId));
             pw.decreaseIndent();
-            if (mFeatureFlags.remoteSimSubIdSet()) {
-                pw.println("Remote SIM sub IDs: " + mRemoteSubIds);
-            }
+            pw.println("Remote SIM sub IDs: " + mRemoteSubIds);
             pw.println("ICCID:");
             pw.increaseIndent();
             for (int i = 0; i < mTelephonyManager.getActiveModemCount(); i++) {

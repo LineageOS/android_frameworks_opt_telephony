@@ -18,6 +18,7 @@ package com.android.internal.telephony;
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.annotation.UserIdInt;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.hardware.radio.network.PrioritizedNetworkScanRequest;
 import android.hardware.radio.network.SatelliteNetworkInfo;
@@ -884,6 +885,12 @@ public interface CommandsInterface {
      */
     @UnsupportedAppUsage
     void getSignalStrength (Message response);
+
+    /**
+     * response.obj is an AsyncResult
+     * response.obj.result contains the queried {@link android.telephony.SignalStrength} object.
+     */
+    default void getSignalStrength(Message response, WorkSource workSource) {}
 
 
     /**
@@ -2336,7 +2343,7 @@ public interface CommandsInterface {
      *
      * @param serviceName the service name which telephony wants to bind to
      */
-    default boolean setModemService(String serviceName) {
+    default boolean setModemService(String serviceName, @UserIdInt int userId) {
         return true;
     }
 

@@ -77,8 +77,6 @@ import com.android.internal.telephony.PhoneFactory;
 import com.android.internal.telephony.RadioConfig;
 import com.android.internal.telephony.data.DataNetworkController.NetworkRequestList;
 import com.android.internal.telephony.data.DataSettingsManager.DataSettingsManagerCallback;
-import com.android.internal.telephony.domainselection.DomainSelectionResolver;
-import com.android.internal.telephony.emergency.EmergencyStateTracker;
 import com.android.internal.telephony.flags.FeatureFlags;
 import com.android.internal.telephony.imsphone.ImsPhone;
 import com.android.internal.telephony.nano.TelephonyProto.TelephonyEvent;
@@ -277,6 +275,9 @@ public class PhoneSwitcher extends Handler {
     protected WatchedInt mPreferredDataSubId = new WatchedInt(
             SubscriptionManager.INVALID_SUBSCRIPTION_ID);
 
+    // Recorded before a switch is performed to be able to provide to ADSC.
+    protected int mPreferredDataSubIdBeforeSwitch = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+
     // If non-null, An emergency call is about to be started, is ongoing, or has just ended and we
     // are overriding the DDS.
     // Internal state, should ONLY be accessed/modified inside of the handler.
@@ -399,6 +400,24 @@ public class PhoneSwitcher extends Handler {
     public ImsRegTechProvider mImsRegTechProvider =
             (context, phoneId) -> ImsManager.getInstance(context, phoneId).getRegistrationTech();
 
+    private boolean mIsPreferredDataModemChangeInProgress = false;
+
+    /**
+     * Whether to defer applying new network requests on the default data subscription
+     * while a preferred data modem change is in progress. The underlying race stems from
+     * setPreferredDataModem being asynchronous: the response may not arrive immediately,
+     * and a new network request evaluation can run and attempt to set up a network on the
+     * old preferred phone before the modem transition completes.
+     * This is backed by the
+     * {@code com.android.internal.R.bool.config_defer_requests_during_dds_switch}
+     * framework resource config (default {@code false}) rather than a DeviceConfig flag,
+     * since DeviceConfig is a remotely-toggleable runtime flag that is not scoped to
+     * GSM/telephony behavior, whereas a resource config is finalized at build time and can
+     * still be overridden via RRO if unexpected side effects are found.
+     * Initialized in the constructor once {@link #mContext} is available.
+     */
+    private final boolean mDeferNetworkRequestsOnModemSwitch;
+
     /**
      * Interface to register RegistrationCallback. It's a wrapper of
      * ImsManager#addRegistrationCallback, to make it mock-able in unittests.
@@ -488,7 +507,13 @@ public class PhoneSwitcher extends Handler {
             @NonNull FeatureFlags featureFlags) {
         super(looper);
         mContext = context;
+        mDeferNetworkRequestsOnModemSwitch = mContext.getResources().getBoolean(
+                com.android.internal.R.bool.config_defer_requests_during_dds_switch);
         mFlags = featureFlags;
+        // TODO(b/510863698): Update the default initialization after flag cleanup.
+        if (mFlags.getPreferredDataSubIsOpportunisticSetDataSub()) {
+            mOpportunisticSetDataSubId = SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
+        }
         mActiveModemCount = getTm().getActiveModemCount();
         mPhoneSubscriptions = new int[mActiveModemCount];
         mPhoneStates = new PhoneState[mActiveModemCount];
@@ -580,6 +605,9 @@ public class PhoneSwitcher extends Handler {
                 this::post) {
             @Override
             public void onDefaultDataSubscriptionChanged(int subId) {
+                // Schedule the ADSC to update based on an auto-data-switch.
+                mAutoDataSwitchController.evaluateAutoDataSwitch(
+                        AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
                 evaluateIfImmediateDataSwitchIsNeeded("default data sub changed to " + subId,
                         DataSwitch.Reason.DATA_SWITCH_REASON_MANUAL);
             }
@@ -1016,18 +1044,6 @@ public class PhoneSwitcher extends Handler {
         return false;
     }
 
-    private boolean isInEmergencyMode() {
-        if (isInEmergencyCallbackMode()) return true;
-        if (DomainSelectionResolver.getInstance().isDomainSelectionSupported()) {
-            // If there is an active call, we are not in the restricted "emergency mode"
-            // that prevents DDS switching. This allows Auto Data Switch to function
-            // during the call.
-            return EmergencyStateTracker.getInstance().isInEmergencyMode()
-                    && !isAnyVoiceCallActiveOnDevice();
-        }
-        return false;
-    }
-
     /**
      * Called when receiving a network request.
      *
@@ -1097,8 +1113,14 @@ public class PhoneSwitcher extends Handler {
         if (primaryDataSubId != mPrimaryDataSubId) {
             sb.append(" mPrimaryDataSubId ").append(mPrimaryDataSubId).append("->")
                 .append(primaryDataSubId);
-            mPrimaryDataSubId = primaryDataSubId;
             mLastSwitchPreferredDataReason = DataSwitch.Reason.DATA_SWITCH_REASON_MANUAL;
+            // Effectively "reset" the ADSC so that it re-evaluates from scratch when the primary
+            // sub changes. Otherwise, it will make comparisons against the previous configuration.
+            mAutoSelectedDataSubId = SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
+            if (SubscriptionManager.isValidSubscriptionId(mPrimaryDataSubId)) {
+                mAutoDataSwitchController.resetFailedCount();
+            }
+            mPrimaryDataSubId = primaryDataSubId;
         }
 
         // Check to see if there is any active subscription on any phone
@@ -1151,6 +1173,7 @@ public class PhoneSwitcher extends Handler {
         if (oldPreferredDataPhoneId != mPreferredDataPhoneId) {
             sb.append(" preferred data phoneId ").append(oldPreferredDataPhoneId)
                     .append("->").append(mPreferredDataPhoneId);
+            mPreferredDataSubIdBeforeSwitch = oldPreferredDataSubId;
             diffDetected = true;
         } else if (oldPreferredDataSubId != mPreferredDataSubId.get()) {
             logl("SIM refresh, notify dds change");
@@ -1307,6 +1330,9 @@ public class PhoneSwitcher extends Handler {
             // Only setPreferredDataModem if the phoneId equals to current mPreferredDataPhoneId
             logl("sendRilCommands: setPreferredDataModem - phoneId: " + phoneId);
             mRadioConfig.setPreferredDataModem(mPreferredDataPhoneId, message);
+            if (mDeferNetworkRequestsOnModemSwitch) {
+                mIsPreferredDataModemChangeInProgress = true;
+            }
         }
     }
 
@@ -1314,7 +1340,21 @@ public class PhoneSwitcher extends Handler {
         NetworkRequest netRequest = networkRequest.getNativeNetworkRequest();
         int subId = getSubIdFromNetworkSpecifier(netRequest.getNetworkSpecifier());
 
-        if (subId == DEFAULT_SUBSCRIPTION_ID) return mPreferredDataPhoneId;
+        if (subId == DEFAULT_SUBSCRIPTION_ID) {
+            // When preferred data modem is changing and the config is enabled, defer applying
+            // any new internet network request until the modem transition completes successfully.
+            // Non-internet requests (e.g. EIMS for emergency calls) are never deferred.
+            if (mDeferNetworkRequestsOnModemSwitch
+                    && netRequest.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    && (mIsPreferredDataModemChangeInProgress
+                            || (SubscriptionManager.isValidPhoneId(mPreferredDataPhoneId)
+                                    && !mCurrentDdsSwitchFailure.get(mPreferredDataPhoneId)
+                                            .isEmpty()))) {
+                return INVALID_PHONE_INDEX;
+            } else {
+                return mPreferredDataPhoneId;
+            }
+        }
         if (subId == INVALID_SUBSCRIPTION_ID) return INVALID_PHONE_INDEX;
 
         int preferredDataSubId = (mPreferredDataPhoneId >= 0
@@ -1374,10 +1414,6 @@ public class PhoneSwitcher extends Handler {
             mPreferredDataPhoneId = mEmergencyOverride.mPhoneId;
             mLastSwitchPreferredDataReason = DataSwitch.Reason.DATA_SWITCH_REASON_UNKNOWN;
         } else {
-             if (isInEmergencyMode()) {
-                logl("updatePreferredDataPhoneId: in emergency mode, skip switching data");
-                return;
-            }
             if (isAnyVoiceCallActiveOnDevice()) {
                 int imsRegTech = mImsRegTechProvider.get(mContext, mPhoneIdInVoiceCall);
                 if (imsRegTech != REGISTRATION_TECH_IWLAN) {
@@ -1560,9 +1596,7 @@ public class PhoneSwitcher extends Handler {
         removeMessages(EVENT_NETWORK_AVAILABLE);
 
         mPendingSwitchSubId = INVALID_SUBSCRIPTION_ID;
-
-        if (mFlags.adsRespectOwnersPreference()
-                && switchReason == DataSwitch.Reason.DATA_SWITCH_REASON_CBRS) {
+        if (switchReason == DataSwitch.Reason.DATA_SWITCH_REASON_CBRS) {
             logl("mOpportunisticSetDataSubId updated to " + subId);
             // When setOpportunisticDataSubscription is called, update the persistent preference.
             mOpportunisticSetDataSubId = subId;
@@ -1844,10 +1878,7 @@ public class PhoneSwitcher extends Handler {
     /**
      * @return The opportunistic data subscription id that carrier/system set preferred.
      */
-    public int getOpportunisticSetDataSubId() {
-        return mFlags.adsRespectOwnersPreference() ? mOpportunisticSetDataSubId :
-                SubscriptionManager.DEFAULT_SUBSCRIPTION_ID;
-    }
+    public int getOpportunisticSetDataSubId() { return mOpportunisticSetDataSubId; }
 
     public void dump(FileDescriptor fd, PrintWriter writer, String[] args) {
         final IndentingPrintWriter pw = new IndentingPrintWriter(writer, "  ");
@@ -1875,6 +1906,8 @@ public class PhoneSwitcher extends Handler {
         pw.println("mMaxDataAttachModemCount=" + mMaxDataAttachModemCount);
         pw.println("mActiveModemCount=" + mActiveModemCount);
         pw.println("mPhoneIdInVoiceCall=" + mPhoneIdInVoiceCall);
+        pw.println("mIsPreferredDataModemChangeInProgress="
+                + mIsPreferredDataModemChangeInProgress);
         pw.println("mCurrentDdsSwitchFailure=" + mCurrentDdsSwitchFailure);
         pw.println("mLastSwitchPreferredDataReason="
                 + switchReasonToString(mLastSwitchPreferredDataReason));
@@ -1895,6 +1928,7 @@ public class PhoneSwitcher extends Handler {
     private void onDdsSwitchResponse(AsyncResult ar) {
         boolean commandSuccess = ar != null && ar.exception == null;
         int phoneId = (int) ar.userObj;
+        mIsPreferredDataModemChangeInProgress = false;
         if (mEmergencyOverride != null) {
             logl("Emergency override result sent = " + commandSuccess);
             mEmergencyOverride.sendOverrideCompleteCallbackResultAndClear(commandSuccess);
@@ -1928,7 +1962,9 @@ public class PhoneSwitcher extends Handler {
         }
         if (commandSuccess) {
             logl("onDdsSwitchResponse: DDS switch success on phoneId = " + phoneId);
-            mAutoDataSwitchController.displayAutoDataSwitchNotification(phoneId,
+            mAutoDataSwitchController.displayAutoDataSwitchNotification(
+                    mPreferredDataSubId.get(),
+                    mPreferredDataSubIdBeforeSwitch,
                     mLastSwitchPreferredDataReason == DataSwitch.Reason.DATA_SWITCH_REASON_AUTO);
         }
         mCurrentDdsSwitchFailure.get(phoneId).clear();

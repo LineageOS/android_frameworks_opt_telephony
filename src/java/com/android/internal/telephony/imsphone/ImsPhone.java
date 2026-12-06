@@ -121,6 +121,7 @@ import com.android.internal.telephony.GsmCdmaPhone;
 import com.android.internal.telephony.MmiCode;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
+import com.android.internal.telephony.PhoneInternalInterface;
 import com.android.internal.telephony.PhoneNotifier;
 import com.android.internal.telephony.ServiceStateTracker;
 import com.android.internal.telephony.TelephonyComponentFactory;
@@ -129,6 +130,7 @@ import com.android.internal.telephony.domainselection.DomainSelectionResolver;
 import com.android.internal.telephony.emergency.EmergencyNumberTracker;
 import com.android.internal.telephony.emergency.EmergencyStateTracker;
 import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.gsm.SuppServiceNotification;
 import com.android.internal.telephony.metrics.ImsStats;
 import com.android.internal.telephony.metrics.VoiceCallSessionStats;
@@ -633,7 +635,7 @@ public class ImsPhone extends ImsPhoneBase {
 
     public boolean canDial() {
         try {
-            mCT.checkForDialIssues();
+            mCT.checkForDialIssues(false);
         } catch (CallStateException cse) {
             return false;
         }
@@ -695,15 +697,27 @@ public class ImsPhone extends ImsPhoneBase {
      * Hold the currently active call, possibly unholding a currently held call.
      * @throws CallStateException
      */
+    @Override
     public void holdActiveCall() throws CallStateException {
         mCT.holdActiveCall();
     }
 
+    @Override
+    public void hold(Connection c) throws CallStateException {
+        mCT.hold(c);
+    }
+
+    @Override
+    public void unhold(Connection c) throws CallStateException {
+        mCT.unhold(c);
+    }
+
     /**
-     * Unhold the currently active call, possibly holding a currently active call.
+     * Unhold the currently held call, possibly holding a currently active call.
      * If the call tracker is already in the middle of a hold operation, this is a noop.
      * @throws CallStateException
      */
+    @Override
     public void unholdHeldCall() throws CallStateException {
         mCT.unholdHeldCall();
     }
@@ -746,6 +760,11 @@ public class ImsPhone extends ImsPhoneBase {
     @Override
     public boolean handleUssdRequest(String ussdRequest, ResultReceiver wrappedCallback)
             throws CallStateException {
+        if (wrappedCallback == null) {
+            logi("handleUssdRequest: wrappedCallback is null");
+            return false;
+        }
+
         if (mPendingMMIs.size() > 0) {
             // There are MMI codes in progress; fail attempt now.
             logi("handleUssdRequest: queue full: " + Rlog.pii(LOG_TAG, ussdRequest));
@@ -888,12 +907,18 @@ public class ImsPhone extends ImsPhoneBase {
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     @Override
     public boolean handleInCallMmiCommands(String dialString) {
-        if (!isInCall()) {
-            return false;
-        }
+        if (!mFeatureFlags.ignoreIncallMmiForEmergency()) {
+            if (!isInCall()) {
+                return false;
+            }
 
-        if (TextUtils.isEmpty(dialString)) {
-            return false;
+            if (TextUtils.isEmpty(dialString)) {
+                return false;
+            }
+        } else {
+            if (!isDialStringInCallMmiCode(dialString)) {
+                return false;
+            }
         }
 
         boolean result = false;
@@ -926,10 +951,18 @@ public class ImsPhone extends ImsPhoneBase {
         return result;
     }
 
-    boolean isInCall() {
-        ImsPhoneCall.State foregroundCallState = getForegroundCall().getState();
-        ImsPhoneCall.State backgroundCallState = getBackgroundCall().getState();
-        ImsPhoneCall.State ringingCallState = getRingingCall().getState();
+    @Override
+    public boolean isInCall() {
+        ImsPhoneCall foregroundCall = getForegroundCall();
+        ImsPhoneCall backgroundCall = getBackgroundCall();
+        ImsPhoneCall ringingCall = getRingingCall();
+
+        Call.State foregroundCallState = (foregroundCall != null)
+                ? foregroundCall.getState() : Call.State.IDLE;
+        Call.State backgroundCallState = (backgroundCall != null)
+                ? backgroundCall.getState() : Call.State.IDLE;
+        Call.State ringingCallState = (ringingCall != null)
+                ? ringingCall.getState() : Call.State.IDLE;
 
        return (foregroundCallState.isAlive() ||
                backgroundCallState.isAlive() ||
@@ -1003,12 +1036,20 @@ public class ImsPhone extends ImsPhoneBase {
 
         // If not emergency number, handle in-call MMI first if applicable
         if (!dialArgs.isEmergency && wrappedCallback == null) {
-            if (mFeatureFlags.ignoreIncallMmiForEmergency() && mCT.isInEmergencyCall()) {
-                logd("dialInternal: ignore InCall MMI command during emergency call");
-                return null;
-            }
-            if (handleInCallMmiCommands(newDialString)) {
-                return null;
+            if (mFeatureFlags.ignoreIncallMmiForEmergency()) {
+                if (isInCallMmiCode(newDialString)) {
+                    if (isInEmergencyCall()) {
+                        logd("dialInternal: ignore InCall MMI command during emergency call");
+                        return null;
+                    }
+                    if (handleInCallMmiCommands(newDialString)) {
+                        return null;
+                    }
+                }
+            } else {
+                if (handleInCallMmiCommands(newDialString)) {
+                    return null;
+                }
             }
         }
 
@@ -1033,6 +1074,12 @@ public class ImsPhone extends ImsPhoneBase {
         ImsPhoneMmiCode mmi =  ImsPhoneMmiCode.newFromDialString(networkPortion, this,
                 wrappedCallback, mFeatureFlags);
         if (DBG) logd("dialInternal: dialing w/ mmi '" + mmi + "'...");
+
+        if (wrappedCallback != null && (mmi == null || mmi.isTemporaryModeCLIR())) {
+            sendUssdResponse(dialString, null, TelephonyManager.USSD_RETURN_FAILURE,
+                    wrappedCallback);
+            return null;
+        }
 
         if (mmi == null) {
             return mCT.dial(dialString, imsDialArgsBuilder.build());
@@ -2523,10 +2570,14 @@ public class ImsPhone extends ImsPhoneBase {
         if (DBG) logd("resetImsRegistrationState");
         mImsMmTelRegistrationHelper.reset();
         mImsMmTelEmergencyRegistrationHelper.reset();
-        int subId = getSubId();
-        if (SubscriptionManager.isValidSubscriptionId(subId)) {
-            updateImsRegistrationInfo(REGISTRATION_STATE_NOT_REGISTERED,
-                    REGISTRATION_TECH_NONE, SUGGESTED_ACTION_NONE, TRANSPORT_TYPE_INVALID);
+
+        if (!Flags.resetImsRegistrationOnInvalidSubid()) {
+            int subId = getSubId();
+            if (SubscriptionManager.isValidSubscriptionId(subId)) {
+                updateImsRegistrationInfo(REGISTRATION_STATE_NOT_REGISTERED,
+                        ImsRegistrationImplBase.REGISTRATION_TECH_NONE, SUGGESTED_ACTION_NONE,
+                        AccessNetworkConstants.TRANSPORT_TYPE_INVALID);
+            }
         }
     }
 
@@ -2602,11 +2653,9 @@ public class ImsPhone extends ImsPhoneBase {
                             || (suggestedAction
                                     == SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT)) {
                         suggestedModemAction = suggestedAction;
-                    } else if (mFeatureFlags.addRatRelatedSuggestedActionToImsRegistration()) {
-                        if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_RAT_BLOCK)
-                                || (suggestedAction == SUGGESTED_ACTION_TRIGGER_CLEAR_RAT_BLOCKS)) {
-                            suggestedModemAction = suggestedAction;
-                        }
+                    } else if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_RAT_BLOCK)
+                            || (suggestedAction == SUGGESTED_ACTION_TRIGGER_CLEAR_RAT_BLOCKS)) {
+                        suggestedModemAction = suggestedAction;
                     }
                 }
                 updateImsRegistrationInfo(REGISTRATION_STATE_NOT_REGISTERED,
@@ -2695,11 +2744,9 @@ public class ImsPhone extends ImsPhoneBase {
             if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK)
                     || (suggestedAction == SUGGESTED_ACTION_TRIGGER_PLMN_BLOCK_WITH_TIMEOUT)) {
                 suggestedModemAction = suggestedAction;
-            } else if (mFeatureFlags.addRatRelatedSuggestedActionToImsRegistration()) {
-                if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_RAT_BLOCK)
-                        || (suggestedAction == SUGGESTED_ACTION_TRIGGER_CLEAR_RAT_BLOCKS)) {
-                    suggestedModemAction = suggestedAction;
-                }
+            } else if ((suggestedAction == SUGGESTED_ACTION_TRIGGER_RAT_BLOCK)
+                    || (suggestedAction == SUGGESTED_ACTION_TRIGGER_CLEAR_RAT_BLOCKS)) {
+                suggestedModemAction = suggestedAction;
             }
         }
 

@@ -16,12 +16,18 @@
 
 package com.android.internal.telephony;
 
+import static android.telephony.NetworkSecurityEvent.ALERT_CATEGORY_DOWNGRADE;
+import static android.telephony.NetworkSecurityEvent.ALERT_STATUS_DETECTED;
+import static android.telephony.NetworkSecurityEvent.REASON_CODE_DOWNGRADE_FORCED_HANDOVER;
+import static android.telephony.ServiceState.RIL_RADIO_TECHNOLOGY_LTE;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.database.Cursor;
 import android.database.MatrixCursor;
+import android.telephony.NetworkSecurityEvent;
 
 import androidx.test.filters.SmallTest;
 
@@ -46,6 +52,15 @@ public class InboundSmsTrackerTest extends TelephonyTest {
     private static final int FAKE_MESSAGE_COUNT = 5;
     private static final String FAKE_MESSAGE_BODY = "message body";
     private static final int FAKE_SUBID = 0;
+    private static final NetworkSecurityEvent FAKE_NETWORK_SECURITY_EVENT =
+            new NetworkSecurityEvent(
+                    ALERT_CATEGORY_DOWNGRADE,
+                    ALERT_STATUS_DETECTED,
+                    new int[]{REASON_CODE_DOWNGRADE_FORCED_HANDOVER},
+                    123L, 456, 789, "101112",
+                    RIL_RADIO_TECHNOLOGY_LTE,
+                    false,
+                    System.currentTimeMillis());
 
     @Before
     public void setUp() throws Exception {
@@ -54,7 +69,7 @@ public class InboundSmsTrackerTest extends TelephonyTest {
                 FAKE_PDU, FAKE_TIMESTAMP, FAKE_DEST_PORT, false,
                 FAKE_ADDRESS, FAKE_DISPLAY_ADDRESS, FAKE_REFERENCE_NUMBER, FAKE_SEQUENCE_NUMBER,
                 FAKE_MESSAGE_COUNT, false, FAKE_MESSAGE_BODY, false /* isClass0 */, FAKE_SUBID,
-                InboundSmsHandler.SOURCE_NOT_INJECTED);
+                InboundSmsHandler.SOURCE_NOT_INJECTED, FAKE_NETWORK_SECURITY_EVENT);
     }
 
     @After

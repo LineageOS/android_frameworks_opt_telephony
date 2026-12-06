@@ -34,26 +34,34 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 /**
- * Represents the complete satellite plmn network information, including lists of
+ * Represents the complete satellite PLMN network information, including lists of
  * allowed and disallowed networks.
- * This class instance is used to populate the SatelliteNetworkInfo of HAL API.
  *
- * This class encapsulates the details of each network in the nested {@link NetworkInfo} class,
+ * <p>This class serves as the primary data structure for populating the
+ * {@link android.hardware.radio.network.SatelliteNetworkInfo} structure in the HAL API.
+ * It translates high-level framework configurations into the specific technical details
+ * required by the modem, such as Radio Access Technology (RAT) and priority.
+ *
+ * <p>Each network is encapsulated in the nested {@link NetworkInfo} class,
  * which can be constructed using a {@link NetworkInfo.Builder}.
  */
 public final class SatellitePlmnNetworkInfo {
     private static final String TAG = "SatellitePlmnNetworkInfo";
+    /** List of networks that the modem is permitted to attempt connection to. */
     @NonNull
     private List<NetworkInfo> mAllowedPlmns = new ArrayList<>();
+    /** List of networks that the modem must explicitly ignore or bar. */
     @NonNull
     private List<NetworkInfo> mDisallowedPlmns = new ArrayList<>();
 
     /**
      * Constructs a new SatellitePlmnNetworkInfo.
-     * @param allowedPlmns A list of networks the user is allowed to connect to.
+     *
+     * @param allowedPlmns    A list of networks the user is allowed to connect to.
      * @param disallowedPlmns A list of networks the user is not allowed to connect to.
      */
     public SatellitePlmnNetworkInfo(@NonNull List<NetworkInfo> allowedPlmns,
@@ -135,7 +143,7 @@ public final class SatellitePlmnNetworkInfo {
          * When satelliteTechnology is different from SatelliteTechnology#NONE,
          * the expected behavior is as follows:
          * {@code true} Modem shall treat the satellite network the same priority as other
-         *  terrestrial networks in cell reselection.
+         * terrestrial networks in cell reselection.
          * {@code false} Modem shall treat the satellite network with less priority than terrestrial
          * networks in cell reselection.
          */
@@ -208,6 +216,7 @@ public final class SatellitePlmnNetworkInfo {
 
             /**
              * Creates a builder for NetworkInfo.
+             *
              * @param plmn The Public Land Mobile Network ID (MCC + MNC). This field is mandatory.
              */
             public Builder(@NonNull String plmn) {
@@ -240,6 +249,7 @@ public final class SatellitePlmnNetworkInfo {
 
             /**
              * Builds the {@link NetworkInfo} object.
+             *
              * @return The constructed NetworkInfo object.
              */
             @NonNull
@@ -310,39 +320,60 @@ public final class SatellitePlmnNetworkInfo {
     }
 
     /**
-     * Static factory method to create a {@link SatellitePlmnNetworkInfo} from PLMN lists.
+     * Static factory method to create a {@link SatellitePlmnNetworkInfo} from simple PLMN lists.
      *
-     * For each PLMN in the allowed list, this method determines the satellite technology
-     * and its corresponding access network type using the
-     * {@link SatelliteController#getSatelliteTechnologyList}. For PLMNs in the disallowed list,
-     * a {@link NetworkInfo} object with default values is created.
+     * <p>This method performs the heavy lifting of resolving high-level PLMN strings into
+     * detailed {@link NetworkInfo} objects.
      *
-     * @param subId The subscription ID to be used for querying satellite technology.
-     * @param allowedPlmns A list of PLMN strings to be allowed. Can be null.
-     * @param disallowedPlmns A list of PLMN strings to be disallowed. Can be null.
-     * @return A new {@link SatellitePlmnNetworkInfo} object containing the processed lists.
+     * <p>For each PLMN in the allowed list:
+     * 1. It looks up all supported satellite technologies via the provided
+     * {@code supportedTechMap}.
+     * 2. It creates a distinct {@link NetworkInfo} entry for each supported technology.
+     * 3. It automatically maps the technology to the correct 3GPP Access Network Type
+     * (e.g., NB-IOT/LTE-DTC maps to EUTRAN, while NR-NTN/NR-DTC maps to NGRAN).
+     *
+     * <p>For each PLMN in the disallowed list:
+     * 1. It creates a {@link NetworkInfo} object with default technical settings (e.g., unknown
+     * RAT),
+     * as the specific technology details are generally not required for barring.
+     *
+     * @param allowedPlmns     A list of PLMN strings (MCC+MNC) to be allowed.
+     * @param disallowedPlmns  A list of PLMN strings (MCC+MNC) to be disallowed.
+     * @param supportedTechMap A mapping of PLMN to its supported
+     *                         {@link SatelliteManager.NTRadioTechnology}.
+     * @return A new {@link SatellitePlmnNetworkInfo} object containing the fully resolved
+     * configuration.
      */
     @NonNull
-    public static SatellitePlmnNetworkInfo fromPlmn(int subId, @Nullable List<String> allowedPlmns,
-            @Nullable List<String> disallowedPlmns) {
-        logd("fromPlmn: subId=" + subId + ", allowedPlmns=" + allowedPlmns + ", disallowedPlmns="
-                + disallowedPlmns);
-
+    public static SatellitePlmnNetworkInfo fromPlmn(
+            int subId,
+            @Nullable List<String> allowedPlmns,
+            @Nullable List<String> disallowedPlmns,
+            @NonNull Map<String, List<Integer>> supportedTechMap) {
         if (subId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
             logd("fromPlmn: Invalid subId");
             return new SatellitePlmnNetworkInfo(new ArrayList<>(), new ArrayList<>());
         }
 
-        SatelliteController satelliteController = SatelliteController.getInstance();
+        logd("fromPlmn: allowedPlmns=" + allowedPlmns + ", disallowedPlmns="
+                + disallowedPlmns);
+
         List<NetworkInfo> allowedList = new ArrayList<>();
         if (allowedPlmns != null) {
             for (String plmn : allowedPlmns) {
                 if (!TextUtils.isEmpty(plmn)) {
+                    // Fetch the supported satellite technologies for this specific PLMN.
                     List<Integer> supportedSatelliteTechList =
-                            satelliteController.getSupportedSatelliteTechnologies(subId, plmn);
+                            supportedTechMap.getOrDefault(plmn, new ArrayList<>());
+
+                    // We create a separate NetworkInfo for each supported technology of the PLMN
+                    // to allow the modem to prioritize or handle them specifically.
                     for (int satelliteTech : supportedSatelliteTechList) {
                         NetworkInfo.Builder networkInfobuilder = new NetworkInfo.Builder(plmn);
                         networkInfobuilder.setSatelliteTechnology(satelliteTech);
+
+                        // Map the satellite technology to the appropriate 3GPP access network type
+                        // required by the HAL layer.
                         switch (satelliteTech) {
                             case NT_RADIO_TECHNOLOGY_NB_IOT_NTN:
                             case NT_RADIO_TECHNOLOGY_LTE_DTC:
@@ -353,6 +384,7 @@ public final class SatellitePlmnNetworkInfo {
                                 networkInfobuilder.setAccessNetwork(AccessNetworkType.NGRAN);
                                 break;
                             default:
+                                // Fallback for unknown or proprietary technologies.
                                 networkInfobuilder.setAccessNetwork(AccessNetworkType.UNKNOWN);
                                 break;
                         }
@@ -366,6 +398,7 @@ public final class SatellitePlmnNetworkInfo {
         if (disallowedPlmns != null) {
             for (String plmn : disallowedPlmns) {
                 if (!TextUtils.isEmpty(plmn)) {
+                    // Disallowed PLMNs are created with default network settings.
                     disallowedList.add(NetworkInfo.createWithDefaults(plmn));
                 }
             }

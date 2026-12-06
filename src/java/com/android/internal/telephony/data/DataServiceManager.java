@@ -18,6 +18,7 @@ package com.android.internal.telephony.data;
 
 import static android.text.format.DateUtils.SECOND_IN_MILLIS;
 
+import android.Manifest;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.app.AppOpsManager;
@@ -25,6 +26,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.LinkProperties;
@@ -156,10 +158,7 @@ public class DataServiceManager extends Handler {
                         }
                     });
             TelephonyUtils.waitUntilReady(latch, CHANGE_PERMISSION_TIMEOUT_MS);
-            mAppOps.setMode(AppOpsManager.OPSTR_MANAGE_IPSEC_TUNNELS,
-                    UserHandle.myUserId(), pkgToGrant[0], AppOpsManager.MODE_ALLOWED);
-            mAppOps.setMode(AppOpsManager.OPSTR_FINE_LOCATION,
-                    UserHandle.myUserId(), pkgToGrant[0], AppOpsManager.MODE_ALLOWED);
+            setAppOpsModeForDataService(pkgToGrant[0], AppOpsManager.MODE_ALLOWED);
         } catch (RuntimeException e) {
             loge("Binder to package manager died, permission grant for DataService failed.");
             throw e;
@@ -192,14 +191,29 @@ public class DataServiceManager extends Handler {
                     });
             TelephonyUtils.waitUntilReady(latch, CHANGE_PERMISSION_TIMEOUT_MS);
             for (String pkg : dataServices) {
-                mAppOps.setMode(AppOpsManager.OPSTR_MANAGE_IPSEC_TUNNELS, UserHandle.myUserId(),
-                        pkg, AppOpsManager.MODE_ERRORED);
-                mAppOps.setMode(AppOpsManager.OPSTR_FINE_LOCATION, UserHandle.myUserId(),
-                        pkg, AppOpsManager.MODE_ERRORED);
+                setAppOpsModeForDataService(pkg, AppOpsManager.MODE_ERRORED);
             }
         } catch (RuntimeException e) {
             loge("Binder to package manager died; failed to revoke DataService permissions.");
             throw e;
+        }
+    }
+
+    private void setAppOpsModeForDataService(String packageName, int mode) {
+        try {
+            PackageManager pm = mPhone.getContext().getPackageManager();
+            ApplicationInfo appInfo = pm.getApplicationInfo(packageName, 0);
+            if (appInfo != null && appInfo.isSystemApp()) {
+                mAppOps.setMode(AppOpsManager.OPSTR_MANAGE_IPSEC_TUNNELS, appInfo.uid,
+                        packageName, mode);
+                mAppOps.setMode(AppOpsManager.OPSTR_FINE_LOCATION, appInfo.uid,
+                        packageName, mode);
+            } else {
+                loge("Package " + packageName
+                        + " is not a system app; skipping direct AppOps mode change.");
+            }
+        } catch (PackageManager.NameNotFoundException e) {
+            loge("Failed to get ApplicationInfo for package " + packageName + ": " + e);
         }
     }
 
@@ -299,17 +313,14 @@ public class DataServiceManager extends Handler {
             // Handle data stall case on WWAN transport
             if (mTransportType == AccessNetworkConstants.TRANSPORT_TYPE_WWAN
                     && resultCode == DataServiceCallback.RESULT_SUCCESS) {
-                List<DataCallResponse> lastDataCallResponseListToCheck = mLastDataCallResponseList;
-                if (mFeatureFlags.ignoreInactiveDataCallsInPoll()) {
-                    lastDataCallResponseListToCheck =
-                            mLastDataCallResponseList.stream()
-                                    .filter(
-                                            response ->
-                                                    response.getLinkStatus()
-                                                            != DataCallResponse
-                                                                    .LINK_STATUS_INACTIVE)
-                                    .collect(Collectors.toList());
-                }
+                List<DataCallResponse> lastDataCallResponseListToCheck =
+                        mLastDataCallResponseList.stream()
+                                .filter(
+                                        response ->
+                                                response.getLinkStatus()
+                                                        != DataCallResponse
+                                                                .LINK_STATUS_INACTIVE)
+                                .collect(Collectors.toList());
 
                 if (lastDataCallResponseListToCheck.size() != dataCallList.size()
                         || !lastDataCallResponseListToCheck.containsAll(dataCallList)) {
@@ -498,6 +509,34 @@ public class DataServiceManager extends Handler {
             intent = new Intent(DataService.SERVICE_INTERFACE).setComponent(cm);
         }
 
+        // Verify that the target package declares the DataService intent filter AND is a valid
+        // system app before granting permissions or binding. This prevents unauthorized non-system
+        // apps (or apps missing the DataService intent filter) specified via CarrierConfig from
+        // being granted privileged permissions.
+        PackageManager pm = mPhone.getContext().getPackageManager();
+        List<ResolveInfo> resolveInfos = pm.queryIntentServices(
+                intent, PackageManager.MATCH_SYSTEM_ONLY
+                        | PackageManager.MATCH_DIRECT_BOOT_AWARE
+                        | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
+        if (resolveInfos == null || resolveInfos.isEmpty()) {
+            loge("Data service not found or not a system app in package: " + packageName);
+            return;
+        }
+
+        boolean hasValidService = false;
+        for (ResolveInfo ri : resolveInfos) {
+            if (ri.serviceInfo != null && Manifest.permission.BIND_TELEPHONY_DATA_SERVICE.equals(
+                    ri.serviceInfo.permission)) {
+                hasValidService = true;
+                break;
+            }
+        }
+        if (!hasValidService) {
+            loge("Data service in package " + packageName
+                    + " is missing BIND_TELEPHONY_DATA_SERVICE permission protection.");
+            return;
+        }
+
         // Then pre-emptively grant the permissions to the package we will bind.
         grantPermissionsToService(packageName);
 
@@ -506,11 +545,13 @@ public class DataServiceManager extends Handler {
             if (!mPhone.getContext().bindService(
                     intent, mServiceConnection, Context.BIND_AUTO_CREATE)) {
                 loge("Cannot bind to the data service.");
+                mServiceConnection = null;
                 return;
             }
             mTargetBindingPackageName = packageName;
         } catch (Exception e) {
             loge("Cannot bind to the data service. Exception: " + e);
+            mServiceConnection = null;
         }
     }
 
@@ -536,7 +577,9 @@ public class DataServiceManager extends Handler {
         List<ResolveInfo> dataPackages =
                 mPhone.getContext().getPackageManager().queryIntentServices(
                         new Intent(DataService.SERVICE_INTERFACE),
-                                PackageManager.MATCH_SYSTEM_ONLY);
+                                PackageManager.MATCH_SYSTEM_ONLY
+                                        | PackageManager.MATCH_DIRECT_BOOT_AWARE
+                                        | PackageManager.MATCH_DIRECT_BOOT_UNAWARE);
         HashSet<String> packageNames = new HashSet<>();
         for (ResolveInfo info : dataPackages) {
             if (info.serviceInfo == null) continue;
@@ -1000,11 +1043,6 @@ public class DataServiceManager extends Handler {
      */
     public void notifyUserDataEnabled(boolean enabled, Message onCompleteMessage) {
         if (DBG) log("notifyUserDataEnabled");
-        if (!mFeatureFlags.dataServiceUserDataToggleNotify()) {
-            if (DBG) log("Data service user data toggle notification is not enabled.");
-            sendCompleteMessage(onCompleteMessage, DataServiceCallback.RESULT_ERROR_UNSUPPORTED);
-            return;
-        }
         if (!mBound) {
             loge("Data service not bound.");
             sendCompleteMessage(onCompleteMessage, DataServiceCallback.RESULT_ERROR_ILLEGAL_STATE);
@@ -1040,11 +1078,6 @@ public class DataServiceManager extends Handler {
      */
     public void notifyUserDataRoamingEnabled(boolean enabled, Message onCompleteMessage) {
         if (DBG) log("notifyUserDataRoamingEnabled");
-        if (!mFeatureFlags.dataServiceUserDataToggleNotify()) {
-            if (DBG) log("Data service user data toggle notification is not enabled.");
-            sendCompleteMessage(onCompleteMessage, DataServiceCallback.RESULT_ERROR_UNSUPPORTED);
-            return;
-        }
         if (!mBound) {
             loge("Data service not bound.");
             sendCompleteMessage(onCompleteMessage, DataServiceCallback.RESULT_ERROR_ILLEGAL_STATE);

@@ -16,6 +16,7 @@
 
 package com.android.internal.telephony.subscription;
 
+import static com.android.internal.messages.nano.SystemMessageProto.SystemMessage.NOTE_ID_SIM_PROTECTION;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_CARRIER_ID1;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_CARRIER_ID2;
 import static com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.FAKE_CARRIER_NAME1;
@@ -80,11 +81,17 @@ import android.Manifest;
 import android.annotation.NonNull;
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
+import android.app.NotificationManager;
 import android.app.PropertyInvalidatedCache;
+import android.app.admin.policy.DeviceConnectivityManagement.MobileNetworks;
 import android.compat.testing.PlatformCompatChangeRule;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
@@ -95,6 +102,8 @@ import android.os.ParcelUuid;
 import android.os.PersistableBundle;
 import android.os.Process;
 import android.os.UserHandle;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.provider.Settings;
 import android.provider.Telephony;
 import android.provider.Telephony.SimInfo;
@@ -109,6 +118,7 @@ import android.telephony.SubscriptionManager;
 import android.telephony.SubscriptionPlan;
 import android.telephony.TelephonyManager;
 import android.telephony.UiccAccessRule;
+import android.test.mock.MockContentProvider;
 import android.test.mock.MockContentResolver;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
@@ -122,6 +132,7 @@ import com.android.internal.telephony.RILConstants;
 import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.euicc.EuiccController;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.subscription.SubscriptionDatabaseManagerTest.SubscriptionProvider;
 import com.android.internal.telephony.subscription.SubscriptionManagerService.BinderWrapper;
 import com.android.internal.telephony.subscription.SubscriptionManagerService.SubscriptionManagerServiceCallback;
@@ -130,6 +141,7 @@ import com.android.internal.telephony.subscription.SubscriptionManagerService.Su
 import com.android.internal.telephony.uicc.IccCardStatus;
 import com.android.internal.telephony.uicc.UiccSlot;
 
+import libcore.junit.util.compat.CoreCompatChangeRule.DisableCompatChanges;
 import libcore.junit.util.compat.CoreCompatChangeRule.EnableCompatChanges;
 
 import org.junit.After;
@@ -193,16 +205,43 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                     .setSimSlotIndex(SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB)
                     .build();
 
+    private static final byte[] FAKE_SIGNATURE_BYTES = new byte[] {0x1, 0x2, 0x3, 0x4, 0x5};
+    private static final byte[] FAKE_SIGNATURE_BYTES2 = new byte[] {0x1, 0x1, 0x1, 0x1, 0x1};
+
+    private static final byte[] FAKE_CERT_HASH_256 = new byte[] {
+            (byte) 0x74, (byte) 0xf8, (byte) 0x1f, (byte) 0xe1, (byte) 0x67, (byte) 0xd9,
+            (byte) 0x9b, (byte) 0x4c, (byte) 0xb4, (byte) 0x1d, (byte) 0x6d, (byte) 0x0c,
+            (byte) 0xcd, (byte) 0xa8, (byte) 0x22, (byte) 0x78, (byte) 0xca, (byte) 0xee,
+            (byte) 0x9f, (byte) 0x3e, (byte) 0x2f, (byte) 0x25, (byte) 0xd5, (byte) 0xe5,
+            (byte) 0xa3, (byte) 0x93, (byte) 0x6f, (byte) 0xf3, (byte) 0xdc, (byte) 0xec,
+            (byte) 0x60, (byte) 0xd0};
+
+    private static final byte[] FAKE_CERT_HASH_1 = new byte[] {
+            (byte) 0x11, (byte) 0x96, (byte) 0x6a, (byte) 0xb9, (byte) 0xc0, (byte) 0x99,
+            (byte) 0xf8, (byte) 0xfa, (byte) 0xbe, (byte) 0xfa, (byte) 0xc5, (byte) 0x4c,
+            (byte) 0x08, (byte) 0xd5, (byte) 0xbe, (byte) 0x2b, (byte) 0xd8, (byte) 0xc9,
+            (byte) 0x03, (byte) 0xaf};
+
     // mocked
     private SubscriptionManagerServiceCallback mMockedSubscriptionManagerServiceCallback;
     private EuiccController mEuiccController;
     private BinderWrapper mBinder;
     private Set<Integer> mActiveSubs = new ArraySet<>();
+    private NotificationManager mNotificationManager;
 
     @Rule
     public TestRule compatChangeRule = new PlatformCompatChangeRule();
 
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     @Rule public TemporaryFolder mTemporaryFolder = new TemporaryFolder();
+
+    private void simulatePhysicalSimPolicyChange(boolean allowed) {
+        mSubscriptionManagerServiceUT.handlePhysicalSimPolicyChange(allowed
+                ? MobileNetworks.PHYSICAL_SIM_ALLOWED
+                : MobileNetworks.PHYSICAL_SIM_DISALLOWED);
+        processAllMessages();
+    }
 
     @Before
     public void setUp() throws Exception {
@@ -223,6 +262,11 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mContextFixture.putIntArrayResource(com.android.internal.R.array.sim_colors, new int[0]);
         mContextFixture.putResource(com.android.internal.R.string.default_card_name,
                 FAKE_DEFAULT_CARD_NAME);
+        mContextFixture.putResource(R.string.sim_protection_title, "SIM PIN protection for %s");
+        mContextFixture.putResource(R.string.sim_protection_title_no_carrier, "SIM PIN protection");
+        mContextFixture.putResource(R.string.sim_protection_notification_text,
+                "Tap to verify SIM PIN");
+        mContextFixture.putResource(R.string.sim_protection_view_pin, "View PIN");
 
         mContextFixture.addSystemFeature(PackageManager.FEATURE_TELEPHONY_EUICC);
         setupMocksForTelephonyPermissions(Build.VERSION_CODES.UPSIDE_DOWN_CAKE);
@@ -236,6 +280,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         doReturn(FAKE_ICCID1).when(mUiccCard).getCardId();
         doReturn(FAKE_ICCID1).when(mUiccPort).getIccId();
         doReturn(true).when(mUiccSlot).isActive();
+        doReturn(0).when(mUiccSlot).getPortIndexFromIccId(anyString());
         doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
         doReturn(FAKE_ICCID2).when(mUiccController).convertToCardString(eq(2));
         doReturn(true).when(mPackageManager).hasSystemFeature(
@@ -268,6 +313,9 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         }).when(mMockedSubscriptionManagerServiceCallback).invokeFromExecutor(any(Runnable.class));
 
         mSubscriptionManagerServiceUT.registerCallback(mMockedSubscriptionManagerServiceCallback);
+        mContextFixture.addCallingOrSelfPermission(android.Manifest.permission.LOG_COMPAT_CHANGE);
+        mContextFixture.addCallingOrSelfPermission(
+                android.Manifest.permission.READ_COMPAT_CHANGE_CONFIG);
         processAllFutureMessages();
 
         // Revoke all permissions.
@@ -279,6 +327,8 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
         doReturn(true).when(mUserManager)
                 .isManagedProfile(eq(FAKE_MANAGED_PROFILE_USER_HANDLE.getIdentifier()));
+
+        mNotificationManager = mContext.getSystemService(NotificationManager.class);
 
         logd("SubscriptionManagerServiceTest -Setup!");
     }
@@ -340,7 +390,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
             if (subInfo.getSimSlotIndex() >= 0) {
                 // Change the slot -> subId mapping
                 map.put(subInfo.getSimSlotIndex(), subId);
-            } else if (mFeatureFlags.remoteSimSubIdSet() && subInfo.getSimSlotIndex()
+            } else if (subInfo.getSimSlotIndex()
                     == SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB) {
                 // Change the remote SIM subId set
                 set.add(subId);
@@ -357,7 +407,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 field.setAccessible(true);
                 Object array = field.get(mSubscriptionManagerServiceUT);
                 Array.set(array, subInfo.getSimSlotIndex(), TelephonyManager.SIM_STATE_LOADED);
-            } else if (mFeatureFlags.remoteSimSubIdSet() && subInfo.getSimSlotIndex()
+            } else if (subInfo.getSimSlotIndex()
                     == SubscriptionManager.SLOT_INDEX_FOR_REMOTE_SIM_SUB) {
                 mActiveSubs.add(subId);
             } else {
@@ -371,6 +421,14 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
             fail("Failed to insert subscription. e=" + e);
         }
         return SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+    }
+
+    private SubscriptionInfoInternal getPrivilegedSubscriptionInfo(
+            SubscriptionInfoInternal subInfo) {
+        return new SubscriptionInfoInternal.Builder(subInfo)
+                .setNativeAccessRules(List.of(
+                        new UiccAccessRule(FAKE_CERT_HASH_256, CALLING_PACKAGE, 0)))
+                .build();
     }
 
     @Test
@@ -689,6 +747,55 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     }
 
     @Test
+    public void testHasGroupedOpportunisticSubscriptions() {
+        // Grant READ_PRIVILEGED_PHONE_STATE permission to allow the call to pass the check
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        // 1. Subscription not found
+        assertFalse(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(1));
+
+        // 2. Subscription is not grouped
+        SubscriptionInfoInternal sub1 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(0)
+                .setId(1)
+                .setIccId(FAKE_ICCID1)
+                .build();
+        insertSubscription(sub1);
+        assertFalse(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(1));
+
+        // 3. Subscription is grouped but no opportunistic sub in group
+        SubscriptionInfoInternal sub2 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(1)
+                .setId(2)
+                .setIccId(FAKE_ICCID2)
+                .setGroupUuid(FAKE_UUID1)
+                .build();
+        insertSubscription(sub2);
+        assertFalse(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(2));
+
+        // 4. Subscription is grouped and has opportunistic sub in group
+        SubscriptionInfoInternal sub3 = new SubscriptionInfoInternal.Builder()
+                .setSimSlotIndex(SubscriptionManager.INVALID_SIM_SLOT_INDEX)
+                .setId(3)
+                .setIccId(FAKE_ICCID3)
+                .setGroupUuid(FAKE_UUID1)
+                .setOpportunistic(1)
+                .build();
+        insertSubscription(sub3);
+        assertTrue(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(2));
+        assertTrue(mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(3));
+
+        // 5. Test permission enforcement
+        mContextFixture.removeCallingOrSelfPermission(ContextFixture.PERMISSION_ENABLE_ALL);
+        mContextFixture.removeCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        assertThrows(SecurityException.class,
+                () -> mSubscriptionManagerServiceUT.hasGroupedOpportunisticSubscriptions(2));
+    }
+
+    @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testGetAvailableSubscriptionInfoList() {
         insertSubscription(FAKE_SUBSCRIPTION_INFO1);
@@ -812,6 +919,45 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         assertThat(b.getInt(SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX)).isEqualTo(1);
 
         verify(mMockedSubscriptionManagerServiceCallback).onDefaultDataSubscriptionChanged(eq(1));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testSetDefaultDataSubId_restoreDds() throws Exception {
+        clearInvocations(mContext);
+        doReturn(false).when(mTelephonyManager).isVoiceCapable();
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        insertSubscription(FAKE_SUBSCRIPTION_INFO2);
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        mSubscriptionManagerServiceUT.setDefaultDataSubId(1);
+        assertThat(mSubscriptionManagerServiceUT.getDefaultDataSubId()).isEqualTo(1);
+        assertThat(mSubscriptionManagerServiceUT.getLastActiveDefaultDataSubId()).isEqualTo(1);
+    }
+
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testSetDefaultDataSubId_restoreDds_subIdInvalid()
+            throws Exception {
+        clearInvocations(mContext);
+        doReturn(false).when(mTelephonyManager).isVoiceCapable();
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        insertSubscription(FAKE_SUBSCRIPTION_INFO2);
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        mSubscriptionManagerServiceUT.setDefaultDataSubId(1);
+        assertThat(mSubscriptionManagerServiceUT.getDefaultDataSubId()).isEqualTo(1);
+        assertThat(mSubscriptionManagerServiceUT.getLastActiveDefaultDataSubId()).isEqualTo(1);
+
+        mSubscriptionManagerServiceUT.setDefaultDataSubId(
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+        assertThat(mSubscriptionManagerServiceUT.getDefaultDataSubId()).isEqualTo(
+                SubscriptionManager.INVALID_SUBSCRIPTION_ID);
+        // It should still be 1!
+        assertThat(mSubscriptionManagerServiceUT.getLastActiveDefaultDataSubId()).isEqualTo(1);
     }
 
     @Test
@@ -1035,6 +1181,75 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testUpdateEmbeddedSubscriptions_clearAccessRules() {
+        // 1. Insert subscription with access rules
+        EuiccProfileInfo profileInfo1 = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .setCarrierIdentifier(new CarrierIdentifier(FAKE_MCC1, FAKE_MNC1, null, null, null,
+                        null, FAKE_CARRIER_ID1, FAKE_CARRIER_ID1))
+                .setUiccAccessRule(Arrays.asList(UiccAccessRule.decodeRules(
+                        FAKE_NATIVE_ACCESS_RULES1)))
+                .build();
+
+        GetEuiccProfileInfoListResult result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo1}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+        doReturn(TelephonyManager.INVALID_PORT_INDEX).when(mUiccSlot)
+                .getPortIndexFromIccId(anyString());
+        doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
+
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(1);
+        assertThat(subInfo.getNativeAccessRules()).isEqualTo(FAKE_NATIVE_ACCESS_RULES1);
+
+        // 2. Update subscription with NO access rules (empty list)
+        EuiccProfileInfo profileInfo1_noRules = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .setCarrierIdentifier(new CarrierIdentifier(FAKE_MCC1, FAKE_MNC1, null, null, null,
+                        null, FAKE_CARRIER_ID1, FAKE_CARRIER_ID1))
+                .setUiccAccessRule(List.of())
+                .build();
+
+        result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo1_noRules}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.getNativeAccessRules()).isEmpty();
+
+        // 3. Update subscription with NULL access rules
+        EuiccProfileInfo profileInfo1_nullRules = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .setCarrierIdentifier(new CarrierIdentifier(FAKE_MCC1, FAKE_MNC1, null, null, null,
+                        null, FAKE_CARRIER_ID1, FAKE_CARRIER_ID1))
+                .setUiccAccessRule(null)
+                .build();
+
+        result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo1_nullRules}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.getNativeAccessRules()).isEmpty();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testUpdateEmbeddedSubscriptionsNullResult() {
         // Grant READ_PHONE_STATE permission.
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PHONE_STATE);
@@ -1051,6 +1266,91 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         List<SubscriptionInfo> subInfoList = mSubscriptionManagerServiceUT
                 .getAllSubInfoList(CALLING_PACKAGE, CALLING_FEATURE);
         assertThat(subInfoList).isEmpty();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_REENABLE_UICC_APPLICATIONS_ON_EMBEDDED_SUBSCRIPTIONS)
+    public void testUpdateEmbeddedSubscriptions_reenableUiccApplications() throws Exception {
+        doReturn(true).when(mFeatureFlags)
+                .reenableUiccApplicationsOnEmbeddedSubscriptions();
+
+        EuiccProfileInfo profileInfo1 = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setState(EuiccProfileInfo.PROFILE_STATE_ENABLED)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .build();
+        GetEuiccProfileInfoListResult result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo1}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+        doReturn(0).when(mUiccSlot)
+                .getPortIndexFromIccId(eq(FAKE_ICCID1));
+        doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
+
+        // Initial update to populate subscription #1
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isTrue();
+
+        // Simulate an external caller disabling UICC applications on the eSIM profile
+        getSubscriptionDatabaseManager().setUiccApplicationsEnabled(1, false);
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isFalse();
+
+        // Calling updateEmbeddedSubscriptions should restore areUiccApplicationsEnabled to true
+        // and notify callbacks so radio/modem is enabled immediately on Boot #1
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isTrue();
+        verify(mMockedSubscriptionManagerServiceCallback).onUiccApplicationsEnabledChanged(eq(1));
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_REENABLE_UICC_APPLICATIONS_ON_EMBEDDED_SUBSCRIPTIONS)
+    public void testUpdateEmbeddedSubscriptions_reenableUiccApplications_profileDisabled()
+            throws Exception {
+        doReturn(true).when(mFeatureFlags)
+                .reenableUiccApplicationsOnEmbeddedSubscriptions();
+
+        EuiccProfileInfo profileInfo1 = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setState(EuiccProfileInfo.PROFILE_STATE_DISABLED)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .build();
+        GetEuiccProfileInfoListResult result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo1}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+        doReturn(0).when(mUiccSlot)
+                .getPortIndexFromIccId(eq(FAKE_ICCID1));
+        doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
+
+        // Initial update to populate subscription #1
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        // Simulate an external caller disabling UICC applications on the eSIM profile
+        getSubscriptionDatabaseManager().setUiccApplicationsEnabled(1, false);
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isFalse();
+
+        Mockito.clearInvocations(mMockedSubscriptionManagerServiceCallback);
+
+        // When profile is disabled on chip, database flag is restored to 1,
+        // but callback is not sent
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isTrue();
+        verify(mMockedSubscriptionManagerServiceCallback, never())
+                .onUiccApplicationsEnabledChanged(eq(1));
     }
 
     @Test
@@ -1114,6 +1414,38 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testSetDisplayNameUsingSrcSameNameHigherPriority() {
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1); // SIM_SPN (3), FAKE_CARRIER_NAME1
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        // Same name, but higher priority source (USER_INPUT = 5).
+        // It SHOULD update the source in the database.
+        assertThat(mSubscriptionManagerServiceUT.setDisplayNameUsingSrc(FAKE_CARRIER_NAME1,
+                1, SubscriptionManager.NAME_SOURCE_USER_INPUT)).isEqualTo(1);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfo(1)
+                .getDisplayName().toString()).isEqualTo(FAKE_CARRIER_NAME1);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfo(1).getDisplayNameSource())
+                .isEqualTo(SubscriptionManager.NAME_SOURCE_USER_INPUT);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testSetDisplayNameUsingSrcSamePriorityDifferentName() {
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1); // SIM_SPN (3), FAKE_CARRIER_NAME1
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        // Same priority (SIM_SPN), but different name.
+        // It SHOULD update.
+        assertThat(mSubscriptionManagerServiceUT.setDisplayNameUsingSrc(FAKE_CARRIER_NAME2,
+                1, SubscriptionManager.NAME_SOURCE_SIM_SPN)).isEqualTo(1);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfo(1)
+                .getDisplayName().toString()).isEqualTo(FAKE_CARRIER_NAME2);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testGetActiveSubInfoCount() {
         insertSubscription(FAKE_SUBSCRIPTION_INFO1);
         insertSubscription(FAKE_SUBSCRIPTION_INFO2);
@@ -1164,7 +1496,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
-    public void testGetAccessibleSubscriptionInfoList() {
+    public void testGetAccessibleSubscriptionInfoList() throws Exception {
         doReturn(true).when(mEuiccManager).isEnabled();
         insertSubscription(FAKE_SUBSCRIPTION_INFO2);
         UserHandle user = UserHandle.of(ActivityManager.getCurrentUser());
@@ -1177,7 +1509,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
                 CALLING_PACKAGE)).isEmpty();
 
-        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        insertSubscription(getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1));
 
         doReturn(false).when(mEuiccManager).isEnabled();
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
@@ -1196,9 +1528,14 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 any(SubscriptionInfo.class), eq(CALLING_PACKAGE));
         doReturn(true).when(mSubscriptionManager).canManageSubscriptionAsUser(
                 any(SubscriptionInfo.class), eq(CALLING_PACKAGE), eq(user));
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
-                CALLING_PACKAGE)).isEqualTo(List.of(new SubscriptionInfoInternal.Builder(
-                        FAKE_SUBSCRIPTION_INFO1).setId(2).build().toSubscriptionInfo()));
+                CALLING_PACKAGE)).isEqualTo(List.of(
+                        new SubscriptionInfoInternal.Builder(
+                                getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1))
+                                .setId(2)
+                                .build()
+                                .toSubscriptionInfo()));
     }
 
     @Test
@@ -1393,7 +1730,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @Test
     @EnableCompatChanges({SubscriptionManagerService.REQUIRE_DEVICE_IDENTIFIERS_FOR_GROUP_UUID,
             SubscriptionManagerService.FILTER_ACCESSIBLE_SUBS_BY_USER})
-    public void testSubscriptionAssociationWorkProfileCallerVisibility() {
+    public void testSubscriptionAssociationWorkProfileCallerVisibility() throws Exception {
         // Split mode is defined as when a profile owns a dedicated sub, it loses the visibility to
         // the unassociated sub.
         doReturn(true).when(mFeatureFlags).enforceSubscriptionUserFilter();
@@ -1401,7 +1738,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mContextFixture.addCallingOrSelfPermission(
                 Manifest.permission.MANAGE_SUBSCRIPTION_USER_ASSOCIATION);
         // Sub 1 is associated with work profile; Sub 2 is unassociated.
-        int subId1 = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        int subId1 = insertSubscription(getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1));
         mSubscriptionManagerServiceUT.setSubscriptionUserHandle(
                 FAKE_MANAGED_PROFILE_USER_HANDLE, subId1);
         int subId2 = insertSubscription(FAKE_SUBSCRIPTION_INFO2);
@@ -1423,8 +1760,11 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         UserHandle user = UserHandle.of(ActivityManager.getCurrentUser());
         doReturn(true).when(mSubscriptionManager).canManageSubscriptionAsUser(
                 any(SubscriptionInfo.class), eq(CALLING_PACKAGE), eq(user));
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
-                CALLING_PACKAGE)).isEqualTo(List.of(FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo()));
+                CALLING_PACKAGE)).isEqualTo(List.of(
+                        getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1)
+                                .toSubscriptionInfo()));
         // Test getActiveSubIdList, System
         assertThat(mSubscriptionManagerServiceUT.getActiveSubIdList(false/*visible only*/))
                 .isEqualTo(new int[]{subId1, subId2});
@@ -1522,8 +1862,10 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         // Test isActiveSubId
         assertThat(mSubscriptionManagerServiceUT.isActiveSubId(subId1, CALLING_PACKAGE,
                 CALLING_FEATURE)).isTrue();
+        assertThat(mSubscriptionManagerServiceUT.isActiveSubId(subId1)).isTrue();
         assertThat(mSubscriptionManagerServiceUT.isActiveSubId(subId2, CALLING_PACKAGE,
                 CALLING_FEATURE)).isTrue();
+        assertThat(mSubscriptionManagerServiceUT.isActiveSubId(subId2)).isTrue();
         // Test isSubscriptionEnabled
         assertThat(mSubscriptionManagerServiceUT.isSubscriptionEnabled(subId1)).isTrue();
         assertThat(mSubscriptionManagerServiceUT.isSubscriptionEnabled(subId2)).isTrue();
@@ -1532,7 +1874,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @Test
     @EnableCompatChanges({SubscriptionManagerService.REQUIRE_DEVICE_IDENTIFIERS_FOR_GROUP_UUID,
             SubscriptionManagerService.FILTER_ACCESSIBLE_SUBS_BY_USER})
-    public void testSubscriptionAssociationPersonalCallerVisibility() {
+    public void testSubscriptionAssociationPersonalCallerVisibility() throws Exception {
         // Split mode is defined as when a profile owns a dedicated sub, it loses the visibility to
         // the unassociated sub.
         doReturn(true).when(mFeatureFlags).enforceSubscriptionUserFilter();
@@ -1540,7 +1882,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mContextFixture.addCallingOrSelfPermission(
                 Manifest.permission.MANAGE_SUBSCRIPTION_USER_ASSOCIATION);
         // Sub 1 is unassociated; Sub 2 is associated with work profile.
-        int subId1 = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        int subId1 = insertSubscription(getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1));
         mSubscriptionManagerServiceUT.setSubscriptionUserHandle(
                 UserHandle.of(UserHandle.USER_NULL), subId1);
         int subId2 = insertSubscription(FAKE_SUBSCRIPTION_INFO2);
@@ -1562,8 +1904,11 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         UserHandle user = UserHandle.of(ActivityManager.getCurrentUser());
         doReturn(true).when(mSubscriptionManager).canManageSubscriptionAsUser(
                 any(SubscriptionInfo.class), eq(CALLING_PACKAGE), eq(user));
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
         assertThat(mSubscriptionManagerServiceUT.getAccessibleSubscriptionInfoList(
-                CALLING_PACKAGE)).isEqualTo(List.of(FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo()));
+                CALLING_PACKAGE)).isEqualTo(List.of(
+                        getPrivilegedSubscriptionInfo(FAKE_SUBSCRIPTION_INFO1)
+                                .toSubscriptionInfo()));
         // Test getActiveSubIdList, System
         assertThat(mSubscriptionManagerServiceUT.getActiveSubIdList(false/*visible only*/))
                 .isEqualTo(new int[]{subId1, subId2});
@@ -1778,15 +2123,33 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     }
 
     @Test
-    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
-    public void testGetPreferredDataSubscriptionId() {
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING,
+            SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
+    public void testGetPreferredDataSubscriptionIdRequiresPermission() {
         // Should fail without READ_PRIVILEGED_PHONE_STATE
         assertThrows(SecurityException.class, () -> mSubscriptionManagerServiceUT
                 .getPreferredDataSubscriptionId());
+    }
 
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING,
+            SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
+    public void testGetPreferredDataSubscriptionId() {
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
-
         doReturn(12345).when(mPhoneSwitcher).getAutoSelectedDataSubId();
+        doReturn(42).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
+        assertThat(mSubscriptionManagerServiceUT.getPreferredDataSubscriptionId()).isEqualTo(42);
+    }
+
+    @Test
+    @DisableCompatChanges({SubscriptionManagerService.GET_OPPT_SUB_RETURNS_OPPT_SET_SUB})
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testGetPreferredDataSubscriptionIdWithoutCompatChange() {
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        doReturn(12345).when(mPhoneSwitcher).getAutoSelectedDataSubId();
+        doReturn(42).when(mPhoneSwitcher).getOpportunisticSetDataSubId();
+
         assertThat(mSubscriptionManagerServiceUT.getPreferredDataSubscriptionId()).isEqualTo(12345);
     }
 
@@ -1943,6 +2306,42 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     }
 
     @Test
+    public void testUpdateSimStateCardRestricted() {
+        doReturn(true).when(mFeatureFlags).refactorUiccProfileToUseCorrectCardState();
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+
+        // Verify sub 1 is active
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).getSimSlotIndex())
+                .isEqualTo(0);
+
+        mSubscriptionManagerServiceUT.updateSimState(0, TelephonyManager.SIM_STATE_CARD_RESTRICTED,
+                null, null);
+        processAllMessages();
+
+        // Verify sub 1 is marked inactive
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).getSimSlotIndex())
+                .isEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+    }
+
+    @Test
+    public void testUpdateSimStateCardRestrictedFlagDisabled() {
+        doReturn(false).when(mFeatureFlags).refactorUiccProfileToUseCorrectCardState();
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+
+        // Verify sub 1 is active
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).getSimSlotIndex())
+                .isEqualTo(0);
+
+        mSubscriptionManagerServiceUT.updateSimState(0, TelephonyManager.SIM_STATE_CARD_RESTRICTED,
+                null, null);
+        processAllMessages();
+
+        // Verify sub 1 remains active
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1).getSimSlotIndex())
+                .isEqualTo(0);
+    }
+
+    @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testGetPhoneNumber_ImsNotRegistered() throws Exception {
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PHONE_NUMBERS);
@@ -2009,6 +2408,21 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(false, 1);
         processAllMessages();
 
+        verify(mMockedSubscriptionManagerServiceCallback, never()).onSubscriptionChanged(eq(1));
+        verify(mMockedSubscriptionManagerServiceCallback, never())
+                .onUiccApplicationsEnabledChanged(eq(1));
+
+        Mockito.clearInvocations(mMockedSubscriptionManagerServiceCallback);
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, 1);
+        processAllMessages();
+        verify(mMockedSubscriptionManagerServiceCallback).onSubscriptionChanged(eq(1));
+        verify(mMockedSubscriptionManagerServiceCallback).onUiccApplicationsEnabledChanged(eq(1));
+        subInfo = mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(1);
+        assertThat(subInfo.areUiccApplicationsEnabled()).isTrue();
+
+        Mockito.clearInvocations(mMockedSubscriptionManagerServiceCallback);
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, 1);
+        processAllMessages();
         verify(mMockedSubscriptionManagerServiceCallback, never()).onSubscriptionChanged(eq(1));
         verify(mMockedSubscriptionManagerServiceCallback, never())
                 .onUiccApplicationsEnabledChanged(eq(1));
@@ -2520,9 +2934,9 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 .getNrAdvancedCallingEnabled()).isEqualTo(mSubscriptionManagerServiceUT
                 .getSubscriptionInfoInternal(1).getNrAdvancedCallingEnabled());
 
+        // User ID should NOT be synced to the other sub in the group
         assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(2)
-                .getUserId()).isEqualTo(mSubscriptionManagerServiceUT
-                .getSubscriptionInfoInternal(1).getUserId());
+                .getUserId()).isEqualTo(SubscriptionDatabaseManagerTest.FAKE_USER_ID2);
     }
 
     @Test
@@ -2797,6 +3211,68 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 SubscriptionManager.PHONE_NUMBER_SOURCE_TS43,
                 CALLING_PACKAGE, CALLING_FEATURE);
         assertThat(result).isEqualTo(ts43Number);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testGetPhoneNumber_userFilter() throws Exception {
+        doReturn(true).when(mFeatureFlags).enforceSubscriptionUserFilter();
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PHONE_NUMBERS);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MANAGE_SUBSCRIPTION_USER_ASSOCIATION);
+
+        // Insert sub1 associated with FAKE_USER_HANDLE (User 12)
+        int subId1 = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        mSubscriptionManagerServiceUT.setSubscriptionUserHandle(FAKE_USER_HANDLE, subId1);
+
+        // Insert sub2 associated with FAKE_MANAGED_PROFILE_USER_HANDLE (User 13)
+        int subId2 = insertSubscription(FAKE_SUBSCRIPTION_INFO2);
+        mSubscriptionManagerServiceUT.setSubscriptionUserHandle(
+                FAKE_MANAGED_PROFILE_USER_HANDLE, subId2);
+        doReturn(FAKE_PHONE_NUMBER2).when(mPhone2).getLine1Number();
+        processAllMessages();
+
+        // Calling from FAKE_USER_HANDLE (User 12)
+        doReturn(FAKE_USER_HANDLE).when(mBinder).getCallingUserHandle();
+
+        // Can access sub1 (same user)
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumber(subId1,
+                SubscriptionManager.PHONE_NUMBER_SOURCE_UICC, CALLING_PACKAGE, CALLING_FEATURE))
+                .isEqualTo(FAKE_PHONE_NUMBER1);
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(subId1,
+                CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER1);
+        assertThat(mSubscriptionManagerServiceUT.getLastKnownPhoneNumberFromFirstAvailableSource(
+                subId1, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER1);
+
+        // Cannot access sub2 (different user) - returns empty string
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumber(subId2,
+                SubscriptionManager.PHONE_NUMBER_SOURCE_UICC, CALLING_PACKAGE, CALLING_FEATURE))
+                .isEqualTo("");
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(subId2,
+                CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo("");
+        assertThat(mSubscriptionManagerServiceUT.getLastKnownPhoneNumberFromFirstAvailableSource(
+                subId2, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo("");
+
+        // With cross profile permission, can access sub2
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.INTERACT_ACROSS_PROFILES);
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumber(subId2,
+                SubscriptionManager.PHONE_NUMBER_SOURCE_UICC, CALLING_PACKAGE, CALLING_FEATURE))
+                .isEqualTo(FAKE_PHONE_NUMBER2);
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(subId2,
+                CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER2);
+        assertThat(mSubscriptionManagerServiceUT.getLastKnownPhoneNumberFromFirstAvailableSource(
+                subId2, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER2);
+        mContextFixture.removeCallingOrSelfPermission(Manifest.permission.INTERACT_ACROSS_PROFILES);
+
+        // When flag disabled, can access sub2 without cross profile permission
+        doReturn(false).when(mFeatureFlags).enforceSubscriptionUserFilter();
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumber(subId2,
+                SubscriptionManager.PHONE_NUMBER_SOURCE_UICC, CALLING_PACKAGE, CALLING_FEATURE))
+                .isEqualTo(FAKE_PHONE_NUMBER2);
+        assertThat(mSubscriptionManagerServiceUT.getPhoneNumberFromFirstAvailableSource(subId2,
+                CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER2);
+        assertThat(mSubscriptionManagerServiceUT.getLastKnownPhoneNumberFromFirstAvailableSource(
+                subId2, CALLING_PACKAGE, CALLING_FEATURE)).isEqualTo(FAKE_PHONE_NUMBER2);
     }
 
     @Test
@@ -3161,6 +3637,71 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testRemoveSubscriptionsFromGroup_invalidPackage_throws() throws Exception {
+        doReturn(true).when(mFeatureFlags).secureRemoveSubscriptionsFromGroup();
+        testAddSubscriptionsIntoGroup();
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        int testUid = 12345;
+        doReturn(testUid).when(mBinder).getCallingUid();
+
+        int differentUid = 54321;
+        doReturn(differentUid).when(mPackageManager).getPackageUidAsUser(
+                anyString(), anyInt());
+
+        assertThrows(SecurityException.class, ()
+                -> mSubscriptionManagerServiceUT.removeSubscriptionsFromGroup(new int[]{2},
+                ParcelUuid.fromString(GROUP_UUID), CALLING_PACKAGE));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testRemoveSubscriptionsFromGroup_validPackage_success() throws Exception {
+        doReturn(true).when(mFeatureFlags).secureRemoveSubscriptionsFromGroup();
+        testAddSubscriptionsIntoGroup();
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        int testUid = 12345;
+        doReturn(testUid).when(mBinder).getCallingUid();
+        doReturn(testUid).when(mPackageManager).getPackageUidAsUser(
+                anyString(), anyInt());
+
+        mSubscriptionManagerServiceUT.removeSubscriptionsFromGroup(new int[]{2},
+                ParcelUuid.fromString(GROUP_UUID), CALLING_PACKAGE);
+
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(2);
+        assertThat(subInfo.getGroupUuid()).isEmpty();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testRemoveSubscriptionsFromGroup_invalidPackage_flagDisabled_success()
+            throws Exception {
+        doReturn(false).when(mFeatureFlags).secureRemoveSubscriptionsFromGroup();
+        testAddSubscriptionsIntoGroup();
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+
+        int testUid = 12345;
+        doReturn(testUid).when(mBinder).getCallingUid();
+
+        int differentUid = 54321;
+        doReturn(differentUid).when(mPackageManager).getPackageUidAsUser(
+                anyString(), anyInt());
+
+        mSubscriptionManagerServiceUT.removeSubscriptionsFromGroup(new int[]{2},
+                ParcelUuid.fromString(GROUP_UUID), CALLING_PACKAGE);
+
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(2);
+        assertThat(subInfo.getGroupUuid()).isEmpty();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testUpdateSimStateForInactivePort() {
         testSetUiccApplicationsEnabled();
 
@@ -3246,8 +3787,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testSubscriptionSet() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         SubscriptionSet<Integer> set = new SubscriptionSet<>();
         assertThat(set.getLargest()).isNull();
 
@@ -4003,8 +4542,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * using {@link #setTelephonySubscriptionSimulation}.
      */
     private void verifyRemoteSimAddTwo() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -4087,7 +4624,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * <p>This method expects the caller to have already configured the desired simulation state
      * using {@link #setTelephonySubscriptionSimulation}.
      */
-    private void verifyRemoteSimAddLocalAndRemote() {
+    private void verifyRemoteSimAddLocalAndRemote() throws Exception {
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -4109,6 +4646,8 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         assertThat(mSubscriptionManagerServiceUT.getSubId(0)).isEqualTo(1);
         assertThat(mSubscriptionManagerServiceUT.getSlotIndex(/* subId= */ 1)).isEqualTo(0);
 
+        getSubscriptionDatabaseManager().setPortIndex(1, 0);
+        processAllMessages();
         setIdentifierAccess(true);
 
         // Insert remote SIM second
@@ -4167,7 +4706,7 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * <p>This method expects the caller to have already configured the desired simulation state
      * using {@link #setTelephonySubscriptionSimulation}.
      */
-    private void verifyRemoteSimAddRemoteAndLocal() {
+    private void verifyRemoteSimAddRemoteAndLocal() throws Exception {
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -4198,6 +4737,9 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         // Insert local SIM second
         mSubscriptionManagerServiceUT.addSubInfo(FAKE_ICCID2, FAKE_CARRIER_NAME2,
                 1, SubscriptionManager.SUBSCRIPTION_TYPE_LOCAL_SIM);
+        processAllMessages();
+        getSubscriptionDatabaseManager().setPortIndex(2, 0);
+        processAllMessages();
         assertThat(mSubscriptionManagerServiceUT.getSubId(1)).isEqualTo(2);
         assertThat(mSubscriptionManagerServiceUT.getSlotIndex(/* subId= */ 2)).isEqualTo(1);
         assertThat(mSubscriptionManagerServiceUT.getActiveSubIdList(/* visibleOnly= */
@@ -4250,8 +4792,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     public void testGetSubIdNoSubscriptionWithOverlay_afterRemovingSecondRemoteSim()
             throws Exception {
         setTelephonySubscriptionSimulation(/* enableFeature= */ false, /* enableOverlay= */ true);
-
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
 
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
@@ -4315,8 +4855,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
     public void testGetSubIdNoSubscriptionWithOverlay_afterRemovingFirstRemoteSim()
             throws Exception {
         setTelephonySubscriptionSimulation(/* enableFeature= */ false, /* enableOverlay= */ true);
-
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
 
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
@@ -4531,8 +5069,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * using {@link #setTelephonySubscriptionSimulation}.
      */
     private void verifyRemoteSimListedGetActiveSubscriptionInfoList_twoRemoteSims() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         // Grant MODIFY_PHONE_STATE permission for insertion.
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
         insertSubscription(FAKE_REMOTE_SIM1);
@@ -4706,8 +5242,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * using {@link #setTelephonySubscriptionSimulation}.
      */
     private void verifyRemoteSimReturnedGetActiveSubscriptionInfoForIccId_twoRemoteSims() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         insertSubscription(FAKE_REMOTE_SIM1);
 
         // Should fail without READ_PRIVILEGED_PHONE_STATE
@@ -4860,8 +5394,6 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
      * using {@link #setTelephonySubscriptionSimulation}.
      */
     private void verifyRemoteSimRemovedRemoveSubInfo_twoRemoteSims() {
-        doReturn(true).when(mFeatureFlags).remoteSimSubIdSet();
-
         insertSubscription(FAKE_REMOTE_SIM1);
         insertSubscription(FAKE_REMOTE_SIM2);
 
@@ -4986,6 +5518,37 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         doReturn(new String[]{packageName}).when(mPackageManager).getPackagesForUid(anyInt());
     }
 
+    private void setupPackageManagerMockWithSignatures(String packageName) throws Exception {
+        setupPackageManagerMockWithSignatures(
+                packageName,
+                new Signature(FAKE_SIGNATURE_BYTES));
+    }
+
+    private void setupPackageManagerMockWithSignatures(
+            String packageName, Signature signature) throws Exception {
+        PackageInfo packageInfo = new PackageInfo();
+        packageInfo.packageName = packageName;
+        packageInfo.signatures = new Signature[]{signature};
+
+        // For any other package, return a PackageInfo with a DIFFERENT signature to avoid NPE
+        // and avoid the IllegalArgumentException in UiccAccessRule
+        PackageInfo otherPackageInfo = new PackageInfo();
+        otherPackageInfo.packageName = "different.package";
+        otherPackageInfo.signatures = new Signature[]{new Signature(FAKE_SIGNATURE_BYTES2)};
+
+        doReturn(otherPackageInfo).when(mPackageManager).getPackageInfo(anyString(),
+                eq(PackageManager.GET_SIGNING_CERTIFICATES));
+        doReturn(otherPackageInfo).when(mPackageManager).getPackageInfoAsUser(anyString(),
+                eq(PackageManager.GET_SIGNING_CERTIFICATES), anyInt());
+
+        doReturn(packageInfo).when(mPackageManager).getPackageInfo(eq(packageName),
+                eq(PackageManager.GET_SIGNING_CERTIFICATES));
+        doReturn(packageInfo).when(mPackageManager).getPackageInfoAsUser(
+                eq(packageName),
+                eq(PackageManager.GET_SIGNING_CERTIFICATES),
+                anyInt());
+    }
+
     /**
      * Helper to grant or remove MANAGE_SUBSCRIPTION_PLANS permission
      */
@@ -5001,17 +5564,19 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
-    public void testCanManageSubscriptionAsUser() {
+    public void testCanManageSubscriptionAsUser() throws Exception {
         SubscriptionInfo subInfo = FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo();
         UserHandle userHandle = FAKE_USER_HANDLE;
         int subId = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
+        setupPackageManagerMockWithSignatures(mContext.getPackageName());
 
         // Mock TelephonyManager for the subId
         TelephonyManager mockTm = Mockito.mock(TelephonyManager.class);
         doReturn(mockTm).when(mTelephonyManager).createForSubscriptionId(eq(subId));
         doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS)
                 .when(mockTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
-        doReturn(FAKE_CARRIER_ID1).when(mockTm).getSimCarrierId();
 
         // Caller does NOT have READ_PRIVILEGED_PHONE_STATE, packageName is "self"
         String selfPackageName = mContext.getPackageName();
@@ -5059,11 +5624,9 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
-    public void testCanManageSubscription_CarrierIdMatch() {
+    public void testCanManageSubscription_CarrierIdMatch() throws Exception {
         // This test requires the CarrierId matching to be supported
-        Mockito.reset(mFeatureFlags);
-        doReturn(true).when(mFeatureFlags)
-                .downloadableSubscriptionIncludeCarrierIdentifierInternal();
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
 
         mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
 
@@ -5082,13 +5645,11 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         doReturn(mockTm).when(mTelephonyManager).createForSubscriptionId(eq(subId));
         doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS)
                 .when(mockTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
-        doReturn(FAKE_CARRIER_ID1).when(mockTm).getSimCarrierId();
 
         TelephonyManager mockTargetTm = Mockito.mock(TelephonyManager.class);
         doReturn(mockTargetTm).when(mTelephonyManager).createForSubscriptionId(eq(targetSubId));
         doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS)
                 .when(mockTargetTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
-        doReturn(FAKE_CARRIER_ID1).when(mockTargetTm).getSimCarrierId();
 
         assertThat(
                 mSubscriptionManagerServiceUT
@@ -5104,6 +5665,108 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
                 mSubscriptionManagerServiceUT
                         .canManageSubscriptionAsUser(
                                 targetSubInfo, CALLING_PACKAGE, FAKE_USER_HANDLE))
+                                        .isFalse();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testCanManageSubscription_CarrierIdMismatch() throws Exception {
+        // This test requires the CarrierId matching to be supported
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE);
+
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        int subId = insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        SubscriptionInfo subInfo = FAKE_SUBSCRIPTION_INFO1.toSubscriptionInfo();
+
+        // Create a target subscription that has a DIFFERENT CarrierId
+        SubscriptionInfoInternal targetSubscriptionInfoInternal = new SubscriptionInfoInternal
+                .Builder(FAKE_SUBSCRIPTION_INFO2)
+                .setCarrierId(subInfo.getCarrierId() + 1).build();
+        int targetSubId = insertSubscription(targetSubscriptionInfoInternal);
+        SubscriptionInfo targetSubInfo = targetSubscriptionInfoInternal.toSubscriptionInfo();
+
+        TelephonyManager mockTm = Mockito.mock(TelephonyManager.class);
+        doReturn(mockTm).when(mTelephonyManager).createForSubscriptionId(eq(subId));
+        // Caller has carrier privileges on the first subscription
+        doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS)
+                .when(mockTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
+
+        TelephonyManager mockTargetTm = Mockito.mock(TelephonyManager.class);
+        doReturn(mockTargetTm).when(mTelephonyManager).createForSubscriptionId(eq(targetSubId));
+        doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS)
+                .when(mockTargetTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
+
+        // The caller shouldn't be able to manage the target subscription because the Carrier IDs
+        // don't match
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo, CALLING_PACKAGE, FAKE_USER_HANDLE))
+                                        .isFalse();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testCanManageSubscription_NativeRulesMatch() throws Exception {
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        Signature signature = new Signature(FAKE_SIGNATURE_BYTES);
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE, signature);
+
+        TelephonyManager mockTargetTm = Mockito.mock(TelephonyManager.class);
+        doReturn(TelephonyManager.CARRIER_PRIVILEGE_STATUS_NO_ACCESS)
+                .when(mockTargetTm).checkCarrierPrivilegesForPackage(eq(CALLING_PACKAGE));
+
+        // Test SHA-256 match
+        UiccAccessRule rule256 = new UiccAccessRule(FAKE_CERT_HASH_256, CALLING_PACKAGE, 0);
+        SubscriptionInfoInternal targetSubscriptionInfoInternal256 = new SubscriptionInfoInternal
+                .Builder(FAKE_SUBSCRIPTION_INFO1)
+                .setNativeAccessRules(List.of(rule256))
+                .build();
+        int targetSubId256 = insertSubscription(targetSubscriptionInfoInternal256);
+        SubscriptionInfo targetSubInfo256 = targetSubscriptionInfoInternal256.toSubscriptionInfo();
+
+        doReturn(mockTargetTm).when(mTelephonyManager).createForSubscriptionId(eq(targetSubId256));
+
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo256, CALLING_PACKAGE, FAKE_USER_HANDLE))
+                                        .isTrue();
+
+        // Test SHA-1 match
+        UiccAccessRule rule1 = new UiccAccessRule(FAKE_CERT_HASH_1, CALLING_PACKAGE, 0);
+        SubscriptionInfoInternal targetSubscriptionInfoInternal1 = new SubscriptionInfoInternal
+                .Builder(FAKE_SUBSCRIPTION_INFO1)
+                .setNativeAccessRules(List.of(rule1))
+                .build();
+        int targetSubId1 = insertSubscription(targetSubscriptionInfoInternal1);
+        SubscriptionInfo targetSubInfo1 = targetSubscriptionInfoInternal1.toSubscriptionInfo();
+
+        doReturn(mockTargetTm).when(mTelephonyManager).createForSubscriptionId(eq(targetSubId1));
+
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo1, CALLING_PACKAGE, FAKE_USER_HANDLE))
+                                        .isTrue();
+
+        // Verify it fails if rules don't match (e.g. different package)
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo256, "different.package", FAKE_USER_HANDLE))
+                                        .isFalse();
+
+        signature = new Signature(FAKE_SIGNATURE_BYTES2);
+        setupPackageManagerMockWithSignatures(CALLING_PACKAGE, signature);
+
+        // Verify it fails if rules don't match (e.g. different signature)
+        assertThat(
+                mSubscriptionManagerServiceUT
+                        .canManageSubscriptionAsUser(
+                                targetSubInfo256, CALLING_PACKAGE, FAKE_USER_HANDLE))
                                         .isFalse();
     }
 
@@ -5516,6 +6179,106 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
 
     @Test
     @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testGetAllPlatformManagedPinsForBackup() {
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.CONTROL_SIM_AUTO_PIN_MANAGEMENT);
+
+        byte[] expected = new byte[] {0x01, 0x02};
+        doReturn(expected).when(mPinStorage).getPlatformManagedPinsForBackup();
+
+        byte[] result = mSubscriptionManagerServiceUT.getAllPlatformManagedPinsForBackup();
+        assertThat(result).isEqualTo(expected);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testRestorePlatformManagedSimPins() {
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.CONTROL_SIM_AUTO_PIN_MANAGEMENT);
+
+        byte[] data = new byte[] {0x01, 0x02};
+        mSubscriptionManagerServiceUT.restorePlatformManagedSimPins(data);
+
+        verify(mPinStorage).restorePlatformManagedPinsFromBackup(eq(data));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testOnSimAbsent_triggersNotification() {
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        // Mock a stored PIN ICCID for slot 0
+        doReturn(true).when(mPinStorage).isPinPlatformManaged(anyString());
+        doReturn(IccCardStatus.CardState.CARDSTATE_ABSENT).when(mUiccSlot).getCardState();
+
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        processAllMessages();
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                0, TelephonyManager.SIM_STATE_ABSENT, null, null);
+        processAllMessages();
+
+        verify(mNotificationManager).notifyAsUser(
+                anyString(),
+                eq(NOTE_ID_SIM_PROTECTION + 0),
+                any(),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testOnSimAbsent_triggersNotification_emptyCarrierName() {
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        // Mock a stored PIN ICCID for slot 0
+        doReturn(true).when(mPinStorage).isPinPlatformManaged(anyString());
+        doReturn(IccCardStatus.CardState.CARDSTATE_ABSENT).when(mUiccSlot).getCardState();
+
+        SubscriptionInfoInternal subInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO1)
+                .setDisplayName("")
+                .build();
+        insertSubscription(subInfo);
+        processAllMessages();
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                0, TelephonyManager.SIM_STATE_ABSENT, null, null);
+        processAllMessages();
+
+        verify(mNotificationManager).notifyAsUser(
+                anyString(),
+                eq(NOTE_ID_SIM_PROTECTION + 0),
+                any(),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testOnSimPresent_cancelsNotification() {
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        // Mock a stored PIN ICCID for slot 0 that matches the current inserted ICCID
+        doReturn(true).when(mPinStorage).isPinPlatformManaged(anyString());
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccSlot).getCardState();
+
+        insertSubscription(FAKE_SUBSCRIPTION_INFO1);
+        processAllMessages();
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                0, TelephonyManager.SIM_STATE_LOADED, null, null);
+        processAllMessages();
+
+        verify(mNotificationManager).cancelAsUser(
+                anyString(),
+                eq(NOTE_ID_SIM_PROTECTION + 0),
+                eq(UserHandle.ALL));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
     public void testNotifyOnImsNumberChange() {
         int subId = 1;
         insertSubscription(new SubscriptionInfoInternal.Builder()
@@ -5552,5 +6315,270 @@ public class SubscriptionManagerServiceTest extends TelephonyTest {
         processAllMessages();
         verify(mMockedSubscriptionManagerServiceCallback, never()).onSubscriptionChanged(anyInt());
     }
-}
 
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testUpdateEmbeddedSubscriptions_insertsTopLevelCarrierId() {
+        // Set up a custom content provider to return a parent and child carrier ID mapping
+        MockContentProvider carrierIdProvider = new MockContentProvider() {
+            @Override
+            public Cursor query(Uri uri, String[] projection, String selection,
+                    String[] selectionArgs, String sortOrder) {
+                MatrixCursor cursor = new MatrixCursor(new String[]{
+                        Telephony.CarrierId.All.MCCMNC,
+                        Telephony.CarrierId.All.IMSI_PREFIX_XPATTERN,
+                        Telephony.CarrierId.All.ICCID_PREFIX,
+                        Telephony.CarrierId.All.GID1,
+                        Telephony.CarrierId.All.GID2,
+                        Telephony.CarrierId.All.PLMN,
+                        Telephony.CarrierId.All.SPN,
+                        Telephony.CarrierId.All.APN,
+                        Telephony.CarrierId.All.PRIVILEGE_ACCESS_RULE,
+                        Telephony.CarrierId.CARRIER_ID,
+                        Telephony.CarrierId.CARRIER_NAME,
+                        Telephony.CarrierId.PARENT_CARRIER_ID
+                });
+                // Child rule matching MCCMNC, returns specific carrier ID 1234, parent is 5678
+                cursor.addRow(new Object[]{
+                        FAKE_MCC1 + FAKE_MNC1, null, null, null, null, null, null, null, null,
+                        1234, "ChildCarrier", 5678
+                });
+                // Parent rule matching MCCMNC, returns top-level carrier ID 5678, no parent
+                cursor.addRow(new Object[]{
+                        FAKE_MCC1 + FAKE_MNC1, null, null, null, null, null, null, null, null,
+                        5678, "ParentCarrier", TelephonyManager.UNKNOWN_CARRIER_ID
+                });
+                return cursor;
+            }
+        };
+        ((MockContentResolver) mContext.getContentResolver()).addProvider(
+                Telephony.CarrierId.All.CONTENT_URI.getAuthority(), carrierIdProvider);
+
+        EuiccProfileInfo profileInfo = new EuiccProfileInfo.Builder(FAKE_ICCID1)
+                .setIccid(FAKE_ICCID1)
+                .setNickname(FAKE_CARRIER_NAME1)
+                .setProfileClass(SubscriptionManager.PROFILE_CLASS_OPERATIONAL)
+                .setCarrierIdentifier(new CarrierIdentifier(FAKE_MCC1, FAKE_MNC1, null, null, null,
+                        null, TelephonyManager.UNKNOWN_CARRIER_ID,
+                        TelephonyManager.UNKNOWN_CARRIER_ID))
+                .build();
+
+        GetEuiccProfileInfoListResult result = new GetEuiccProfileInfoListResult(
+                EuiccService.RESULT_OK, new EuiccProfileInfo[]{profileInfo}, false);
+        doReturn(result).when(mEuiccController).blockingGetEuiccProfileInfoList(eq(1));
+        doReturn(TelephonyManager.INVALID_PORT_INDEX).when(mUiccSlot)
+                .getPortIndexFromIccId(anyString());
+        doReturn(FAKE_ICCID1).when(mUiccController).convertToCardString(eq(1));
+
+        mSubscriptionManagerServiceUT.updateEmbeddedSubscriptions(List.of(1), null);
+        processAllMessages();
+
+        SubscriptionInfoInternal subInfo = mSubscriptionManagerServiceUT
+                .getSubscriptionInfoInternal(1);
+        assertThat(subInfo.getCarrierId()).isEqualTo(5678);
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimPolicyChange_updatesState() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        assertThat(mSubscriptionManagerServiceUT.isPhysicalSimDisallowed()).isFalse();
+
+        simulatePhysicalSimPolicyChange(false);
+        assertThat(mSubscriptionManagerServiceUT.isPhysicalSimDisallowed()).isTrue();
+
+        simulatePhysicalSimPolicyChange(true);
+        assertThat(mSubscriptionManagerServiceUT.isPhysicalSimDisallowed()).isFalse();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimPolicyChange_persistsAcrossReboot() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        simulatePhysicalSimPolicyChange(false);
+
+        SubscriptionManagerService newService = new SubscriptionManagerService(
+                mContext, Looper.myLooper(), mFeatureFlags);
+        processAllMessages();
+
+        assertThat(newService.isPhysicalSimDisallowed()).isTrue();
+        assertThat(mContext.createDeviceProtectedStorageContext().getSharedPreferences(
+                "multisim_settings_prefs", 0).getBoolean(
+                "physical_sim_disallowed", false)).isTrue();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimPolicyChange_disablesPhysicalSim() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        doReturn(FAKE_ICCID2).when(mUiccCard).getCardId();
+        doReturn(FAKE_ICCID2).when(mUiccPort).getIccId();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccSlot).getCardState();
+        doReturn(false).when(mUiccSlot).isEuicc();
+        doReturn(new UiccSlot[]{mUiccSlot, mUiccSlot}).when(mUiccController).getUiccSlots();
+        doReturn(FAKE_ICCID2).when(mUiccSlot).getIccId(anyInt());
+        SubscriptionInfoInternal pSimInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO2)
+                .setUiccApplicationsEnabled(1)
+                .build();
+        int subId = insertSubscription(pSimInfo);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isEqualTo(1);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+
+        simulatePhysicalSimPolicyChange(false);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isFalse();
+
+        assertThrows(SecurityException.class,
+                () -> mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, subId));
+
+        simulatePhysicalSimPolicyChange(true);
+
+        // When policy is lifted, pSIM remains disabled in database until explicitly enabled
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isFalse();
+
+        // User/Settings can now successfully re-enable the pSIM without SecurityException
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, subId);
+        processAllMessages();
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimPolicyChange_doesNotAffectEsim() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+        doReturn(FAKE_ICCID1).when(mUiccCard).getCardId();
+        doReturn(FAKE_ICCID1).when(mUiccPort).getIccId();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccSlot).getCardState();
+        doReturn(true).when(mUiccSlot).isEuicc();
+        doReturn(new UiccSlot[]{mUiccSlot, mUiccSlot}).when(mUiccController).getUiccSlots();
+        doReturn(FAKE_ICCID1).when(mUiccSlot).getIccId(anyInt());
+
+        SubscriptionInfoInternal eSIMInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO1)
+                .setEmbedded(1)
+                .setUiccApplicationsEnabled(1)
+                .build();
+        int subId = insertSubscription(eSIMInfo);
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isNotEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .isEmbedded()).isTrue();
+
+        simulatePhysicalSimPolicyChange(false);
+
+        // eSIM subscriptions must remain active and unaffected by physical SIM policy
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isNotEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+
+        // eSIM can be disabled and re-enabled without SecurityException
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(false, subId);
+        processAllMessages();
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isFalse();
+
+        mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, subId);
+        processAllMessages();
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isTrue();
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimInserted_whenPolicyDisallowed_remainsDisabled() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        simulatePhysicalSimPolicyChange(false);
+
+        doReturn(FAKE_IMSI1).when(mTelephonyManager).getSubscriberId();
+        doReturn(FAKE_MCC1 + FAKE_MNC1).when(mTelephonyManager).getSimOperatorNumeric(anyInt());
+        doReturn(FAKE_EHPLMNS1.split(",")).when(mSimRecords).getEhplmns();
+        doReturn(FAKE_HPLMNS1.split(",")).when(mSimRecords).getPlmnsFromHplmnActRecord();
+        doReturn(0).when(mUiccSlot).getPortIndexFromIccId(anyString());
+        doReturn(false).when(mUiccSlot).isEuicc();
+        doReturn(IccCardStatus.CardState.CARDSTATE_PRESENT).when(mUiccSlot).getCardState();
+        doReturn(new UiccSlot[]{mUiccSlot, mUiccSlot}).when(mUiccController).getUiccSlots();
+        doReturn(2).when(mUiccController).convertToPublicCardId(eq(FAKE_ICCID2));
+        doReturn(FAKE_ICCID2).when(mUiccSlot).getIccId(anyInt());
+
+        SubscriptionInfoInternal pSimInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO2)
+                .setUiccApplicationsEnabled(1)
+                .build();
+        int subId = insertSubscription(pSimInfo);
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                1, TelephonyManager.SIM_STATE_LOADED, null, null);
+        processAllMessages();
+
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .getSimSlotIndex()).isEqualTo(SubscriptionManager.INVALID_SIM_SLOT_INDEX);
+        assertThrows(SecurityException.class,
+                () -> mSubscriptionManagerServiceUT.setUiccApplicationsEnabled(true, subId));
+    }
+
+    @Test
+    @EnableCompatChanges({TelephonyManager.ENABLE_FEATURE_MAPPING})
+    public void testPhysicalSimRemoved_whenPolicyDisallowed_doesNotAutoReenable() throws Exception {
+        mSetFlagsRule.enableFlags(android.app.admin.flags.Flags.FLAG_PHYSICAL_SIM_POLICY);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.MODIFY_PHONE_STATE);
+        mContextFixture.addCallingOrSelfPermission(
+                Manifest.permission.READ_PRIVILEGED_PHONE_STATE);
+
+        SubscriptionInfoInternal pSimInfo = new SubscriptionInfoInternal.Builder(
+                FAKE_SUBSCRIPTION_INFO2)
+                .setUiccApplicationsEnabled(0)
+                .build();
+        int subId = insertSubscription(pSimInfo);
+
+        simulatePhysicalSimPolicyChange(false);
+
+        doReturn(IccCardStatus.CardState.CARDSTATE_ABSENT).when(mUiccSlot).getCardState();
+
+        mSubscriptionManagerServiceUT.updateSimState(
+                1, TelephonyManager.SIM_STATE_ABSENT, null, null);
+        processAllMessages();
+
+        // Under normal pre-U behavior, removal re-enables pSIM.
+        // When disallowed, it MUST stay disabled.
+        assertThat(mSubscriptionManagerServiceUT.getSubscriptionInfoInternal(subId)
+                .areUiccApplicationsEnabled()).isFalse();
+    }
+}

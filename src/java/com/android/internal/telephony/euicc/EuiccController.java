@@ -1886,7 +1886,7 @@ public class EuiccController extends IEuiccController.Stub {
         return null;
     }
 
-    private Set<Integer> getCurrentEmbeddedSubscriptionIds(int cardId) {
+    protected Set<Integer> getCurrentEmbeddedSubscriptionIds(int cardId) {
         List<SubscriptionInfo> subscriptionInfos =
                 mSubscriptionManager.getAvailableSubscriptionInfoList();
         int subCount = (subscriptionInfos != null) ? subscriptionInfos.size() : 0;
@@ -2025,8 +2025,7 @@ public class EuiccController extends IEuiccController.Stub {
     public boolean checkCarrierPrivilegeInMetadata(
             DownloadableSubscription subscription, String callingPackage) {
         if (isPrivilegedFromUiccAccessRules(subscription, callingPackage)) return true;
-        return mFeatureFlags.downloadableSubscriptionIncludeCarrierIdentifierInternal()
-                && isPrivilegedFromCarrierIdentifier(subscription, callingPackage);
+        return isPrivilegedFromCarrierIdentifier(subscription, callingPackage);
     }
 
     // Check for privileges from BF76 metadata
@@ -2071,7 +2070,10 @@ public class EuiccController extends IEuiccController.Stub {
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     public boolean isPrivilegedFromCarrierIdentifier(
             DownloadableSubscription subscription, String callingPackage) {
-        if (subscription.getCarrierIdentifier() == null) return false;
+        if (subscription.getCarrierIdentifier() == null) {
+            Log.i(TAG, "DownloadableSubscription does not include CarrierIdentifier");
+            return false;
+        }
 
         // TODO: add code to ensure that the match is high confidence, which can be enforced
         // at least on user builds. Perhaps allow test builds to use low confidence matches,
@@ -2080,14 +2082,29 @@ public class EuiccController extends IEuiccController.Stub {
                 CarrierResolver.getCarrierIdFromIdentifier(
                         mContext, subscription.getCarrierIdentifier(), true /* return parent */);
 
+        Log.i(TAG, "Parent CarrierId from CarrierIdentifier=" + parentCarrierId);
+
+        if (parentCarrierId == TelephonyManager.UNKNOWN_CARRIER_ID) {
+            Log.i(TAG, "Cannot gain CarrierId-based Privileges on UNKNOWN_CARRIER_ID.");
+            return false;
+        }
+
         for (Phone phone : PhoneFactory.getPhones()) {
             if (phone.getCarrierId() == parentCarrierId) {
                 CarrierPrivilegesTracker cpt = phone.getCarrierPrivilegesTracker();
                 if (cpt != null
                         && TelephonyManager.CARRIER_PRIVILEGE_STATUS_HAS_ACCESS
                                 == cpt.getCarrierPrivilegeStatusForPackage(callingPackage)) {
+                    Log.i(TAG, "isPrivilegedFromCarrierIdentifier=true for package="
+                            + callingPackage + ", phoneId=" + phone.getPhoneId());
                     return true;
+                } else {
+                    Log.e(TAG, "CarrierIds Matched but Requesting Package Lacks Carrier Privs"
+                            + " phoneId=" + phone.getPhoneId());
                 }
+            } else  {
+                Log.i(TAG, "Download not privileged from CarrierId=" + phone.getCarrierId()
+                        + " phoneId=" + phone.getPhoneId());
             }
         }
 
@@ -2266,7 +2283,7 @@ public class EuiccController extends IEuiccController.Stub {
 
     // Does the same thing as callerCanManageDevicePolicyManagedSubscriptions
     //but restores the calling identity before checking permissions.
-    private boolean callerCanManageDevicePolicyManagedSubscriptions(String callingPackage,
+    protected boolean callerCanManageDevicePolicyManagedSubscriptions(String callingPackage,
       long callingToken) {
         long previousCallingIdentity = Binder.clearCallingIdentity();
         try {

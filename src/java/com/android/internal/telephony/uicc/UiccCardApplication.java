@@ -39,6 +39,7 @@ import com.android.telephony.Rlog;
 
 import java.io.FileDescriptor;
 import java.io.PrintWriter;
+import java.util.Objects;
 
 /**
  * @hide
@@ -69,7 +70,7 @@ public class UiccCardApplication {
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private final Object  mLock = new Object();
-    private UiccProfile   mUiccProfile; //parent
+    private final UiccProfile   mUiccProfile; //parent
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private AppState      mAppState;
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
@@ -114,7 +115,7 @@ public class UiccCardApplication {
             @NonNull IccCardApplicationStatus as, @NonNull Context c, @NonNull CommandsInterface ci,
             @NonNull FeatureFlags flags) {
         mFeatureFlags = flags;
-        mUiccProfile = uiccProfile;
+        mUiccProfile = Objects.requireNonNull(uiccProfile, "uiccProfile must not be null");
         mAppState = as.app_state;
         mAppType = as.app_type;
         mAuthContext = getAuthContext(mAppType);
@@ -182,14 +183,21 @@ public class UiccCardApplication {
                 //as it might have failed in earlier attempt.
                 if (mAppState == AppState.APPSTATE_READY) {
                     queryFdn();
-                    queryPin1State();
                 }
                 notifyPinLockedRegistrantsIfNeeded(null);
                 notifyReadyRegistrantsIfNeeded(null);
                 notifyDetectedRegistrantsIfNeeded(null);
-            } else {
-                if (mPin1State != oldPin1State)
-                    queryPin1State();
+            }
+
+            // Query PIN1 state if:
+            // 1. App state transitioned to READY (to ensure we have the latest PIN state
+            //    when app is ready)
+            // 2. Or PIN1 state itself changed (to keep our state up-to-date)
+            boolean appTransitionedToReady = (mAppState != oldAppState
+                    && mAppState == AppState.APPSTATE_READY);
+            boolean pin1StateChanged = (mPin1State != oldPin1State);
+            if (appTransitionedToReady || pin1StateChanged) {
+                queryPin1State();
             }
         }
     }
@@ -693,12 +701,16 @@ public class UiccCardApplication {
 
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     public PinState getPin1State() {
+        boolean pin1Replaced;
+        PinState pin1State;
         synchronized (mLock) {
-            if (mPin1Replaced) {
-                return mUiccProfile.getUniversalPinState();
-            }
-            return mPin1State;
+            pin1Replaced = mPin1Replaced;
+            pin1State = mPin1State;
         }
+        if (pin1Replaced) {
+            return mUiccProfile.getUniversalPinState();
+        }
+        return pin1State;
     }
 
     @UnsupportedAppUsage
@@ -807,15 +819,22 @@ public class UiccCardApplication {
      *         false for ICC locked disabled
      */
     public boolean getIccLockEnabled() {
+        if (mFeatureFlags.usePinStateForGetIccLockEnabled()) {
+            PinState pinState = getPin1State();
+
+            // Fallback to mIccLockEnabled if the PinState is unknown (e.g., on legacy RILs).
+            if (pinState == null || pinState == PinState.PINSTATE_UNKNOWN) {
+                return mIccLockEnabled;
+            }
+
+            // The ICC Lock is considered enabled if PIN1 is enabled, blocked,
+            // or permanently blocked.
+            return pinState == PinState.PINSTATE_ENABLED_NOT_VERIFIED
+                   || pinState == PinState.PINSTATE_ENABLED_VERIFIED
+                   || pinState == PinState.PINSTATE_ENABLED_BLOCKED
+                   || pinState == PinState.PINSTATE_ENABLED_PERM_BLOCKED;
+        }
         return mIccLockEnabled;
-        /* STOPSHIP: Remove line above and all code associated with setting
-           mIccLockEanbled once all RIL correctly sends the pin1 state.
-        // Use getPin1State to take into account pin1Replaced flag
-        PinState pinState = getPin1State();
-        return pinState == PinState.PINSTATE_ENABLED_NOT_VERIFIED ||
-               pinState == PinState.PINSTATE_ENABLED_VERIFIED ||
-               pinState == PinState.PINSTATE_ENABLED_BLOCKED ||
-               pinState == PinState.PINSTATE_ENABLED_PERM_BLOCKED;*/
      }
 
     /**

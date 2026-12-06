@@ -86,6 +86,9 @@ public class SmsDispatchersController extends Handler {
     private static final String TAG = "SmsDispatchersController";
     private static final boolean VDBG = false; // STOPSHIP if true
     private static final boolean ENABLE_CDMA_DISPATCHER = true; // see b/388540508
+    private static final int PDU_MTI_MASK = 0x03;
+    private static final int PDU_MTI_SMS_SUBMIT = 0x01;
+    private static final int PDU_MTI_SMS_COMMAND = 0x02;
 
     /** Radio is ON */
     private static final int EVENT_RADIO_ON = 11;
@@ -1953,7 +1956,7 @@ public class SmsDispatchersController extends Handler {
             // Send P2P SMS using carrier roaming NB IOT NTN
             DatagramDispatcher.getInstance().sendSms(pendingRequest);
             return;
-        } else if (SatelliteController.getInstance().isInCarrierRoamingNbIotNtn()) {
+        } else if (SatelliteController.getInstance().isInCarrierRoamingNbIotNtn(mPhone)) {
             Rlog.d(TAG, "Block SMS in carrier roaming NB IOT NTN mode.");
             // Block SMS in satellite mode if P2P SMS is not supported.
             triggerSentIntentForFailure(pendingRequest.sentIntents);
@@ -2124,7 +2127,7 @@ public class SmsDispatchersController extends Handler {
             // Send multipart P2P SMS using carrier roaming NB IOT NTN
             DatagramDispatcher.getInstance().sendSms(pendingRequest);
             return;
-        } else if (SatelliteController.getInstance().isInCarrierRoamingNbIotNtn()) {
+        } else if (SatelliteController.getInstance().isInCarrierRoamingNbIotNtn(mPhone)) {
             Rlog.d(TAG, "Block SMS in carrier roaming NB IOT NTN mode.");
             // Block SMS in satellite mode if P2P SMS is not supported.
             triggerSentIntentForFailure(pendingRequest.sentIntents);
@@ -2374,9 +2377,27 @@ public class SmsDispatchersController extends Handler {
      *
      * @return The new value of the message reference.
      */
-    public int incrementMessageReference() {
+    public synchronized int incrementMessageReference() {
         mMessageRef = (mMessageRef + 1) % 256;
         return mMessageRef;
+    }
+
+    /**
+     * Returns the SMS Dispatcher for CS domain.
+     */
+    public SMSDispatcher getGsmDispatcher() {
+        return mGsmDispatcher;
+    }
+
+    /**
+     * Returns true if 3GPP format is used for MO SMS and the PDU is a SUBMIT or COMMAND.
+     */
+    public boolean is3gppFormatAndSmsSubmitOrCommandPdu(byte[] pdu) {
+        if (isCdmaMo() || pdu == null || pdu.length <= 1) {
+            return false;
+        }
+        return (pdu[0] & PDU_MTI_MASK) == PDU_MTI_SMS_SUBMIT
+                || (pdu[0] & PDU_MTI_MASK) == PDU_MTI_SMS_COMMAND;
     }
 
     public interface SmsInjectionCallback {

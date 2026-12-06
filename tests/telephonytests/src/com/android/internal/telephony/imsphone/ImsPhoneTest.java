@@ -73,6 +73,8 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Message;
 import android.os.PersistableBundle;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.sysprop.TelephonyProperties;
 import android.telecom.VideoProfile;
 import android.telephony.CarrierConfigManager;
@@ -80,6 +82,7 @@ import android.telephony.ParsedPhoneNumber;
 import android.telephony.PhoneNumberManager;
 import android.telephony.ServiceState;
 import android.telephony.SubscriptionInfo;
+import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.telephony.ims.ImsReasonInfo;
 import android.telephony.ims.ImsRegistrationAttributes;
@@ -100,11 +103,13 @@ import com.android.internal.telephony.CommandsInterface;
 import com.android.internal.telephony.Connection;
 import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConstants;
+import com.android.internal.telephony.PhoneInternalInterface;
 import com.android.internal.telephony.PhoneNotifier;
 import com.android.internal.telephony.TelephonyIntents;
 import com.android.internal.telephony.TelephonyTest;
 import com.android.internal.telephony.domainselection.DomainSelectionResolver;
 import com.android.internal.telephony.flags.FeatureFlags;
+import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.gsm.SuppServiceNotification;
 import com.android.internal.telephony.imsphone.ImsPhone.SS;
 import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
@@ -112,6 +117,7 @@ import com.android.internal.telephony.subscription.SubscriptionInfoInternal;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Ignore;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -125,6 +131,8 @@ import java.util.function.Consumer;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public class ImsPhoneTest extends TelephonyTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     // Mocked classes
     private ImsPhoneCall mForegroundCall;
     private ImsPhoneCall mBackgroundCall;
@@ -358,6 +366,54 @@ public class ImsPhoneTest extends TelephonyTest {
 
     @Test
     @SmallTest
+    public void testIsInCallMmiCode() {
+        assertTrue(Phone.isInCallMmiCode("0"));
+        assertFalse(Phone.isInCallMmiCode("00"));
+
+        assertTrue(Phone.isInCallMmiCode("1"));
+        assertTrue(Phone.isInCallMmiCode("10"));
+        assertFalse(Phone.isInCallMmiCode("100"));
+
+        assertTrue(Phone.isInCallMmiCode("2"));
+        assertTrue(Phone.isInCallMmiCode("20"));
+        assertFalse(Phone.isInCallMmiCode("200"));
+
+        assertTrue(Phone.isInCallMmiCode("3"));
+        assertFalse(Phone.isInCallMmiCode("30"));
+
+        assertTrue(Phone.isInCallMmiCode("4"));
+        assertFalse(Phone.isInCallMmiCode("40"));
+
+        assertTrue(Phone.isInCallMmiCode("5"));
+        assertFalse(Phone.isInCallMmiCode("50"));
+
+        assertFalse(Phone.isInCallMmiCode("123456"));
+    }
+
+    @Test
+    @SmallTest
+    public void testDialInternal_inCallMmiDuringEmergencyCall_ignoresMmi()
+            throws Exception {
+        doReturn(true).when(mFeatureFlags).ignoreIncallMmiForEmergency();
+        doReturn(true).when(mTelecomManager).isInEmergencyCall();
+        doReturn(true).when(mImsCT).isInEmergencyCall();
+
+        doReturn(Call.State.ACTIVE).when(mForegroundCall).getState();
+
+        PhoneInternalInterface.DialArgs dialArgs = new PhoneInternalInterface.DialArgs.Builder()
+                .setIsEmergency(false)
+                .build();
+
+        Connection connection = mImsPhoneUT.dial("1", dialArgs);
+
+        org.junit.Assert.assertNull(connection);
+        verify(mImsCT, never()).dial(anyString(), any(ImsPhone.ImsDialArgs.class));
+        verify(mImsCT, never()).acceptCall(anyInt());
+        verify(mImsCT, never()).hangup(any(ImsPhoneCall.class));
+    }
+
+    @Test
+    @SmallTest
     public void testDispose() {
         // add MMI to verify that dispose removes it
         mImsPhoneUT.sendUssdResponse("1234");
@@ -391,11 +447,11 @@ public class ImsPhoneTest extends TelephonyTest {
         assertEquals(true, mImsPhoneUT.canConference());
         verify(mImsCT, times(2)).canConference();
 
-        doNothing().when(mImsCT).checkForDialIssues();
+        doNothing().when(mImsCT).checkForDialIssues(anyBoolean());
         assertEquals(true, mImsPhoneUT.canDial());
-        doThrow(CallStateException.class).when(mImsCT).checkForDialIssues();
+        doThrow(CallStateException.class).when(mImsCT).checkForDialIssues(anyBoolean());
         assertEquals(false, mImsPhoneUT.canDial());
-        verify(mImsCT, times(2)).checkForDialIssues();
+        verify(mImsCT, times(2)).checkForDialIssues(anyBoolean());
 
         mImsPhoneUT.conference();
         verify(mImsCT).conference();
@@ -1193,6 +1249,16 @@ public class ImsPhoneTest extends TelephonyTest {
 
         verify(mSubscriptionManagerService, never()).setNumberFromIms(anyInt(), anyString());
 
+        clearInvocations(mSubscriptionManagerService);
+
+        // 5. Malformed phone number (sip:@) : not set.
+        associatedUris = new Uri[] {
+                Uri.parse("sip:@")
+        };
+        mImsPhoneUT.setPhoneNumberForSourceIms(associatedUris);
+
+        verify(mSubscriptionManagerService, never()).setNumberFromIms(anyInt(), anyString());
+
         // Clean up
         mContextFixture.addCallingOrSelfPermission("");
     }
@@ -1605,9 +1671,6 @@ public class ImsPhoneTest extends TelephonyTest {
     @Test
     @SmallTest
     public void testUpdateImsRegistrationInfoWithRatSuggestedAction() {
-        doReturn(true).when(mFeatureFlags)
-                .addRatRelatedSuggestedActionToImsRegistration();
-
         mSimulatedCommands.updateImsRegistrationInfo(0, 0, 0, 0, null);
 
         int[] regInfo = mSimulatedCommands.getImsRegistrationInfo();
@@ -1707,6 +1770,34 @@ public class ImsPhoneTest extends TelephonyTest {
                 && regInfo[1] == REGISTRATION_TECH_LTE
                 && regInfo[2] == SUGGESTED_ACTION_NONE
                 && regInfo[4] == testThrottleTimeSec);
+    }
+
+    @Test
+    @SmallTest
+    @EnableFlags(Flags.FLAG_RESET_IMS_REGISTRATION_ON_INVALID_SUBID)
+    public void testResetImsRegistrationStateInvalidSubId() {
+        // Initial setup: Registered
+        RegistrationManager.RegistrationCallback registrationCallback =
+                mImsPhoneUT.getImsMmTelRegistrationCallback();
+        ImsRegistrationAttributes attr = new ImsRegistrationAttributes.Builder(
+                REGISTRATION_TECH_LTE).build();
+        registrationCallback.onRegistered(attr);
+        mImsPhoneUT.updateImsRegistrationInfo(IMS_MMTEL_CAPABILITY_VOICE);
+
+        int[] regInfo = mSimulatedCommands.getImsRegistrationInfo();
+        assertEquals(RegistrationManager.REGISTRATION_STATE_REGISTERED, regInfo[0]);
+
+        // Simulate invalid subId
+        doReturn(SubscriptionManager.INVALID_SUBSCRIPTION_ID).when(mPhone).getSubId();
+
+        mImsPhoneUT.resetImsRegistrationState();
+
+        // Verify RIL is notified of deregistration
+        regInfo = mSimulatedCommands.getImsRegistrationInfo();
+        assertEquals(RegistrationManager.REGISTRATION_STATE_NOT_REGISTERED, regInfo[0]);
+
+        // Verify ServiceStateTracker is notified to clear IMS registration
+        verify(mPhone).setImsRegistrationState(false);
     }
 
     @Test
@@ -1839,8 +1930,7 @@ public class ImsPhoneTest extends TelephonyTest {
     @SmallTest
     public void testHandleUssdRequestWithInCallMmiCode() throws Exception {
         doReturn(Call.State.INCOMING).when(mRingingCall).getState();
-        android.os.ResultReceiver mockCallback =
-                org.mockito.Mockito.mock(android.os.ResultReceiver.class);
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
         try {
             mImsPhoneUT.handleUssdRequest("2", mockCallback);
             fail("Expected CallStateException");
@@ -1849,6 +1939,33 @@ public class ImsPhoneTest extends TelephonyTest {
         }
         // It should NOT call acceptCall because wrappedCallback is not null
         verify(mImsCT, never()).acceptCall(anyInt());
+    }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestNonMmi() throws Exception {
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        boolean handled = mImsPhoneUT.handleUssdRequest("12345678", mockCallback);
+        assertTrue(handled);
+        // Verify it sent USSD_RETURN_FAILURE
+        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mockCallback).send(eq(TelephonyManager.USSD_RETURN_FAILURE), bundleCaptor.capture());
+        // Verify we didn't call dial
+        verify(mImsCT, never()).dial(anyString(), any(ImsPhone.ImsDialArgs.class));
+    }
+
+    @Test
+    @SmallTest
+    public void testHandleUssdRequestClir() throws Exception {
+        android.os.ResultReceiver mockCallback = mock(android.os.ResultReceiver.class);
+        // *31#12345678 is temporary mode CLIR
+        boolean handled = mImsPhoneUT.handleUssdRequest("*31#12345678", mockCallback);
+        assertTrue(handled);
+        // Verify it sent USSD_RETURN_FAILURE
+        ArgumentCaptor<Bundle> bundleCaptor = ArgumentCaptor.forClass(Bundle.class);
+        verify(mockCallback).send(eq(TelephonyManager.USSD_RETURN_FAILURE), bundleCaptor.capture());
+        // Verify we didn't call dial
+        verify(mImsCT, never()).dial(anyString(), any(ImsPhone.ImsDialArgs.class));
     }
 }
 

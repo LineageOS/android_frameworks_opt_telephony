@@ -29,9 +29,7 @@ import static com.android.internal.telephony.RILConstants.RIL_UNSOL_SIM_SMS_STOR
 
 import android.hardware.radio.messaging.IRadioMessagingIndication;
 import android.os.AsyncResult;
-import android.provider.DeviceConfig;
 import android.telephony.SmsMessage;
-import android.telephony.NetworkSecurityEvent;
 
 import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.IccUtils;
@@ -172,7 +170,12 @@ public class MessagingIndication extends IRadioMessagingIndication.Stub {
      */
     public void newSecureSms(int indicationType, byte[] pdu,
             android.hardware.radio.network.NetworkSecurityEvent event) {
-        if (!Flags.smsNetworkSecurityEvents()) {
+        boolean flagEnabled = Flags.smsNetworkSecurityEvents();
+        if (mRil.isLogOrTrace()) {
+            mRil.riljLog("MessagingIndication newSecureSms: flagEnabled=" + flagEnabled
+                    + " event=" + event);
+        }
+        if (!flagEnabled) {
             if (mRil.isLogOrTrace()) {
                 mRil.riljLog("newSecureSms: secure sms feature is disabled.");
             }

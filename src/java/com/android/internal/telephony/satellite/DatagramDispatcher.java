@@ -820,14 +820,9 @@ public class DatagramDispatcher extends Handler {
      * @param state Current satellite modem state.
      */
     public void onSatelliteModemStateChanged(@SatelliteManager.SatelliteModemState int state) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = state;
-            sendMessage(obtainMessage(EVENT_SATELLITE_MODEM_STATE_CHANGED, args));
-            return;
-        }
-
-        handleEventSatelliteModemStateChanged(state);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = state;
+        sendMessage(obtainMessage(EVENT_SATELLITE_MODEM_STATE_CHANGED, args));
     }
 
     private void handleEventSatelliteModemStateChanged(
@@ -1306,16 +1301,17 @@ public class DatagramDispatcher extends Handler {
                     SatelliteManager.SATELLITE_DATAGRAM_TRANSFER_STATE_SEND_SUCCESS,
                     getPendingMessagesCount(), SATELLITE_RESULT_SUCCESS);
             reportSendSmsCompleted(pendingSms, SATELLITE_RESULT_SUCCESS);
-            if (datagramType == DATAGRAM_TYPE_CHECK_PENDING_INCOMING_SMS) {
-                startMtSmsPollingThrottle();
-                mShouldPollMtSms.set(false);
-            }
         } else {
             // Update send status
             mDatagramController.updateSendStatus(subId, datagramType,
                     SatelliteManager.SATELLITE_DATAGRAM_TRANSFER_STATE_SEND_FAILED,
                     getPendingMessagesCount(), SATELLITE_RESULT_NETWORK_ERROR);
             reportSendSmsCompleted(pendingSms, SATELLITE_RESULT_NETWORK_ERROR);
+        }
+
+        if (datagramType == DATAGRAM_TYPE_CHECK_PENDING_INCOMING_SMS) {
+            startMtSmsPollingThrottle();
+            mShouldPollMtSms.set(false);
         }
 
         if (getPendingMessagesCount() > 0) {

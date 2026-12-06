@@ -175,6 +175,7 @@ public class SatelliteSessionControllerTest extends TelephonyTest {
                 mMockSessionMetricsStats);
         when(mMockSessionMetricsStats.addCountOfAutoExitDueToTnNetwork()).thenReturn(
                 mMockSessionMetricsStats);
+        when(mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()).thenReturn(true);
         when(mFeatureFlags.satelliteSuspend()).thenReturn(true);
         mSatelliteModemInterface = new TestSatelliteModemInterface(
                 mContext, mMockSatelliteController, Looper.myLooper(), mFeatureFlags);
@@ -2259,6 +2260,7 @@ public class SatelliteSessionControllerTest extends TelephonyTest {
 
     @Test
     public void testTransitionToIdleStateWhenSuspendIsNotAllowed() {
+        when(mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()).thenReturn(true);
         when(mFeatureFlags.satelliteSuspend()).thenReturn(true);
         when(mContext.getResources().getBoolean(
                 R.bool.config_satellite_allow_suspend_during_satellite_session))
@@ -2353,17 +2355,203 @@ public class SatelliteSessionControllerTest extends TelephonyTest {
 
     @Test
     public void testSuspensionStateTransitionsSuspendFailed() {
-
         assertNotNull(mTestSatelliteSessionController);
         assertEquals(STATE_POWER_OFF, mTestSatelliteSessionController.getCurrentStateName());
 
-        //1. Transition to SuspensionState with suspend cellular modem failed.
+        // 1. Transition to SuspensionState with suspend cellular modem failed.
         mSatelliteModemInterface.setErrorCode(SATELLITE_RESULT_ERROR);
         powerOnSatelliteModem();
 
-        //2. Transition directly to IDLE State without resuming since suspend failed.
+        // Verify we are still in SuspensionState (waiting for retry)
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getSuspendCount());
+        assertEquals(0, mSatelliteModemInterface.getResumeCount());
+
+        // 2. Move time forward to trigger 1st retry. It should fail again and stay in SUSPENSION.
+        moveTimeForward(4000);
+        processAllMessages();
+
+        assertEquals(2, mSatelliteModemInterface.getSuspendCount());
+        assertEquals(0, mSatelliteModemInterface.getResumeCount());
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+
+        // 3. Move time forward to trigger 2nd retry. It should fail again and transition to IDLE.
+        moveTimeForward(4000);
+        processAllMessages();
+
+        assertEquals(3, mSatelliteModemInterface.getSuspendCount());
         assertEquals(0, mSatelliteModemInterface.getResumeCount());
         assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+    }
+
+    @Test
+    public void testSuspensionStateTransitionsSuspendFailedRetrySuccess() {
+        assertNotNull(mTestSatelliteSessionController);
+        assertEquals(STATE_POWER_OFF, mTestSatelliteSessionController.getCurrentStateName());
+
+        // 1. Transition to SuspensionState with suspend cellular modem failed.
+        mSatelliteModemInterface.setErrorCode(SATELLITE_RESULT_ERROR);
+        powerOnSatelliteModem();
+
+        // Verify we are in SuspensionState (waiting for retry)
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getSuspendCount());
+
+        // 2. Set next suspend to succeed.
+        mSatelliteModemInterface.setErrorCode(SATELLITE_RESULT_SUCCESS);
+
+        // 3. Move time forward to trigger retry.
+        moveTimeForward(4000);
+        processAllMessages();
+
+        // Verify retry was triggered and succeeded.
+        assertEquals(2, mSatelliteModemInterface.getSuspendCount());
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+
+        mLocationRequestCount++;
+        verify(mLocationManager, times(mLocationRequestCount)).getCurrentLocation(
+                eq(LocationManager.GPS_PROVIDER),
+                mCancellationSignalCaptor.capture(),
+                any(Executor.class),
+                mLocationConsumerCaptor.capture());
+
+        // Simulate successful location fetch to transition to IDLE.
+        mLocationConsumerCaptor.getValue().accept(mLocation);
+        processAllMessages();
+
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getResumeCount());
+    }
+
+    @Test
+    public void testSuspensionStateTransitionsSuspendFailedRetry1FailedRetry2Success() {
+        assertNotNull(mTestSatelliteSessionController);
+        assertEquals(STATE_POWER_OFF, mTestSatelliteSessionController.getCurrentStateName());
+
+        // 1. Transition to SuspensionState with suspend cellular modem failed.
+        mSatelliteModemInterface.setErrorCode(SATELLITE_RESULT_ERROR);
+        powerOnSatelliteModem();
+
+        // Verify we are in SuspensionState (waiting for retry)
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getSuspendCount());
+
+        // 2. Keep suspend failing for the 1st retry.
+        mSatelliteModemInterface.setErrorCode(SATELLITE_RESULT_ERROR);
+
+        // 3. Move time forward to trigger 1st retry.
+        moveTimeForward(4000);
+        processAllMessages();
+
+        // Verify 1st retry was triggered and failed.
+        assertEquals(2, mSatelliteModemInterface.getSuspendCount());
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+
+        // 4. Set next suspend to succeed for the 2nd retry.
+        mSatelliteModemInterface.setErrorCode(SATELLITE_RESULT_SUCCESS);
+
+        // 5. Move time forward to trigger 2nd retry.
+        moveTimeForward(4000);
+        processAllMessages();
+
+        // Verify 2nd retry was triggered and succeeded.
+        assertEquals(3, mSatelliteModemInterface.getSuspendCount());
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+
+        mLocationRequestCount++;
+        verify(mLocationManager, times(mLocationRequestCount)).getCurrentLocation(
+                eq(LocationManager.GPS_PROVIDER),
+                mCancellationSignalCaptor.capture(),
+                any(Executor.class),
+                mLocationConsumerCaptor.capture());
+
+        // Simulate successful location fetch to transition to IDLE.
+        mLocationConsumerCaptor.getValue().accept(mLocation);
+        processAllMessages();
+
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getResumeCount());
+    }
+
+    @Test
+    public void testSuspensionStateTransitionsSuspendTimeoutRetry() {
+        assertNotNull(mTestSatelliteSessionController);
+        assertEquals(STATE_POWER_OFF, mTestSatelliteSessionController.getCurrentStateName());
+
+        // 1. Set modem to timeout on suspend request.
+        mSatelliteModemInterface.setShouldTimeout(true);
+        powerOnSatelliteModem();
+
+        // Verify we are in SuspensionState.
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getSuspendCount());
+
+        // 2. Move time forward to trigger timeout (200ms).
+        moveTimeForward(TEST_SATELLITE_TIMEOUT_MILLIS);
+        processAllMessages();
+
+        // After timeout, we should still be in SuspensionState, and retry should be scheduled.
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getSuspendCount());
+
+        // 3. Allow the retry to succeed.
+        mSatelliteModemInterface.setShouldTimeout(false);
+        mSatelliteModemInterface.setErrorCode(SATELLITE_RESULT_SUCCESS);
+
+        // 4. Move time forward to trigger retry (4000ms).
+        moveTimeForward(4000);
+        processAllMessages();
+
+        // Verify retry triggered and succeeded.
+        assertEquals(2, mSatelliteModemInterface.getSuspendCount());
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+
+        mLocationRequestCount++;
+        verify(mLocationManager, times(mLocationRequestCount)).getCurrentLocation(
+                eq(LocationManager.GPS_PROVIDER),
+                mCancellationSignalCaptor.capture(),
+                any(Executor.class),
+                mLocationConsumerCaptor.capture());
+
+        // Simulate successful location fetch.
+        mLocationConsumerCaptor.getValue().accept(mLocation);
+        processAllMessages();
+
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getResumeCount());
+    }
+
+    @Test
+    public void testSuspensionStateTransitionsSuspendFailedRetryCancelled() {
+        assertNotNull(mTestSatelliteSessionController);
+        assertEquals(STATE_POWER_OFF, mTestSatelliteSessionController.getCurrentStateName());
+
+        // 1. Transition to SuspensionState with suspend failed.
+        mSatelliteModemInterface.setErrorCode(SATELLITE_RESULT_ERROR);
+        powerOnSatelliteModem();
+
+        // Verify we are in SuspensionState (waiting for retry)
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+        assertEquals(1, mSatelliteModemInterface.getSuspendCount());
+
+        // 2. Trigger user activity which should cancel retry and trigger resume.
+        mTestSatelliteSessionController.onDatagramTransferStateChanged(
+                SATELLITE_DATAGRAM_TRANSFER_STATE_SENDING, SATELLITE_DATAGRAM_TRANSFER_STATE_IDLE,
+                DATAGRAM_TYPE_UNKNOWN);
+        processAllMessages();
+
+        // Resume should be called.
+        assertEquals(1, mSatelliteModemInterface.getResumeCount());
+
+        // 3. Move time forward past the 4-second retry delay.
+        moveTimeForward(4000);
+        processAllMessages();
+
+        // Verify that retry was NOT triggered (suspend count is still 1).
+        assertEquals(1, mSatelliteModemInterface.getSuspendCount());
+
+        // The state should have transitioned to TRANSFERRING.
+        assertEquals(STATE_TRANSFERRING, mTestSatelliteSessionController.getCurrentStateName());
     }
 
     @Test
@@ -2445,17 +2633,14 @@ public class SatelliteSessionControllerTest extends TelephonyTest {
         processAllMessages();
 
         // After exiting suspension, deferred events should be processed.
-        // IDLE -> SENDING -> TRANSFERRING
-        // TRANSFERRING -> IDLE -> LISTENING
-        // LISTENING -> RECEIVING -> TRANSFERRING
+        // With deferred IdleState exit, the transitions are consolidated:
+        // IDLE -> TRANSFERRING (deferred events are processed during the wait and consolidated)
         // Final state should be TRANSFERRING.
-        assertEquals(4, mTestSatelliteModemStateCallback.getNumberOfModemStates());
+        assertEquals(2, mTestSatelliteModemStateCallback.getNumberOfModemStates());
         assertEquals(SatelliteManager.SATELLITE_MODEM_STATE_IDLE,
                 mTestSatelliteModemStateCallback.getModemState(0));
         assertEquals(SatelliteManager.SATELLITE_MODEM_STATE_DATAGRAM_TRANSFERRING,
                 mTestSatelliteModemStateCallback.getModemState(1));
-        assertEquals(SatelliteManager.SATELLITE_MODEM_STATE_LISTENING,
-                mTestSatelliteModemStateCallback.getModemState(2));
         assertEquals(STATE_TRANSFERRING, mTestSatelliteSessionController.getCurrentStateName());
     }
 
@@ -2546,6 +2731,169 @@ public class SatelliteSessionControllerTest extends TelephonyTest {
         assertEquals(3, mSatelliteModemInterface.getResumeCount());
         assertSuccessfulModemStateChangedCallback(
                 mTestSatelliteModemStateCallback, SatelliteManager.SATELLITE_MODEM_STATE_IDLE);
+    }
+
+    @Test
+    public void testTransitionFromIdleToSuspensionDeferredUntilTnScanDisabled() {
+        when(mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()).thenReturn(true);
+        when(mFeatureFlags.satelliteSuspend()).thenReturn(true);
+        when(mContext.getResources().getBoolean(
+                R.bool.config_satellite_allow_suspend_during_satellite_session))
+                .thenReturn(true);
+        when(mContext.getResources().getBoolean(
+                R.bool.config_satellite_allow_tn_scanning_during_satellite_session))
+                .thenReturn(true);
+
+        // Go to IDLE state
+        moveToIdleState();
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+
+        // Enable manual response for TN scan disable
+        mSatelliteModemInterface.setManualEnableCellularModemResponse(true);
+
+        // Trigger periodic suspend timer expiry
+        mTestSatelliteSessionController.triggerPeriodicSuspendTimerExpiredEvent();
+        processAllMessages();
+
+        // We should STILL be in IDLE state because we are waiting for TN scan disable response
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+        // 1 from initial transition to IDLE
+        assertEquals(1, mSatelliteModemInterface.getSuspendCount());
+
+        // Trigger the TN scan disable response
+        mSatelliteModemInterface.triggerEnableCellularModemResponse();
+        processAllMessages();
+
+        // Now we should have transitioned to SuspensionState
+        assertSuccessfulModemStateChangedCallback(mTestSatelliteModemStateCallback,
+                SatelliteManager.SATELLITE_MODEM_STATE_SUSPENSION);
+        assertEquals(2, mSatelliteModemInterface.getSuspendCount());
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+
+        mLocationRequestCount++;
+        verify(mLocationManager, times(mLocationRequestCount)).getCurrentLocation(
+                eq(LocationManager.GPS_PROVIDER),
+                mCancellationSignalCaptor.capture(),
+                any(Executor.class),
+                mLocationConsumerCaptor.capture());
+    }
+
+    @Test
+    public void testDeferredHighPriorityTransitionNotOverwrittenByOtherEvents() throws Exception {
+        when(mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()).thenReturn(true);
+        when(mFeatureFlags.satelliteSuspend()).thenReturn(true);
+        when(mContext.getResources().getBoolean(
+                R.bool.config_satellite_allow_suspend_during_satellite_session))
+                .thenReturn(true);
+        when(mContext.getResources().getBoolean(
+                R.bool.config_satellite_allow_tn_scanning_during_satellite_session))
+                .thenReturn(true);
+
+        // Go to IDLE state
+        moveToIdleState();
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+
+        // Enable manual response for TN scan disable
+        mSatelliteModemInterface.setManualEnableCellularModemResponse(true);
+
+        // Manually trigger a deferral of a high-priority state (PowerOffState)
+        // Since PowerOffState transitions are immediate in IdleState, we use reflection to set it
+        // as if it was deferred by some high-priority event that honors deferral.
+        java.lang.reflect.Field idleStateField =
+                SatelliteSessionController.class.getDeclaredField("mIdleState");
+        idleStateField.setAccessible(true);
+        Object idleState = idleStateField.get(mTestSatelliteSessionController);
+
+        Class<?> idleStateClass = Class.forName(
+                "com.android.internal.telephony.satellite.SatelliteSessionController$IdleState");
+        java.lang.reflect.Field deferredTargetStateField =
+                idleStateClass.getDeclaredField("mDeferredTargetState");
+        deferredTargetStateField.setAccessible(true);
+
+        java.lang.reflect.Field powerOffStateField =
+                SatelliteSessionController.class.getDeclaredField("mPowerOffState");
+        powerOffStateField.setAccessible(true);
+        Object powerOffState = powerOffStateField.get(mTestSatelliteSessionController);
+
+        deferredTargetStateField.set(idleState, powerOffState);
+
+        // Trigger periodic suspend timer expiry (a lower-priority event
+        // that normally defers to SuspensionState)
+        mTestSatelliteSessionController.triggerPeriodicSuspendTimerExpiredEvent();
+        processAllMessages();
+
+        // Verify the deferred state was NOT overwritten by SuspensionState
+        Object currentDeferredState = deferredTargetStateField.get(idleState);
+        assertEquals("High-priority PowerOffState should not be overwritten by SuspensionState",
+                powerOffState, currentDeferredState);
+    }
+
+    @Test
+    public void testDeferredTransitionDisabledByFeatureFlag() {
+        when(mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()).thenReturn(false);
+        when(mFeatureFlags.satelliteSuspend()).thenReturn(true);
+        when(mContext.getResources().getBoolean(
+                R.bool.config_satellite_allow_suspend_during_satellite_session))
+                .thenReturn(true);
+        when(mContext.getResources().getBoolean(
+                R.bool.config_satellite_allow_tn_scanning_during_satellite_session))
+                .thenReturn(true);
+
+        // Go to IDLE state
+        moveToIdleState();
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+
+        // Enable manual response for TN scan disable
+        mSatelliteModemInterface.setManualEnableCellularModemResponse(true);
+
+        // Trigger periodic suspend timer expiry -> normally triggers deferred transition
+        mTestSatelliteSessionController.triggerPeriodicSuspendTimerExpiredEvent();
+        processAllMessages();
+
+        // Since the flag is disabled, it should transition to SuspensionState immediately
+        // without waiting for the cellular modem scan disable response.
+        assertEquals(STATE_SUSPENSION, mTestSatelliteSessionController.getCurrentStateName());
+    }
+
+    @Test
+    public void testHighPriorityTransitionInterruptsDeferredTransition() {
+        when(mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()).thenReturn(true);
+        when(mFeatureFlags.satelliteSuspend()).thenReturn(true);
+        when(mContext.getResources().getBoolean(
+                R.bool.config_satellite_allow_suspend_during_satellite_session))
+                .thenReturn(true);
+        when(mContext.getResources().getBoolean(
+                R.bool.config_satellite_allow_tn_scanning_during_satellite_session))
+                .thenReturn(true);
+
+        // Go to IDLE state
+        moveToIdleState();
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+
+        // Enable manual response for TN scan disable
+        mSatelliteModemInterface.setManualEnableCellularModemResponse(true);
+
+        // Trigger periodic suspend timer expiry -> triggers deferred transition to SuspensionState
+        mTestSatelliteSessionController.triggerPeriodicSuspendTimerExpiredEvent();
+        processAllMessages();
+
+        // We should STILL be in IDLE state because we are waiting for TN scan disable response
+        assertEquals(STATE_IDLE, mTestSatelliteSessionController.getCurrentStateName());
+
+        // Trigger high-priority transition: satellite disabled (off)
+        mTestSatelliteSessionController.onSatelliteEnabledStateChanged(false);
+        processAllMessages();
+
+        // We should transition to PowerOffState immediately, even though TN scan disable
+        // response is not received yet
+        assertEquals(STATE_POWER_OFF, mTestSatelliteSessionController.getCurrentStateName());
+
+        // Trigger the TN scan disable response (which was for the deferred transition)
+        mSatelliteModemInterface.triggerEnableCellularModemResponse();
+        processAllMessages();
+
+        // We should still be in PowerOffState
+        assertEquals(STATE_POWER_OFF, mTestSatelliteSessionController.getCurrentStateName());
     }
 
     private void setUserInactivityStart() {
@@ -2747,8 +3095,11 @@ public class SatelliteSessionControllerTest extends TelephonyTest {
         private final AtomicInteger mListeningDisabledCount = new AtomicInteger(0);
         private final AtomicInteger mResumeCount = new AtomicInteger(0);
         private final AtomicInteger mSuspendCount = new AtomicInteger(0);
+        private Message mEnableCellularModemOnCompleted = null;
+        private boolean mManualEnableCellularModemResponse = false;
         @SatelliteManager.SatelliteResult
         private int mErrorCode = SatelliteManager.SATELLITE_RESULT_SUCCESS;
+        private boolean mShouldTimeout = false;
 
         TestSatelliteModemInterface(@NonNull Context context,
                 SatelliteController satelliteController, @NonNull Looper looper,
@@ -2782,16 +3133,35 @@ public class SatelliteSessionControllerTest extends TelephonyTest {
             } else {
                 mResumeCount.incrementAndGet();
             }
-            if (message != null) {
+            if (message != null && !mShouldTimeout) {
                 sendMessageWithResult(message, null, mErrorCode);
             }
+        }
+
+        void setShouldTimeout(boolean shouldTimeout) {
+            mShouldTimeout = shouldTimeout;
         }
 
         @Override
         public void enableCellularModemWhileSatelliteModeIsOn(boolean enabled,
                 @Nullable Message message) {
-            if (message != null) {
-                sendMessageWithResult(message, null, mErrorCode);
+            if (mManualEnableCellularModemResponse) {
+                mEnableCellularModemOnCompleted = message;
+            } else {
+                if (message != null) {
+                    sendMessageWithResult(message, null, mErrorCode);
+                }
+            }
+        }
+
+        void setManualEnableCellularModemResponse(boolean manual) {
+            mManualEnableCellularModemResponse = manual;
+        }
+
+        void triggerEnableCellularModemResponse() {
+            if (mEnableCellularModemOnCompleted != null) {
+                sendMessageWithResult(mEnableCellularModemOnCompleted, null, mErrorCode);
+                mEnableCellularModemOnCompleted = null;
             }
         }
 

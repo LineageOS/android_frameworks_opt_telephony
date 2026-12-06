@@ -133,7 +133,7 @@ public class SatelliteSessionController extends StateMachine {
     private static final int EVENT_LISTENING_TIMER_TIMEOUT = 2;
     private static final int EVENT_SATELLITE_ENABLED_STATE_CHANGED = 3;
     private static final int EVENT_SATELLITE_MODEM_STATE_CHANGED = 4;
-    private static final int EVENT_DISABLE_CELLULAR_MODEM_WHILE_SATELLITE_MODE_IS_ON_DONE = 5;
+    private static final int EVENT_DISABLE_CELLULAR_MODEM_BEFORE_EXIT_IDLE_DONE = 5;
     protected static final int EVENT_NB_IOT_INACTIVITY_TIMER_TIMED_OUT = 6;
     private static final int EVENT_SATELLITE_ENABLEMENT_STARTED = 7;
     private static final int EVENT_SATELLITE_ENABLEMENT_FAILED = 8;
@@ -149,6 +149,11 @@ public class SatelliteSessionController extends StateMachine {
     private static final int EVENT_WAIT_FOR_CURRENT_LOCATION_TIMEOUT = 18;
     private static final int EVENT_WAIT_FOR_SUSPEND_SATELLITE_MODE_RESPONSE_TIMEOUT = 19;
     private static final int EVENT_WAIT_FOR_RESUME_SATELLITE_MODE_RESPONSE_TIMEOUT = 20;
+    private static final int CMD_RETRY_SUSPEND_SATELLITE_MODE = 21;
+    private static final int EVENT_WAIT_FOR_DISABLE_CELLULAR_MODEM_TIMEOUT = 22;
+    private static final long RETRY_SUSPEND_DELAY_MILLIS = TimeUnit.SECONDS.toMillis(4);
+    private static final int MAX_SUSPEND_RETRY_COUNT = 2;
+
 
 
     private static final long REBIND_INITIAL_DELAY = 2 * 1000; // 2 seconds
@@ -194,8 +199,8 @@ public class SatelliteSessionController extends StateMachine {
     private long mWaitTimeForSatelliteSuspendingResponse;
     protected long mSuspensionIntervalMillis;
     private boolean mIgnoreCellularServiceState = false;
-    private Boolean mIsConcurrentTnScanningSupportedForCtsTest = null;
-    private Boolean mIsTnScanningDuringSatelliteSessionAllowedForCtsTest = null;
+    private volatile Boolean mIsConcurrentTnScanningSupportedForCtsTest = null;
+    private volatile Boolean mIsTnScanningDuringSatelliteSessionAllowedForCtsTest = null;
     private final ConcurrentHashMap<IBinder, ISatelliteModemStateCallback> mListeners;
     @SatelliteManager.SatelliteModemState private int mCurrentState;
     @SatelliteManager.SatelliteModemState private int mPreviousState;
@@ -957,6 +962,8 @@ public class SatelliteSessionController extends StateMachine {
     }
 
     private class IdleState extends State {
+        private IState mDeferredTargetState = null;
+        private boolean mIsDisableTnScanRequestSent = false;
         @Override
         public void enter() {
             if (DBG) plogd("Entering IdleState");
@@ -997,10 +1004,6 @@ public class SatelliteSessionController extends StateMachine {
                 case EVENT_SATELLITE_ENABLED_STATE_CHANGED:
                     handleSatelliteEnabledStateChanged(!(boolean) msg.obj, "IdleState");
                     break;
-                case EVENT_DISABLE_CELLULAR_MODEM_WHILE_SATELLITE_MODE_IS_ON_DONE:
-                    handleEventDisableCellularModemWhileSatelliteModeIsOnDone(
-                        (AsyncResult) msg.obj);
-                    break;
                 case EVENT_SATELLITE_ENABLEMENT_STARTED:
                     handleSatelliteEnablementStarted((boolean) msg.obj);
                     break;
@@ -1031,7 +1034,13 @@ public class SatelliteSessionController extends StateMachine {
                     break;
                 case EVENT_PERIODIC_SUSPENSION_TIMER_EXPIRED:
                     plogd("IdleState: EVENT_PERIODIC_SUSPENSION_TIMER_EXPIRED received");
-                    transitionTo(mSuspensionState);
+                    deferTransitionIfNeeded(mSuspensionState);
+                    break;
+                case EVENT_DISABLE_CELLULAR_MODEM_BEFORE_EXIT_IDLE_DONE:
+                    handleDisableCellularModemBeforeExitIdleDone((AsyncResult) msg.obj);
+                    break;
+                case EVENT_WAIT_FOR_DISABLE_CELLULAR_MODEM_TIMEOUT:
+                    handleDisableCellularModemTimeout();
                     break;
             }
             // Ignore all unexpected events.
@@ -1053,13 +1062,13 @@ public class SatelliteSessionController extends StateMachine {
             if ((datagramTransferState.sendState == SATELLITE_DATAGRAM_TRANSFER_STATE_SENDING)
                     || (datagramTransferState.receiveState
                     == SATELLITE_DATAGRAM_TRANSFER_STATE_RECEIVING)) {
-                transitionTo(mTransferringState);
+                deferTransitionIfNeeded(mTransferringState);
             } else if ((datagramTransferState.sendState
                     == SATELLITE_DATAGRAM_TRANSFER_STATE_WAITING_TO_CONNECT)
                     || (datagramTransferState.receiveState
                     == SATELLITE_DATAGRAM_TRANSFER_STATE_WAITING_TO_CONNECT)) {
                 if (mSatelliteController.isSatelliteAttachRequired()) {
-                    transitionTo(mNotConnectedState);
+                    deferTransitionIfNeeded(mNotConnectedState);
                 } else {
                     ploge("Unexpected transferring state received for non-NB-IOT NTN");
                 }
@@ -1105,13 +1114,6 @@ public class SatelliteSessionController extends StateMachine {
                     });
         }
 
-        private void handleEventDisableCellularModemWhileSatelliteModeIsOnDone(
-                @NonNull AsyncResult result) {
-            int error = SatelliteServiceUtils.getSatelliteError(
-                        result, "DisableCellularModemWhileSatelliteModeIsOnDone");
-            plogd("Disable TN scanning done with result: " + error);
-        }
-
         private void handleSatelliteModemStateChanged(@NonNull Message msg) {
             int state = msg.arg1;
             if (state == SatelliteManager.SATELLITE_MODEM_STATE_OFF) {
@@ -1128,11 +1130,86 @@ public class SatelliteSessionController extends StateMachine {
             }
         }
 
+        private void deferTransitionIfNeeded(IState targetState) {
+            // Fallback to legacy behavior if feature flag is disabled
+            if (!mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()) {
+                transitionTo(targetState);
+                return;
+            }
+
+            if (mDeferredTargetState != null) {
+                // Do not overwrite high-priority states (like PowerOffState)
+                // with lower-priority ones
+                if (mDeferredTargetState == mPowerOffState) {
+                    plogd("deferTransitionIfNeeded: Already transitioning to "
+                            + "high priority state " + mDeferredTargetState
+                            + ", ignoring transition to " + targetState);
+                    return;
+                }
+                plogd("deferTransitionIfNeeded: Already transitioning, "
+                        + "updating target from " + mDeferredTargetState
+                        + " to " + targetState);
+                mDeferredTargetState = targetState;
+                return;
+            }
+
+            if (isTnScanningAllowedDuringSatelliteSession()) {
+                plogd("deferTransitionIfNeeded: "
+                        + "Disabling cellular modem scanning before transition to "
+                        + targetState);
+                mDeferredTargetState = targetState;
+                mIsDisableTnScanRequestSent = true;
+                stopPeriodicSuspensionTimer();
+                Message onCompleted = obtainMessage(
+                        EVENT_DISABLE_CELLULAR_MODEM_BEFORE_EXIT_IDLE_DONE);
+                mSatelliteModemInterface.enableCellularModemWhileSatelliteModeIsOn(
+                        false, onCompleted);
+                sendMessageDelayed(EVENT_WAIT_FOR_DISABLE_CELLULAR_MODEM_TIMEOUT,
+                        5000); // 5 seconds timeout
+            } else {
+                plogd("deferTransitionIfNeeded: TN scanning not allowed, "
+                        + "transition immediately to " + targetState);
+                transitionTo(targetState);
+            }
+        }
+
+        private void handleDisableCellularModemBeforeExitIdleDone(AsyncResult ar) {
+            removeMessages(EVENT_WAIT_FOR_DISABLE_CELLULAR_MODEM_TIMEOUT);
+            int error = SatelliteServiceUtils.getSatelliteError(
+                    ar, "enableCellularModemWhileSatelliteModeIsOn");
+            plogd("handleDisableCellularModemBeforeExitIdleDone: error=" + error);
+            executeDeferredTransition();
+        }
+
+        private void handleDisableCellularModemTimeout() {
+            ploge("Timed out waiting for disable cellular modem scanning response. "
+                    + "Proceeding with transition.");
+            executeDeferredTransition();
+        }
+
+        private void executeDeferredTransition() {
+            if (mDeferredTargetState != null) {
+                transitionTo(mDeferredTargetState);
+            } else {
+                plogw("executeDeferredTransition: mDeferredTargetState is null");
+            }
+        }
+
         @Override
         public void exit() {
             if (DBG) plogd("Exiting IdleState");
-            // Disable cellular modem scanning
-            mSatelliteModemInterface.enableCellularModemWhileSatelliteModeIsOn(false, null);
+            if (mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()) {
+                // Disable cellular modem scanning if not already done
+                if (isTnScanningAllowedDuringSatelliteSession() && !mIsDisableTnScanRequestSent) {
+                    mSatelliteModemInterface.enableCellularModemWhileSatelliteModeIsOn(false, null);
+                }
+                mIsDisableTnScanRequestSent = false; // reset flag
+                mDeferredTargetState = null; // reset
+                removeMessages(EVENT_WAIT_FOR_DISABLE_CELLULAR_MODEM_TIMEOUT);
+            } else {
+                // Disable cellular modem scanning
+                mSatelliteModemInterface.enableCellularModemWhileSatelliteModeIsOn(false, null);
+            }
             // Stop the periodic suspend timer
             stopPeriodicSuspensionTimer();
         }
@@ -1143,6 +1220,7 @@ public class SatelliteSessionController extends StateMachine {
         private int mLocationAttemptCount;
         @Nullable private CancellationSignal mCancellationSignal;
         @NonNull private List<Message> mDeferredMessages = new ArrayList<>();
+        private int mSuspensionRetryCount;
 
         @Override
         public void enter() {
@@ -1151,6 +1229,7 @@ public class SatelliteSessionController extends StateMachine {
             mCurrentState = SatelliteManager.SATELLITE_MODEM_STATE_SUSPENSION;
             mLocationAttemptCount = 0;
             mDeferredMessages.clear();
+            mSuspensionRetryCount = 0;
             suspendSatelliteMode();
             notifyStateChangedEvent(SatelliteManager.SATELLITE_MODEM_STATE_SUSPENSION);
         }
@@ -1195,12 +1274,17 @@ public class SatelliteSessionController extends StateMachine {
                         queryCurrentLocation();
                     } else {
                         ploge("Modem suspend failed with result: " + error);
-                        transitionTo(mIdleState);
+                        handleSuspensionFailure();
                     }
                     break;
                 case EVENT_WAIT_FOR_SUSPEND_SATELLITE_MODE_RESPONSE_TIMEOUT:
                     plogd("SuspensionState:EVENT_WAIT_FOR_SUSPEND_SATELLITE_MODE_RESPONSE_TIMEOUT");
-                    transitionTo(mIdleState);
+                    handleSuspensionFailure();
+                    break;
+                case CMD_RETRY_SUSPEND_SATELLITE_MODE:
+                    plogd("SuspensionState: CMD_RETRY_SUSPEND_SATELLITE_MODE "
+                            + "received. Retrying...");
+                    suspendSatelliteMode();
                     break;
                 case EVENT_WAIT_FOR_RESUME_SATELLITE_MODE_RESPONSE_TIMEOUT:
                     plogd("SuspensionState:EVENT_WAIT_FOR_RESUME_SATELLITE_MODE_RESPONSE_TIMEOUT");
@@ -1241,7 +1325,25 @@ public class SatelliteSessionController extends StateMachine {
                         mWaitTimeForSatelliteSuspendingResponse);
             } catch (Exception e) {
                 loge("SuspensionState: Failed to suspend satellite mode: " + e);
-                // Suspension call failed, move back to Idle.
+                transitionTo(mIdleState);
+            }
+        }
+
+        private void handleSuspensionFailure() {
+            if (!mFeatureFlags.satelliteRetrySuspendAndDeferIdleExit()) {
+                transitionTo(mIdleState);
+                return;
+            }
+            if (mSuspensionRetryCount < MAX_SUSPEND_RETRY_COUNT) {
+                mSuspensionRetryCount++;
+                plogd("Suspension failed, retrying (attempt " + mSuspensionRetryCount + "/"
+                        + MAX_SUSPEND_RETRY_COUNT + ") in "
+                        + RETRY_SUSPEND_DELAY_MILLIS + " ms");
+                sendMessageDelayed(CMD_RETRY_SUSPEND_SATELLITE_MODE,
+                        RETRY_SUSPEND_DELAY_MILLIS);
+            } else {
+                ploge("Suspension failed after " + MAX_SUSPEND_RETRY_COUNT
+                        + " retries. Transitioning to Idle.");
                 transitionTo(mIdleState);
             }
         }
@@ -1334,6 +1436,7 @@ public class SatelliteSessionController extends StateMachine {
         private void stopAllTimersInSuspendedState() {
             removeMessages(EVENT_WAIT_FOR_RESUME_SATELLITE_MODE_RESPONSE_TIMEOUT);
             removeMessages(EVENT_WAIT_FOR_SUSPEND_SATELLITE_MODE_RESPONSE_TIMEOUT);
+            removeMessages(CMD_RETRY_SUSPEND_SATELLITE_MODE);
         }
 
         @Override
@@ -1695,9 +1798,7 @@ public class SatelliteSessionController extends StateMachine {
             case EVENT_SATELLITE_ENABLED_STATE_CHANGED:
                 whatString = "EVENT_SATELLITE_ENABLED_STATE_CHANGED";
                 break;
-            case EVENT_DISABLE_CELLULAR_MODEM_WHILE_SATELLITE_MODE_IS_ON_DONE:
-                whatString = "EVENT_DISABLE_CELLULAR_MODEM_WHILE_SATELLITE_MODE_IS_ON_DONE";
-                break;
+
             case EVENT_SATELLITE_MODEM_STATE_CHANGED:
                 whatString = "EVENT_SATELLITE_MODEM_STATE_CHANGED";
                 break;
@@ -1745,6 +1846,15 @@ public class SatelliteSessionController extends StateMachine {
                 break;
             case EVENT_WAIT_FOR_RESUME_SATELLITE_MODE_RESPONSE_TIMEOUT:
                 whatString = "EVENT_WAIT_FOR_RESUME_SATELLITE_MODE_RESPONSE_TIMEOUT";
+                break;
+            case CMD_RETRY_SUSPEND_SATELLITE_MODE:
+                whatString = "CMD_RETRY_SUSPEND_SATELLITE_MODE";
+                break;
+            case EVENT_DISABLE_CELLULAR_MODEM_BEFORE_EXIT_IDLE_DONE:
+                whatString = "EVENT_DISABLE_CELLULAR_MODEM_BEFORE_EXIT_IDLE_DONE";
+                break;
+            case EVENT_WAIT_FOR_DISABLE_CELLULAR_MODEM_TIMEOUT:
+                whatString = "EVENT_WAIT_FOR_DISABLE_CELLULAR_MODEM_TIMEOUT";
                 break;
             default:
                 whatString = "UNKNOWN EVENT " + what;
@@ -2186,7 +2296,7 @@ public class SatelliteSessionController extends StateMachine {
     }
 
     private boolean isMockModemAllowed() {
-        return (DEBUG || SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, true));
+        return (DEBUG || SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, false));
     }
 
     private long getSatelliteStayAtListeningFromSendingMillis() {
@@ -2294,10 +2404,13 @@ public class SatelliteSessionController extends StateMachine {
     }
 
     private boolean isConcurrentTnScanningSupported() {
-        if (mIsConcurrentTnScanningSupportedForCtsTest != null) {
+        // Read to a local variable to prevent NullPointerException due to
+        // concurrent resets from CTS tearDown threads.
+        Boolean isSupported = mIsConcurrentTnScanningSupportedForCtsTest;
+        if (isSupported != null) {
             plogd("isConcurrentTnScanningSupported: mIsConcurrentTnScanningSupportedForCtsTest="
-                    + mIsConcurrentTnScanningSupportedForCtsTest);
-            return mIsConcurrentTnScanningSupportedForCtsTest;
+                    + isSupported);
+            return isSupported;
         }
         try {
             return mContext.getResources().getBoolean(
@@ -2309,11 +2422,14 @@ public class SatelliteSessionController extends StateMachine {
     }
 
     private boolean isTnScanningAllowedDuringSatelliteSession() {
-        if (mIsTnScanningDuringSatelliteSessionAllowedForCtsTest != null) {
+        // Read to a local variable to prevent NullPointerException due to
+        // concurrent resets from CTS tearDown threads.
+        Boolean isAllowed = mIsTnScanningDuringSatelliteSessionAllowedForCtsTest;
+        if (isAllowed != null) {
             plogd("isTnScanningAllowedDuringSatelliteSession: "
                     + "mIsTnScanningDuringSatelliteSessionAllowedForCtsTest="
-                    + mIsTnScanningDuringSatelliteSessionAllowedForCtsTest);
-            return mIsTnScanningDuringSatelliteSessionAllowedForCtsTest;
+                    + isAllowed);
+            return isAllowed;
         }
         try {
             return mContext.getResources().getBoolean(

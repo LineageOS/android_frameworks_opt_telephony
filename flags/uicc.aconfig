@@ -46,18 +46,6 @@ flag {
     is_exported: true
 }
 
-
-# OWNER=juhokim TARGET=26Q2
-flag {
-    name: "support_stk_command_ussd_and_call"
-    namespace: "telephony"
-    description: "When enabled, SEND USSD and SET UP CALL commands from STK are handled through the telephony framework."
-    bug:"404099417"
-    metadata {
-        purpose: PURPOSE_FEATURE
-    }
-}
-
 # OWNER=muralidharm TARGET=25Q4
 flag {
     name: "support_slot_switching_2psim_1esim_config"
@@ -65,6 +53,17 @@ flag {
     description: "Flag to control supporting slow switching in 2pSIM+1eSIM configured devices"
     bug:"427638226"
     is_exported: true
+}
+
+# OWNER=rambowang TARGET=26Q3
+flag {
+    name: "load_gid_efs_early"
+    namespace: "telephony"
+    description: "This flag controls whether we should load GID1/GID2 SIM records earlier to identify the carrier ID earlier."
+    bug:"432034671"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
 }
 
 # OWNER=jhyoon TARGET=26Q2
@@ -79,17 +78,6 @@ flag {
     }
 }
 
-# OWNER=muralidharm TARGET=26Q1
-flag {
-    name: "slot_port_switch_failure_fix"
-    namespace: "telephony"
-    description: "This flag is to control the slot port switch failure fix during switching between different MEP modes."
-    bug:"394709785"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
 # OWNER=rgreenwalt TARGET=26Q2
 flag {
     name: "new_sim_auth_permission"
@@ -98,20 +86,88 @@ flag {
     bug:"343796688"
 }
 
-# OWNER=nharold TARGET=26Q3
+
+# OWNER=arunvoddu TARGET=26Q3
 flag {
-    name: "downloadable_subscription_include_carrier_identifier_internal"
+    name: "refactor_uicc_profile_to_use_correct_card_state"
     namespace: "telephony"
-    description: "Add the CarrierIdentifier to the DownloadableSubscription"
+    description: "Refactor UiccProfile to use correct card state from UiccPort."
+    bug: "419229802"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=arunvoddu TARGET=26Q3
+flag {
+    name: "fix_inconsistent_refresh_state"
+    namespace: "telephony"
+    description: "Prevent stale SIM state broadcast during SIM refresh reset by fixing inconsistent state"
+    bug: "477596750"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=nharold TARGET=26Q4
+flag {
+    name: "downloadable_subscription_include_carrier_identifier"
+    is_exported: true
+    namespace: "telephony"
+    description: "Add the CarrierIdentifier to the DownloadableSubscription API"
     bug:"477378293"
 }
 
-# OWNER=gargakash TARGET=26Q3
+# OWNER=gargakash TARGET=26Q4
 flag {
-    name: "fix_pin_storage_deadlock"
+    name: "cat_service_coarse_lock_deadlock_fix"
     namespace: "telephony"
-    description: "Fixes deadlock between PinStorage and UiccController by narrowing synchronization scope"
-    bug: "464075332"
+    description: "Gates the 10-second timeout in PhoneInterfaceManager and the deadlock fix in CatService."
+    bug: "502634383"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=gargakash TARGET=26Q4
+flag {
+    name: "use_pin_state_for_get_icc_lock_enabled"
+    namespace: "telephony"
+    description: "Use getPin1State() instead of mIccLockEnabled for getIccLockEnabled() to avoid out-of-sync state."
+    bug: "527983871"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=yadavabhinav TARGET=27Q1
+flag {
+    name: "sim_phonebook_multi_user_isolation"
+    namespace: "telephony"
+    description: "Gate the multi-user isolation check for SimPhonebookProvider"
+    bug:"517377991"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=vipulluri TARGET=27Q1
+flag {
+    name: "dispose_stale_uicc_ports"
+    namespace: "telephony"
+    description: "Clean up stale ports and maps in UiccSlot when the number of reported ports decreases."
+    bug: "544889092"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=arunvoddu TARGET=27Q1
+flag {
+    name: "clean_up_stk_setup_events"
+    namespace: "telephony"
+    description: "Clear setup event settings and listeners in StkAppService on card absent, ICC refresh, and SIM count reduction."
+    bug: "527466004"
     metadata {
         purpose: PURPOSE_BUGFIX
     }

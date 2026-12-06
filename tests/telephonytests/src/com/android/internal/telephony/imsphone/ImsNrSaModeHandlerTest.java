@@ -20,6 +20,7 @@ import static android.telephony.CarrierConfigManager.CARRIER_NR_AVAILABILITY_SA;
 import static android.telephony.CarrierConfigManager.Ims.KEY_NR_SA_DISABLE_POLICY_FOR_EMERGENCY_INT;
 import static android.telephony.CarrierConfigManager.Ims.KEY_NR_SA_DISABLE_POLICY_INT;
 import static android.telephony.CarrierConfigManager.Ims.NR_SA_DISABLE_POLICY_NONE;
+import static android.telephony.CarrierConfigManager.Ims.NR_SA_DISABLE_POLICY_VONR_UNPROVISIONED;
 import static android.telephony.CarrierConfigManager.Ims.NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED;
 import static android.telephony.CarrierConfigManager.Ims.NR_SA_DISABLE_POLICY_WFC_ESTABLISHED;
 import static android.telephony.CarrierConfigManager.Ims.NR_SA_DISABLE_POLICY_WFC_ESTABLISHED_WHEN_VONR_DISABLED;
@@ -52,15 +53,22 @@ import android.os.Handler;
 import android.os.Message;
 import android.os.PersistableBundle;
 import android.os.WorkSource;
+import android.platform.test.annotations.EnableFlags;
+import android.platform.test.flag.junit.SetFlagsRule;
 import android.telephony.CarrierConfigManager;
+import android.telephony.ims.ProvisioningManager;
+import android.telephony.ims.feature.MmTelFeature;
+import android.telephony.ims.stub.ImsRegistrationImplBase;
 import android.testing.AndroidTestingRunner;
 import android.testing.TestableLooper;
 
 import com.android.internal.telephony.Call;
 import com.android.internal.telephony.TelephonyTest;
+import com.android.internal.telephony.flags.Flags;
 
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
@@ -71,6 +79,8 @@ import org.mockito.MockitoAnnotations;
 @RunWith(AndroidTestingRunner.class)
 @TestableLooper.RunWithLooper
 public final class ImsNrSaModeHandlerTest extends TelephonyTest {
+    @Rule public final SetFlagsRule mSetFlagsRule = new SetFlagsRule();
+
     @Captor
     ArgumentCaptor<CarrierConfigManager.CarrierConfigChangeListener>
             mCarrierConfigChangeListenerCaptor;
@@ -88,6 +98,8 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
     private ImsPhoneConnection mForegroundConnection;
     @Mock
     private ImsPhoneConnection mBackgroundConnection;
+    @Mock
+    private ProvisioningManager mProvisioningManager;
 
 
     @Before
@@ -124,7 +136,16 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
             return null;
         }).when(mPhone).isVoNrEnabled(any(Message.class), nullable(WorkSource.class));
 
-        mTestImsNrSaModeHandler = new ImsNrSaModeHandler(mImsPhone, mTestableLooper.getLooper());
+        mTestImsNrSaModeHandler = new ImsNrSaModeHandler(mImsPhone, mTestableLooper.getLooper()) {
+            @Override
+            public ProvisioningManager getProvisioningManager(int subId) {
+                return mProvisioningManager;
+            }
+        };
+
+        doReturn(true).when(mProvisioningManager).getProvisioningStatusForCapability(
+                MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImplBase.REGISTRATION_TECH_NR);
 
         verify(mCarrierConfigManager).registerCarrierConfigChangeListener(
                 any(), mCarrierConfigChangeListenerCaptor.capture());
@@ -140,6 +161,32 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
         mTestImsNrSaModeHandler.tearDown();
         mTestImsNrSaModeHandler = null;
         super.tearDown();
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_VONR_PROVISIONING_STATUS)
+    public void testNormalVonrDisabled() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VONR_UNPROVISIONED,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+        mTestImsNrSaModeHandler.updateImsCapability(IMS_MMTEL_CAPABILITY_VOICE);
+        // Initially provisioned
+        mTestImsNrSaModeHandler.onImsRegistered(REGISTRATION_TECH_LTE);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // VoNR de-provisioned
+        mTestImsNrSaModeHandler.getProvisioningCallback().onFeatureProvisioningChanged(
+                MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImplBase.REGISTRATION_TECH_NR, false);
+        processAllMessages();
+        assertFalse(mSimulatedCommands.isN1ModeEnabled());
+
+        // VoNR provisioned again
+        mTestImsNrSaModeHandler.getProvisioningCallback().onFeatureProvisioningChanged(
+                MmTelFeature.MmTelCapabilities.CAPABILITY_TYPE_VOICE,
+                ImsRegistrationImplBase.REGISTRATION_TECH_NR, true);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
     }
 
     private void sendCarrierConfigChanged(
@@ -436,17 +483,17 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
 
         // sends an asynchronous response for isVoNrEnabled query
         mTestableLooper.processMessages(1);
-        assertFalse(mTestImsNrSaModeHandler.isNrSaDisabledForWfc());
+        assertFalse(mTestImsNrSaModeHandler.isNrSaDisabledByHandler());
 
         // sends an asynchronous response for setN1ModeEnabled request(false)
         mTestableLooper.processMessages(1);
-        assertTrue(mTestImsNrSaModeHandler.isNrSaDisabledForWfc());
+        assertTrue(mTestImsNrSaModeHandler.isNrSaDisabledByHandler());
 
         // After completing the ongoing operation, it handles the changes
         // that occurred while waiting for the asynchronous response.
         // sends an asynchronous response for setN1ModeEnabled request(true))
         mTestableLooper.processMessages(1);
-        assertFalse(mTestImsNrSaModeHandler.isNrSaDisabledForWfc());
+        assertFalse(mTestImsNrSaModeHandler.isNrSaDisabledByHandler());
     }
 
     @Test
@@ -518,4 +565,183 @@ public final class ImsNrSaModeHandlerTest extends TelephonyTest {
         // Verify unregistration again (total 2 times)
         verify(mImsPhone, times(2)).unregisterForPreciseCallStateChanged(eq(handler));
     }
+
+    @Test
+    public void testOnImsUnregistered_EarlyReturnWhenNotWifiRegistered() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        // Call onImsUnregistered without prior registration
+        mTestImsNrSaModeHandler.onImsUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+
+        // Should return early and not calculate anything (N1 mode remains enabled)
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsEmergencyUnregistered_EarlyReturnWhenNotWifiRegistered() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
+                NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED, true, true, true);
+
+        // Call onImsEmergencyUnregistered without prior registration
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+
+        // Should return early and not calculate anything (N1 mode remains enabled)
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsUnregistered_EarlyReturnWhenCriteriaNull() {
+        // Set policy to NONE so mNormalCriteria becomes null
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        mTestImsNrSaModeHandler.onImsUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsEmergencyUnregistered_EarlyReturnWhenCriteriaNullOrUnregistered() {
+        // Case 1: mEmergencyCriteria == null
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // Case 2: Emergency registration state is UNREGISTERED
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED,
+                NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED, true, true, false);
+
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsUnregistered_WithDifferentRadioTech() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        mTestImsNrSaModeHandler.updateImsCapability(IMS_MMTEL_CAPABILITY_VOICE);
+        mTestImsNrSaModeHandler.onImsRegistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertFalse(mSimulatedCommands.isN1ModeEnabled());
+
+        mTestImsNrSaModeHandler.onImsUnregistered(REGISTRATION_TECH_LTE);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testOnImsEmergencyUnregistered_WithDifferentRadioTech() {
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_NONE,
+                NR_SA_DISABLE_POLICY_VOWIFI_REGISTERED, true, true, true);
+
+        mTestImsNrSaModeHandler.onImsEmergencyRegistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertFalse(mSimulatedCommands.isN1ModeEnabled());
+
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_LTE);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_VONR_PROVISIONING_STATUS)
+    public void testWfcUnavailableVonrPolicyActive() throws Exception {
+        // isNrSaSupported=true, isWfcAvailable=false
+        // , isVonrPolicyActive=true (disableWhenVonrDisabled=true)
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_VONR_UNPROVISIONED,
+                NR_SA_DISABLE_POLICY_NONE, true, false, true);
+
+        // Verify WFC resources are NOT registered (since isWfcAvailable=false)
+        verify(mImsPhone, never()).registerForPreciseCallStateChanged(any(), anyInt(), any());
+
+        // Verify VoNR provisioning IS registered (since isVonrProvisioningPolicyActive=true)
+        verify(mProvisioningManager).registerFeatureProvisioningChangedCallback(any(), any());
+    }
+
+    @Test
+    @EnableFlags(Flags.FLAG_ENABLE_VONR_PROVISIONING_STATUS)
+    public void testWfcAvailableVonrPolicyInactive() throws Exception {
+        // isNrSaSupported=true, isWfcAvailable=true,
+        // isVonrPolicyActive=false (disableWhenVonrDisabled=false)
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_WFC_ESTABLISHED,
+                NR_SA_DISABLE_POLICY_NONE, true, true, true);
+
+        // Verify WFC resources ARE registered (since isWfcAvailable=true and policy is set)
+        verify(mImsPhone).registerForPreciseCallStateChanged(any(), anyInt(), any());
+
+        // Verify VoNR provisioning IS NOT registered (since isVonrProvisioningPolicyActive=false)
+        verify(mProvisioningManager, never()).registerFeatureProvisioningChangedCallback(any(),
+                any());
+    }
+
+    @Test
+    public void testEmergencyCallOverEmergencyPdnWhenVoWifiRegistered() {
+        // Set normal & emergency policy to WFC_ESTABLISHED,
+        // isWfcEmergencyOverEpdn = false(using IMS pdn when WFC emergency call is ongoing).
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_WFC_ESTABLISHED,
+                NR_SA_DISABLE_POLICY_WFC_ESTABLISHED, true, true, false);
+
+        mTestImsNrSaModeHandler.updateImsCapability(IMS_MMTEL_CAPABILITY_VOICE);
+
+        // 1. Normal registers on Wi-Fi
+        mTestImsNrSaModeHandler.onImsRegistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // 2. Emergency call dialed/ongoing in dialing/active state
+        mTestImsNrSaModeHandler.onImsEmergencyRegistered(REGISTRATION_TECH_LTE);
+        setForegroundCallStatus(Call.State.ACTIVE, true);
+        mTestImsNrSaModeHandler.onPreciseCallStateChanged();
+        processAllMessages();
+        // Since emergency call is on Cellular, NR SA should remain ENABLED!
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // 3. Emergency call ends
+        setForegroundCallStatus(Call.State.IDLE, true);
+        mTestImsNrSaModeHandler.onPreciseCallStateChanged();
+        mTestImsNrSaModeHandler.onImsEmergencyUnregistered(REGISTRATION_TECH_LTE);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // 4. When a VoWiFi emergency call is actually placed
+        setForegroundCallStatus(Call.State.ACTIVE, true);
+        mTestImsNrSaModeHandler.onPreciseCallStateChanged();
+        processAllMessages();
+        assertFalse(mSimulatedCommands.isN1ModeEnabled());
+    }
+
+    @Test
+    public void testEmergencyCall_IndependentPdn_NormalWifiRegistered_EmergencyUnregistered() {
+        // Set normal & emergency policy to WFC_ESTABLISHED,
+        // isWfcEmergencyOverEpdn = true (using separate emergency PDN).
+        sendCarrierConfigChanged(NR_SA_DISABLE_POLICY_WFC_ESTABLISHED,
+                NR_SA_DISABLE_POLICY_WFC_ESTABLISHED, true, true, true);
+
+        mTestImsNrSaModeHandler.updateImsCapability(IMS_MMTEL_CAPABILITY_VOICE);
+
+        // 1. Normal registers on Wi-Fi
+        mTestImsNrSaModeHandler.onImsRegistered(REGISTRATION_TECH_IWLAN);
+        processAllMessages();
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+
+        // 2. Emergency call dialed/ongoing in dialing/active state,
+        // but emergency registration is unregistered
+        setForegroundCallStatus(Call.State.ACTIVE, true);
+        mTestImsNrSaModeHandler.onPreciseCallStateChanged();
+        processAllMessages();
+
+        // Since emergency is not registered on Wi-Fi, and it doesn't share PDN with normal,
+        // NR SA should remain ENABLED.
+        assertTrue(mSimulatedCommands.isN1ModeEnabled());
+    }
 }
+

@@ -57,6 +57,7 @@ import android.util.ArraySet;
 import android.util.IndentingPrintWriter;
 import android.util.Log;
 
+import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CarrierAppUtils;
 import com.android.internal.telephony.CarrierPrivilegesTracker;
@@ -127,6 +128,13 @@ public class UiccProfile extends IccCard {
     private UiccCarrierPrivilegeRules mCarrierPrivilegeRules;
     private UiccCarrierPrivilegeRules mTestOverrideCarrierPrivilegeRules;
     private boolean mDisposed = false;
+    // Tracks the AID of the ISIM application currently undergoing an ISIM-only refresh
+    // across the UiccCardApplication disposal and recreation boundary, so that the new
+    // IsimUiccRecords can be flagged to broadcast com.android.intent.isim_refresh
+    // once its records finish reloading.
+    // All mutations happen while holding mLock; the field is volatile so that dump(), which
+    // runs on a binder thread, can observe it without blocking on mLock.
+    private volatile String mRefreshIsimAid = null;
 
 
     private final int mPhoneId;
@@ -358,7 +366,9 @@ public class UiccProfile extends IccCard {
         if (mUiccCard instanceof EuiccCard) {
             ((EuiccCard) mUiccCard).unregisterForEidReady(mHandler);
         }
+        CatService catServiceToDispose = null;
         synchronized (mLock) {
+            mRefreshIsimAid = null;
             unregisterAllAppEvents();
             unregisterCurrAppEvents();
 
@@ -383,7 +393,11 @@ public class UiccProfile extends IccCard {
                         mCarrierConfigChangeListener);
             }
 
-            if (mCatService != null) mCatService.dispose();
+            if (mFlags.catServiceCoarseLockDeadlockFix()) {
+                catServiceToDispose = mCatService;
+            } else {
+                if (mCatService != null) mCatService.dispose();
+            }
             for (UiccCardApplication app : mUiccApplications) {
                 if (app != null) {
                     app.dispose();
@@ -396,6 +410,9 @@ public class UiccProfile extends IccCard {
             mContext.getContentResolver().unregisterContentObserver(
                     mProvisionCompleteContentObserver);
             mDisposed = true;
+        }
+        if (catServiceToDispose != null) {
+            catServiceToDispose.dispose();
         }
     }
 
@@ -553,7 +570,10 @@ public class UiccProfile extends IccCard {
         CharSequence oldSubName = subInfo.getDisplayName();
         String newCarrierName = mTelephonyManager.getSimOperatorName(subId);
 
-        if (!TextUtils.isEmpty(newCarrierName) && !newCarrierName.equals(oldSubName)) {
+        // Removed the !newCarrierName.equals(oldSubName) check to allow
+        // SubscriptionManagerService to update the source priority even
+        // if the display name string remains the same.
+        if (!TextUtils.isEmpty(newCarrierName)) {
             log("sim name[" + mPhoneId + "] = " + newCarrierName);
             SubscriptionManagerService.getInstance().setDisplayNameUsingSrc(
                     newCarrierName, subId, nameSource);
@@ -602,16 +622,25 @@ public class UiccProfile extends IccCard {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     public void updateExternalState() {
+        CardState cardState;
+        if (mFlags.refactorUiccProfileToUseCorrectCardState()) {
+            UiccPort port = mUiccCard.getUiccPortForPhone(mPhoneId);
+            cardState =
+                    (port != null) ? port.getCardState() : IccCardStatus.CardState.CARDSTATE_ABSENT;
+        } else {
+            cardState = mUiccCard.getCardState();
+        }
+
         if (DBG) {
-            log("updateExternalState: mUiccCard.getCardState() = " + mUiccCard.getCardState());
+            log("updateExternalState: cardState = " + cardState);
         }
         // First check if card state is IO_ERROR or RESTRICTED
-        if (mUiccCard.getCardState() == IccCardStatus.CardState.CARDSTATE_ERROR) {
+        if (cardState == IccCardStatus.CardState.CARDSTATE_ERROR) {
             setExternalState(IccCardConstants.State.CARD_IO_ERROR);
             return;
         }
 
-        if (mUiccCard.getCardState() == IccCardStatus.CardState.CARDSTATE_RESTRICTED) {
+        if (cardState == IccCardStatus.CardState.CARDSTATE_RESTRICTED) {
             setExternalState(IccCardConstants.State.CARD_RESTRICTED);
             return;
         }
@@ -670,7 +699,12 @@ public class UiccProfile extends IccCard {
                 // If the PIN code is required and an available cached PIN is available, intercept
                 // the update of external state and perform an internal PIN verification.
                 if (lockedState == IccCardConstants.State.PIN_REQUIRED) {
-                    String pin = mPinStorage.getPin(mPhoneId, mIccRecords.getFullIccId());
+                    // Try to get the PIN from the PIN storage, excluding platform-managed PINs.
+                    // Since this flow is called when a SIM card is inserted, platform-managed
+                    // PINs should not be provided during that flow. Instead, the PIN will be
+                    // provided to the SIM card after the user authenticates.
+                    String pin = mPinStorage.getPin(mPhoneId, mIccRecords.getFullIccId(),
+                            /* includePlatformManagedPins= */ false);
                     if (!pin.isEmpty()) {
                         log("PIN_REQUIRED[" + mPhoneId + "] - Cache present");
                         mCi.supplyIccPin(pin, mHandler.obtainMessage(EVENT_SUPPLY_ICC_PIN_DONE));
@@ -1087,13 +1121,21 @@ public class UiccProfile extends IccCard {
 
     @Override
     public boolean hasIccCard() {
-        // mUiccCard is initialized in constructor, so won't be null
-        if (mUiccCard.getCardState()
-                != IccCardStatus.CardState.CARDSTATE_ABSENT) {
+        CardState cardState;
+        if (mFlags.refactorUiccProfileToUseCorrectCardState()) {
+            UiccPort port = mUiccCard.getUiccPortForPhone(mPhoneId);
+            cardState =
+                    (port != null) ? port.getCardState() : IccCardStatus.CardState.CARDSTATE_ABSENT;
+        } else {
+            cardState = mUiccCard.getCardState();
+        }
+
+        if (cardState != IccCardStatus.CardState.CARDSTATE_ABSENT) {
             return true;
         }
-        loge("hasIccCard: UiccProfile is not null but UiccCard is null or card state is "
-                + "ABSENT");
+        loge(
+                "hasIccCard: UiccProfile is not null but UiccCard/UiccPort is null or card state is"
+                        + " ABSENT");
         return false;
     }
 
@@ -1101,7 +1143,15 @@ public class UiccProfile extends IccCard {
      * Update the UiccProfile.
      */
     public void update(Context c, CommandsInterface ci, IccCardStatus ics) {
+        CatService catServiceToDispose = null;
         synchronized (mLock) {
+            if (ics.mCardState != CardState.CARDSTATE_PRESENT) {
+                if (mRefreshIsimAid != null) {
+                    log("update: card state is " + ics.mCardState + ", dropping pending ISIM"
+                            + " refresh for aid=" + mRefreshIsimAid);
+                }
+                mRefreshIsimAid = null;
+            }
             mUniversalPinState = ics.mUniversalPinState;
             mGsmUmtsSubscriptionAppIndex = ics.mGsmUmtsSubscriptionAppIndex;
             mCdmaSubscriptionAppIndex = ics.mCdmaSubscriptionAppIndex;
@@ -1130,9 +1180,24 @@ public class UiccProfile extends IccCard {
                     //Update the rest
                     mUiccApplications[i].update(ics.mApplications[i], mContext, mCi);
                 }
+
+                // If an ISIM refresh was in progress when the application was reset,
+                // propagate the refresh pending state to the newly instantiated IsimUiccRecords
+                // matching the refreshed AID, so it broadcasts com.android.intent.isim_refresh
+                // once all records are loaded.
+                if (mRefreshIsimAid != null && mUiccApplications[i] != null
+                        && mRefreshIsimAid.equals(mUiccApplications[i].getAid())) {
+                    IccRecords ir = mUiccApplications[i].getIccRecords();
+                    if (ir instanceof IsimUiccRecords) {
+                        log("update: Propagating pending ISIM refresh to new IsimUiccRecords"
+                                + " for aid=" + mRefreshIsimAid);
+                        ((IsimUiccRecords) ir).setIsimRefreshPending(true);
+                        mRefreshIsimAid = null;
+                    }
+                }
             }
 
-            createAndUpdateCatServiceLocked();
+            catServiceToDispose = createAndUpdateCatServiceAndGetObsoleteLocked();
 
             // Reload the carrier privilege rules if necessary.
             log("Before privilege rules: " + mCarrierPrivilegeRules + " : " + ics.mCardState);
@@ -1153,9 +1218,13 @@ public class UiccProfile extends IccCard {
             }
             updateIccAvailability(true);
         }
+        if (catServiceToDispose != null) {
+            catServiceToDispose.dispose();
+        }
     }
 
-    private void createAndUpdateCatServiceLocked() {
+    private CatService createAndUpdateCatServiceAndGetObsoleteLocked() {
+        CatService catServiceToDispose = null;
         if (mUiccApplications.length > 0 && mUiccApplications[0] != null) {
             // Initialize or Reinitialize CatService
             if (mCatService == null) {
@@ -1165,10 +1234,15 @@ public class UiccProfile extends IccCard {
             }
         } else {
             if (mCatService != null) {
-                mCatService.dispose();
+                if (mFlags.catServiceCoarseLockDeadlockFix()) {
+                    catServiceToDispose = mCatService;
+                } else {
+                    mCatService.dispose();
+                }
             }
             mCatService = null;
         }
+        return catServiceToDispose;
     }
 
     @Override
@@ -1510,22 +1584,37 @@ public class UiccProfile extends IccCard {
      */
     @VisibleForTesting
     public boolean resetAppWithAid(String aid, boolean reset) {
+        CatService catServiceToDispose = null;
+        boolean result = false;
         synchronized (mLock) {
+            if (TextUtils.isEmpty(aid)) {
+                mRefreshIsimAid = null;
+            }
             boolean changed = false;
             boolean isIsimRefresh = false;
             for (int i = 0; i < mUiccApplications.length; i++) {
-                if (mUiccApplications[i] != null
-                        && (TextUtils.isEmpty(aid) || aid.equals(mUiccApplications[i].getAid()))) {
+                UiccCardApplication app = mUiccApplications[i];
+                if (app != null && (TextUtils.isEmpty(aid) || aid.equals(app.getAid()))) {
                     // Resetting only ISIM does not need to be treated as a change from caller
                     // perspective, as it does not affect SIM state now or even later when ISIM
                     // is re-loaded, hence return false.
                     if (!TextUtils.isEmpty(aid)
-                            && mUiccApplications[i].getType() == AppType.APPTYPE_ISIM) {
+                            && app.getType() == AppType.APPTYPE_ISIM) {
                         isIsimRefresh = true;
+                        // Mark the AID of the ISIM refresh in progress so the pending broadcast
+                        // is preserved across the app dispose and recreation cycle. Store the
+                        // card status form of the AID (equal to 'aid' by the check above) so
+                        // update() compares it against a value from the same source.
+                        mRefreshIsimAid = app.getAid();
+                        log("resetAppWithAid: ISIM refresh in progress, aid=" + mRefreshIsimAid);
+                    }
+
+                    if (mFlags.fixInconsistentRefreshState()) {
+                        cleanupApplicationReferences(app);
                     }
 
                     // Delete removed applications
-                    mUiccApplications[i].dispose();
+                    app.dispose();
                     mUiccApplications[i] = null;
                     changed = true;
                 }
@@ -1539,12 +1628,41 @@ public class UiccProfile extends IccCard {
                 }
                 // CatService shall be disposed only when a card level reset happens.
                 if (mCatService != null) {
-                    mCatService.dispose();
+                    if (mFlags.catServiceCoarseLockDeadlockFix()) {
+                        catServiceToDispose = mCatService;
+                    } else {
+                        mCatService.dispose();
+                    }
                     mCatService = null;
                     changed = true;
                 }
             }
-            return changed && !isIsimRefresh;
+            result = changed && !isIsimRefresh;
+        }
+        if (catServiceToDispose != null) {
+            catServiceToDispose.dispose();
+        }
+        return result;
+    }
+
+    /**
+     * Clears references and unregisters event handlers for a disposed application.
+     */
+    @GuardedBy("mLock")
+    private void cleanupApplicationReferences(@NonNull UiccCardApplication app) {
+        // Unregister handlers to prevent stale events
+        app.unregisterForReady(mHandler);
+        IccRecords ir = app.getIccRecords();
+        if (ir != null) {
+            ir.unregisterForRecordsLoaded(mHandler);
+        }
+
+        // If we are removing the current active application, clear the references
+        if (app == mUiccApplication) {
+            log("cleanupApplicationReferences: clearing current application references");
+            unregisterCurrAppEvents();
+            mUiccApplication = null;
+            mIccRecords = null;
         }
     }
 
@@ -1804,6 +1922,7 @@ public class UiccProfile extends IccCard {
         pw.println("mGsmUmtsSubscriptionAppIndex=" + mGsmUmtsSubscriptionAppIndex);
         pw.println("mCdmaSubscriptionAppIndex=" + mCdmaSubscriptionAppIndex);
         pw.println("mImsSubscriptionAppIndex=" + mImsSubscriptionAppIndex);
+        pw.println("mRefreshIsimAid=" + mRefreshIsimAid);
         pw.println("mUiccApplications: length=" + mUiccApplications.length);
         pw.increaseIndent();
         for (int i = 0; i < mUiccApplications.length; i++) {
@@ -1861,5 +1980,21 @@ public class UiccProfile extends IccCard {
         pw.println("mExternalState=" + mExternalState);
         pw.decreaseIndent();
         pw.flush();
+    }
+
+    /**
+     * Returns whether an ISIM refresh is in progress.
+     */
+    @VisibleForTesting
+    public boolean isIsimRefreshInProgress() {
+        return mRefreshIsimAid != null;
+    }
+
+    /**
+     * Returns the AID of the ISIM application undergoing refresh, or null if none.
+     */
+    @VisibleForTesting
+    public String getRefreshIsimAid() {
+        return mRefreshIsimAid;
     }
 }

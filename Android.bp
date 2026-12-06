@@ -67,7 +67,6 @@ java_library {
         ":opt-telephony-common-srcs",
         ":framework-telephony-common-shared-srcs",
         ":net-utils-telephony-common-srcs",
-        ":statslog-cellbroadcast-java-gen",
         "src/java/**/I*.aidl",
         "src/java/**/*.logtags",
     ],
@@ -76,6 +75,7 @@ java_library {
 
     libs: [
         "android.app.privatecompute.flags-aconfig-java-export",
+        "device_policy_aconfig_flags_java_export",
         "android.hardware.radio-V1.0-java",
         "android.hardware.radio-V1.1-java",
         "android.hardware.radio-V1.2-java",
@@ -112,13 +112,13 @@ java_library {
         "modules-utils-fastxmlserializer",
         "modules-utils-statemachine",
         "services-config-update",
+        "statslog-cellbroadcast",
     ],
 
     optimize: {
         enabled: true,
         shrink: true,
         obfuscate: false,
-        proguard_compatibility: false,
         proguard_flags_files: [
             "proguard.flags",
             ":framework-sdk-proguard-rules",
@@ -129,5 +129,6 @@ java_library {
     },
     lint: {
         baseline_filename: "lint-baseline.xml",
+        disabled_checks: ["SimpleManualPermissionEnforcement"],
     },
 }

@@ -443,6 +443,21 @@ public class VoiceCallSessionStats {
         }
     }
 
+    /** Sets the Telecom telemetry ID for a connection. */
+    public synchronized void setTelecomTelemetryId(Connection conn, int telemetryId) {
+        if (conn == null) {
+            loge("setTelecomTelemetryId: connection is null");
+            return;
+        }
+        int id = getConnectionId(conn);
+        VoiceCallSession proto = mCallProtos.get(id);
+        if (proto == null) {
+            loge("setTelecomTelemetryId: untracked connection, connectionId=%d", id);
+            return;
+        }
+        proto.telecomTelemetryId = telemetryId;
+    }
+
     /* internal */
 
     /** Handles ringing MT call getting accepted. */
@@ -506,6 +521,7 @@ public class VoiceCallSessionStats {
         proto.lastKnownRat = rat;
         proto.videoEnabled = videoState != VideoProfile.STATE_AUDIO_ONLY ? true : false;
         proto.handoverInProgress = isHandoverInProgress(bearer, proto.isEmergency);
+        proto.telecomTelemetryId = conn != null ? conn.getTelecomTelemetryId() : -1;
 
         boolean isCrossSimCall = isCrossSimCall(conn);
         proto.isIwlanCrossSimAtStart = isCrossSimCall;

@@ -34,6 +34,7 @@ import static android.telephony.CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATEL
 import static android.telephony.CarrierConfigManager.KEY_CARRIER_SUPPORTED_SATELLITE_SERVICES_PER_PROVIDER_BUNDLE;
 import static android.telephony.CarrierConfigManager.KEY_EMERGENCY_CALL_TO_SATELLITE_T911_HANDOVER_TIMEOUT_MILLIS_INT;
 import static android.telephony.CarrierConfigManager.KEY_EMERGENCY_MESSAGING_SUPPORTED_BOOL;
+import static android.telephony.CarrierConfigManager.KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_REGIONAL_SATELLITE_EARFCN_BUNDLE;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ATTACH_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE;
@@ -43,6 +44,7 @@ import static android.telephony.CarrierConfigManager.KEY_SATELLITE_DATA_SUPPORT_
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_DISPLAY_NAME_STRING;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ESOS_SUPPORTED_BOOL;
+import static android.telephony.CarrierConfigManager.KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_NIDD_APN_NAME_STRING;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ROAMING_ESOS_INACTIVITY_TIMEOUT_SEC_INT;
 import static android.telephony.CarrierConfigManager.KEY_SATELLITE_ROAMING_P2P_SMS_INACTIVITY_TIMEOUT_SEC_INT;
@@ -122,7 +124,6 @@ import android.os.Registrant;
 import android.os.RegistrantList;
 import android.os.RemoteException;
 import android.os.ResultReceiver;
-import android.os.ServiceSpecificException;
 import android.os.SystemClock;
 import android.os.SystemProperties;
 import android.os.UserHandle;
@@ -157,6 +158,7 @@ import android.telephony.satellite.SatelliteAccessConfiguration;
 import android.telephony.satellite.SatelliteCapabilities;
 import android.telephony.satellite.SatelliteCommunicationAccessStateCallback;
 import android.telephony.satellite.SatelliteDatagram;
+import android.telephony.satellite.SatelliteEntitlementStatus;
 import android.telephony.satellite.SatelliteManager;
 import android.telephony.satellite.SatelliteModemEnableRequestAttributes;
 import android.telephony.satellite.SatelliteSubscriberInfo;
@@ -285,6 +287,39 @@ public class SatelliteController extends Handler {
      */
     private static final long DEBOUNCE_DELAY_MILLIS = 100;
 
+    private static class EntitlementStatusArgs {
+        private final int mSubId;
+        private final boolean mEntitlementEnabled;
+        private final List<String> mAllowedPlmnList;
+        private final List<String> mBarredPlmnList;
+        private final Map<String, Integer> mPlmnDataPlanMap;
+        private final Map<String, List<Integer>> mPlmnServiceTypeMap;
+        private final Map<String, Integer> mPlmnDataServicePolicyMap;
+        private final Map<String, Integer> mPlmnVoiceServicePolicyMap;
+        private final List<String> mPurchaseCapablePLMNList;
+        private final IIntegerConsumer mCallback;
+
+        EntitlementStatusArgs(int subId, boolean entitlementEnabled,
+                List<String> allowedPlmnList, List<String> barredPlmnList,
+                Map<String, Integer> plmnDataPlanMap,
+                Map<String, List<Integer>> plmnServiceTypeMap,
+                Map<String, Integer> plmnDataServicePolicyMap,
+                Map<String, Integer> plmnVoiceServicePolicyMap,
+                List<String> purchaseCapablePLMNList,
+                IIntegerConsumer callback) {
+            this.mSubId = subId;
+            this.mEntitlementEnabled = entitlementEnabled;
+            this.mAllowedPlmnList = allowedPlmnList;
+            this.mBarredPlmnList = barredPlmnList;
+            this.mPlmnDataPlanMap = plmnDataPlanMap;
+            this.mPlmnServiceTypeMap = plmnServiceTypeMap;
+            this.mPlmnDataServicePolicyMap = plmnDataServicePolicyMap;
+            this.mPlmnVoiceServicePolicyMap = plmnVoiceServicePolicyMap;
+            this.mPurchaseCapablePLMNList = purchaseCapablePLMNList;
+            this.mCallback = callback;
+        }
+    }
+
     /** Message codes used in handleMessage() */
     //TODO: Move the Commands and events related to position updates to PointingAppController
     private static final int CMD_START_SATELLITE_TRANSMISSION_UPDATES = 1;
@@ -393,7 +428,7 @@ public class SatelliteController extends Handler {
     @NonNull private final Context mContext;
     @NonNull private final SatelliteModemInterface mSatelliteModemInterface;
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
-    @NonNull protected SatelliteSessionController mSatelliteSessionController;
+    @NonNull protected volatile SatelliteSessionController mSatelliteSessionController;
     @NonNull private final PointingAppController mPointingAppController;
     @NonNull private final DatagramController mDatagramController;
     @NonNull private final ControllerMetricsStats mControllerMetricsStats;
@@ -807,6 +842,9 @@ public class SatelliteController extends Handler {
     /** Key Subscription ID, value : map to plmn info with related service policy for voice service */
     ConcurrentHashMap<Integer, Map<String, Integer>> mEntitlementVoiceServicePolicyMapPerCarrier =
             new ConcurrentHashMap<>();
+    /** Key Subscription ID, value : map to plmn info with related purchase-capable state. */
+    ConcurrentHashMap<Integer, List<String>> mEntitlementPlmnPurchaseCapableMapPerCarrier =
+            new ConcurrentHashMap<>();
     /** Key : Subscription ID, value : satellite eligibility source. */
     ConcurrentHashMap<Integer, Integer> mSatelliteEligibilitySource = new ConcurrentHashMap<>();
     private static final int DEFAULT_SATELLITE_EMERGENCY_MODE_DURATION_SECONDS = 300;
@@ -837,8 +875,10 @@ public class SatelliteController extends Handler {
     private SubscriptionManager mInjectSubscriptionManager = null;
     private String mConfigSatelliteGatewayServicePackage = "";
     private String mConfigSatelliteCarrierRoamingEsosProvisionedClass = "";
-    private static final String OPEN_MESSAGE_BUTTON = "open_message_button";
-    private static final String HOW_IT_WORKS_BUTTON = "how_it_works_button";
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    static final String OPEN_MESSAGE_BUTTON = "open_message_button";
+    @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    static final String HOW_IT_WORKS_BUTTON = "how_it_works_button";
     private static final String ACTION_NOTIFICATION_CLICK = "action_notification_click";
     private static final String ACTION_NOTIFICATION_DISMISS = "action_notification_dismiss";
     private static final String ACTION_DEFAULT_SMS_PACKAGE_CHANGED_INTERNAL =
@@ -1006,6 +1046,38 @@ public class SatelliteController extends Handler {
     }
 
     /**
+     * Unregisters all state change listeners (e.g., radio, WiFi connectivity, service state,
+     * and signal strength) from the real SatelliteController.
+     *
+     * <p><b>Note:</b> Due to {@code VisibleForTesting.Visibility.PACKAGE}, this API must ONLY be
+     * used for internal framework unit testing purposes and NOT for CTS (Compatibility Test Suite).
+     *
+     * <p>This is required in single-process unit tests to prevent the real background
+     * controller from receiving events and interacting with mock Phone/RIL instances,
+     * which causes thread-unsafe Mockito concurrent modification crashes.
+     */
+    @com.android.internal.annotations.VisibleForTesting(
+            visibility = com.android.internal.annotations.VisibleForTesting.Visibility.PACKAGE)
+    public void cleanUp() {
+        if (mCountryDetector != null) {
+            mCountryDetector.unregisterForWifiConnectivityStateChanged(this);
+        }
+        if (mCi != null) {
+            mCi.unregisterForRadioStateChanged(this);
+        }
+        try {
+            for (Phone phone : PhoneFactory.getPhones()) {
+                phone.unregisterForServiceStateChanged(this);
+                if (phone.getSignalStrengthController() != null) {
+                    phone.getSignalStrengthController().unregisterForSignalStrengthChanged(this);
+                }
+            }
+        } catch (IllegalStateException e) {
+            plogd("cleanUp: PhoneFactory is not initialized: " + e);
+        }
+    }
+
+    /**
      * Create the SatelliteController singleton instance.
      * @param context The Context to use to create the SatelliteController.
      * @param featureFlags The feature flag.
@@ -1014,6 +1086,7 @@ public class SatelliteController extends Handler {
         if (sInstance == null) {
             sInstance = new SatelliteController(
                     context, WorkerThread.get().getLooper(), featureFlags);
+            sInstance.mSatelliteModemInterface.initialize();
         }
     }
 
@@ -1033,6 +1106,13 @@ public class SatelliteController extends Handler {
         mPersistentLogger = SatelliteServiceUtils.getPersistentLogger(context);
         mContext = context;
         mFeatureFlags = featureFlags;
+
+        mControllerMetricsStats = ControllerMetricsStats.make(mContext);
+        mProvisionMetricsStats = ProvisionMetricsStats.getOrCreateInstance();
+        mSessionMetricsStats = SessionMetricsStats.getInstance();
+        mCarrierRoamingSatelliteControllerStats =
+                CarrierRoamingSatelliteControllerStats.getOrCreateInstance();
+
         Phone phone = SatelliteServiceUtils.getPhone();
         setSatellitePhone(phone);
         mCi = phone.mCi;
@@ -1040,7 +1120,7 @@ public class SatelliteController extends Handler {
         // Create the SatelliteModemInterface singleton, which is used to manage connections
         // to the satellite service and HAL interface.
         mSatelliteModemInterface = SatelliteModemInterface.make(
-                mContext, this, mFeatureFlags);
+                mContext, this, looper, mFeatureFlags);
         mCountryDetector = TelephonyCountryDetector.getInstance(context, mFeatureFlags);
         mCountryDetector.registerForWifiConnectivityStateChanged(this,
                 EVENT_WIFI_CONNECTIVITY_STATE_CHANGED, null);
@@ -1050,13 +1130,6 @@ public class SatelliteController extends Handler {
         // which is used to manage interactions with PointingUI app.
         mPointingAppController = PointingAppController.make(mContext, mFeatureFlags);
 
-        // Create the SatelliteControllerMetrics to report controller metrics
-        // should be called before making DatagramController
-        mControllerMetricsStats = ControllerMetricsStats.make(mContext);
-        mProvisionMetricsStats = ProvisionMetricsStats.getOrCreateInstance();
-        mSessionMetricsStats = SessionMetricsStats.getInstance();
-        mCarrierRoamingSatelliteControllerStats =
-                CarrierRoamingSatelliteControllerStats.getOrCreateInstance();
         mSubscriptionManagerService = SubscriptionManagerService.getInstance();
 
         // Create the DatagramController singleton,
@@ -1064,9 +1137,14 @@ public class SatelliteController extends Handler {
         mDatagramController = DatagramController.make(
                 mContext, looper, mFeatureFlags, mPointingAppController);
 
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            Rlog.i(TAG, "Creating SatelliteEnablementController");
+            SatelliteEnablementController.make(mContext, looper, mFeatureFlags);
+            Rlog.i(TAG, "Creating AutoModeConnectionController");
+            AutoModeConnectionController.make(looper);
+        }
         mCi.registerForRadioStateChanged(this, EVENT_RADIO_STATE_CHANGED, null);
         mIsRadioOn.set(phone.isRadioOn());
-
         registerForPendingDatagramCount();
         registerForSatelliteModemStateChanged();
         registerForServiceStateChanged();
@@ -1077,7 +1155,6 @@ public class SatelliteController extends Handler {
 
         mBTWifiNFCSateReceiver = new BTWifiNFCStateReceiver();
         mUwbAdapterStateCallback = new UwbAdapterStateCallback();
-        initializeSatelliteModeRadios();
 
         ContentObserver satelliteModeRadiosContentObserver = new ContentObserver(this) {
             @Override
@@ -1093,21 +1170,20 @@ public class SatelliteController extends Handler {
 
         mSatellitePlmnListFromOverlayConfig = readSatellitePlmnsFromOverlayConfig();
 
-        registerApplicationStateChanged();
-        registerLocationServiceStateChanged();
+        post(() -> {
+            initializeSatelliteModeRadios();
+            registerApplicationStateChanged();
+            registerLocationServiceStateChanged();
+            registerDefaultSmsSubscriptionChangedBroadcastReceiver();
+        });
         updateSupportedSatelliteServicesForActiveSubscriptions();
         mCarrierConfigChangeListener = (slotIndex, subId, carrierId, specificCarrierId) -> {
-            if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-                SomeArgs args = SomeArgs.obtain();
-                args.arg1 = slotIndex;
-                args.arg2 = subId;
-                args.arg3 = carrierId;
-                args.arg4 = specificCarrierId;
-                sendMessage(obtainMessage(EVENT_CARRIER_CONFIG_CHANGED, args));
-                return;
-            }
-
-            handleCarrierConfigChanged(slotIndex, subId, carrierId, specificCarrierId);
+            SomeArgs args = SomeArgs.obtain();
+            args.arg1 = slotIndex;
+            args.arg2 = subId;
+            args.arg3 = carrierId;
+            args.arg4 = specificCarrierId;
+            sendMessage(obtainMessage(EVENT_CARRIER_CONFIG_CHANGED, args));
         };
 
         if (mCarrierConfigManager != null) {
@@ -1136,15 +1212,17 @@ public class SatelliteController extends Handler {
 
         loadSatelliteSharedPreferences();
         if (mSharedPreferences != null) {
-            try {
-                setNtnSmsSupportedByMessagesAppCache(mSharedPreferences.getBoolean(
-                        NTN_SMS_SUPPORTED_BY_MESSAGES_APP_KEY, false));
-                setCarrierRoamingNtnAllSatellitePlmnSet(mSharedPreferences.getStringSet(
-                        CARRIER_ROAMING_NTN_ALL_SATELLITE_PLMN_SET_KEY, new HashSet<>()));
-            } catch (Exception ex) {
-                plogd("SatelliteController constructor: "
-                        + "cannot get default shared preferences. e" + ex);
-            }
+            post(() -> {
+                try {
+                    setNtnSmsSupportedByMessagesAppCache(mSharedPreferences.getBoolean(
+                            NTN_SMS_SUPPORTED_BY_MESSAGES_APP_KEY, false));
+                    setCarrierRoamingNtnAllSatellitePlmnSet(mSharedPreferences.getStringSet(
+                            CARRIER_ROAMING_NTN_ALL_SATELLITE_PLMN_SET_KEY, new HashSet<>()));
+                } catch (Exception ex) {
+                    plogd("SatelliteController constructor: "
+                            + "cannot get default shared preferences. e" + ex);
+                }
+            });
         }
 
         mWaitTimeForSatelliteEnablingResponse.set(
@@ -1166,7 +1244,6 @@ public class SatelliteController extends Handler {
             subscriptionManager.addOnSubscriptionsChangedListener(
                     new HandlerExecutor(new Handler(looper)), mSubscriptionsChangedListener);
         }
-        registerDefaultSmsSubscriptionChangedBroadcastReceiver();
         updateSatelliteProvisionedStatePerSubscriberId();
         if (android.hardware.devicestate.feature.flags.Flags.deviceStatePropertyMigration()) {
             mDeviceStates = getSupportedDeviceStates();
@@ -1335,7 +1412,11 @@ public class SatelliteController extends Handler {
             } catch (IllegalArgumentException e) {
                 plogd("initializeSatelliteModeRadios: unregisterReceiver, e=" + e);
             }
-            mContext.registerReceiver(mBTWifiNFCSateReceiver, radioStateIntentFilter);
+
+            // Must be exported to receive ACTION_STATE_CHANGED from Bluetooth (BLUETOOTH_UID)
+            // and ACTION_ADAPTER_STATE_CHANGED from NFC (NFC_UID). Both are protected broadcasts.
+            mContext.registerReceiver(mBTWifiNFCSateReceiver, radioStateIntentFilter, null,
+                    this, Context.RECEIVER_EXPORTED);
 
             if (satelliteModeRadios.contains(Settings.Global.RADIO_UWB)) {
                 UwbManager uwbManager = mContext.getSystemService(UwbManager.class);
@@ -1388,12 +1469,7 @@ public class SatelliteController extends Handler {
         public void onStateChanged(int state, int reason) {
             plogd("UwbAdapterStateCallback#onStateChanged() called, state = " + toString(state));
             plogd("Adapter state changed reason " + String.valueOf(reason));
-            if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-                sendMessage(obtainMessage(EVENT_UWB_STATE_CHANGED, state));
-                return;
-            }
-
-            handleEventUwbStateChanged(state);
+            sendMessage(obtainMessage(EVENT_UWB_STATE_CHANGED, state));
         }
     }
 
@@ -1410,12 +1486,7 @@ public class SatelliteController extends Handler {
     protected class BTWifiNFCStateReceiver extends BroadcastReceiver {
         @Override
         public void onReceive(Context context, Intent intent) {
-            if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-                sendMessage(obtainMessage(EVENT_BT_WIFI_NFC_STATE_CHANGED, intent));
-                return;
-            }
-
-            handleEventBtWifiNfcStateChanged(intent);
+            sendMessage(obtainMessage(EVENT_BT_WIFI_NFC_STATE_CHANGED, intent));
         }
     }
 
@@ -2072,11 +2143,12 @@ public class SatelliteController extends Handler {
                 plogd("EVENT_EVALUATE_SATELLITE_ATTACH_RESTRICTION_CHANGE_DONE: subId="
                         + subId + " error:" + error);
                 if (error == SATELLITE_RESULT_SUCCESS) {
-                    boolean enableSatellite = mSatelliteAttachRestrictionForCarrierArray
-                            .getOrDefault(argument.subId, Collections.emptySet()).isEmpty();
+                    boolean enableSatellite = getAttachRestrictionReasonsForCarrier(subId)
+                            .isEmpty();
                     plogd("EVENT_EVALUATE_SATELLITE_ATTACH_RESTRICTION_CHANGE_DONE: "
                             + "satelliteAttachEnabledForCarrier=" + enableSatellite);
                     mIsSatelliteAttachEnabledForCarrierArrayPerSub.put(subId, enableSatellite);
+                    evaluateCarrierRoamingNtnEligibilityChange();
                 } else {
                     mIsSatelliteAttachEnabledForCarrierArrayPerSub.remove(subId);
                 }
@@ -2203,8 +2275,17 @@ public class SatelliteController extends Handler {
 
             case EVENT_NOTIFY_NTN_HYSTERESIS_TIMED_OUT: {
                 int phoneId = (int) msg.obj;
+                plogd("EVENT_NOTIFY_NTN_HYSTERESIS_TIMED_OUT: phoneId=" + phoneId);
                 Phone phone = PhoneFactory.getPhone(phoneId);
+                resetCarrierRoamingSatelliteModeParams(phone.getSubId());
                 updateLastNotifiedNtnModeAndNotify(phone);
+                // Trigger eligibility re-evaluation immediately after NTN mode notification
+                // if the carrier's global connect type is eligible.
+                int globalConnectType = getConfigForSubId(phone.getSubId()).getInt(
+                    KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
+                if (isManualOrHybridNtnConnectType(globalConnectType)) {
+                    evaluateCarrierRoamingNtnEligibilityChange();
+                }
                 break;
             }
 
@@ -2402,20 +2483,16 @@ public class SatelliteController extends Handler {
             case CMD_EVALUATE_CARRIER_ROAMING_NTN_ELIGIBILITY_CHANGE: {
                 plogd("CMD_EVALUATE_CARRIER_ROAMING_NTN_ELIGIBILITY_CHANGE");
                 evaluateCarrierRoamingNtnEligibilityChange();
-                boolean eligible = isCarrierRoamingNtnEligible(getSatellitePhone());
-                plogd("CMD_EVALUATE_CARRIER_ROAMING_NTN_ELIGIBILITY_CHANGE: eligible=" + eligible);
-                int selectedSatelliteSubId = getSelectedSatelliteSubId();
-                Phone phone = SatelliteServiceUtils.getPhone(selectedSatelliteSubId);
-                if (eligible) {
-                    setLastNotifiedNtnEligibility(eligible);
-                    phone.notifyCarrierRoamingNtnEligibleStateChanged(eligible);
-                }
                 break;
             }
 
             case CMD_GET_SATELLITE_ENABLED_FOR_CARRIER: {
                 request = (SatelliteControllerHandlerRequest) msg.obj;
                 Phone phone = request.phone;
+                if (phone == null) {
+                    ploge("CMD_GET_SATELLITE_ENABLED_FOR_CARRIER: phone is null");
+                    break;
+                }
                 int subId = phone.getSubId();
                 onCompleted = obtainMessage(EVENT_GET_SATELLITE_ENABLED_FOR_CARRIER_DONE,
                         subId);
@@ -2772,24 +2849,18 @@ public class SatelliteController extends Handler {
 
             case EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED: {
                 plogd("EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED");
-                SomeArgs args = (SomeArgs) msg.obj;
-                int subId = args.argi1;
-                boolean entitlementEnabled = args.argi2 == TRUE ? true : false;
-                List<String> allowedPlmnList = (List<String>) args.arg1;
-                List<String> barredPlmnList = (List<String>) args.arg2;
-                Map<String, Integer> plmnDataPlanMap = (Map<String, Integer>) args.arg3;
-                Map<String, List<Integer>> plmnServiceTypeMap =
-                    (Map<String, List<Integer>>) args.arg4;
-                Map<String, Integer> plmnDataServicePolicyMap = (Map<String, Integer>) args.arg5;
-                Map<String, Integer> plmnVoiceServicePolicyMap = (Map<String, Integer>) args.arg6;
-                IIntegerConsumer callback = (IIntegerConsumer) args.arg7;
-                try {
-                    handleSatelliteEntitlementStatusUpdated(subId, entitlementEnabled,
-                        allowedPlmnList, barredPlmnList, plmnDataPlanMap, plmnServiceTypeMap,
-                        plmnDataServicePolicyMap, plmnVoiceServicePolicyMap, callback);
-                } finally {
-                    args.recycle();
-                }
+                EntitlementStatusArgs entitlementStatusArgs = (EntitlementStatusArgs) msg.obj;
+                handleSatelliteEntitlementStatusUpdated(
+                        entitlementStatusArgs.mSubId,
+                        entitlementStatusArgs.mEntitlementEnabled,
+                        entitlementStatusArgs.mAllowedPlmnList,
+                        entitlementStatusArgs.mBarredPlmnList,
+                        entitlementStatusArgs.mPlmnDataPlanMap,
+                        entitlementStatusArgs.mPlmnServiceTypeMap,
+                        entitlementStatusArgs.mPlmnDataServicePolicyMap,
+                        entitlementStatusArgs.mPlmnVoiceServicePolicyMap,
+                        entitlementStatusArgs.mPurchaseCapablePLMNList,
+                        entitlementStatusArgs.mCallback);
                 break;
             }
 
@@ -2873,6 +2944,35 @@ public class SatelliteController extends Handler {
     }
 
     /**
+     * Get the list of PLMNs that are purchase capable.
+     *
+     * @param subId Subscription ID.
+     * @return List of PLMNs that are purchase capable.
+     */
+    @NonNull
+    @VisibleForTesting
+    public List<String> getPurchaseCapablePlmns(int subId) {
+        // TODO(b/513401465): Need to get purchase capable PLMNs
+        return new ArrayList<>();
+    }
+
+    /**
+     * Get the supported radio technologies of the device.
+     *
+     * @return Set of supported radio technologies.
+     */
+    @NonNull
+    @VisibleForTesting
+    public Set<Integer> getSupportedRadioTechnologies() {
+        synchronized (mSatelliteCapabilitiesLock) {
+            if (mSatelliteCapabilities != null) {
+                return mSatelliteCapabilities.getSupportedRadioTechnologies();
+            }
+        }
+        return new HashSet<>();
+    }
+
+    /**
      * Request to enable or disable the satellite modem and demo mode. If the satellite modem is
      * enabled, this will also disable the cellular modem, and if the satellite modem is disabled,
      * this will also re-enable the cellular modem.
@@ -2887,17 +2987,12 @@ public class SatelliteController extends Handler {
             boolean isEmergency, @NonNull IIntegerConsumer callback) {
         plogd("requestSatelliteEnabled enableSatellite: " + enableSatellite
                 + " enableDemoMode: " + enableDemoMode + " isEmergency: " + isEmergency);
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = enableSatellite;
-            args.arg2 = enableDemoMode;
-            args.arg3 = isEmergency;
-            args.arg4 = callback;
-            sendMessage(obtainMessage(REQUEST_SATELLITE_ENABLED, args));
-            return;
-        }
-
-        handleRequestSatelliteEnabled(enableSatellite, enableDemoMode, isEmergency, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = enableSatellite;
+        args.arg2 = enableDemoMode;
+        args.arg3 = isEmergency;
+        args.arg4 = callback;
+        sendMessage(obtainMessage(REQUEST_SATELLITE_ENABLED, args));
     }
 
     private void handleRequestSatelliteEnabled(boolean enableSatellite, boolean enableDemoMode,
@@ -3206,14 +3301,9 @@ public class SatelliteController extends Handler {
      *               if the request is successful or an error code if the request failed.
      */
     public void requestIsSatelliteEnabled(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_SATELLITE_ENABLED, args));
-            return;
-        }
-
-        handleRequestIsSatelliteEnabled(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_SATELLITE_ENABLED, args));
     }
 
     private void handleRequestIsSatelliteEnabled(@NonNull ResultReceiver result) {
@@ -3266,8 +3356,13 @@ public class SatelliteController extends Handler {
      * @return {@code true} if the satellite modem is enabled and {@code false} otherwise.
      */
     public boolean isSatelliteEnabled() {
-        if (mIsSatelliteEnabled == null) return false;
-        return mIsSatelliteEnabled.get();
+        if (mIsSatelliteEnabled == null) {
+            ploge("isSatelliteEnabled: mIsSatelliteEnabled=null");
+            return false;
+        }
+        boolean isSatelliteEnabled = mIsSatelliteEnabled.get();
+        plogd("isSatelliteEnabled: mIsSatelliteEnabled=" + isSatelliteEnabled);
+        return isSatelliteEnabled;
     }
 
     /**
@@ -3316,14 +3411,9 @@ public class SatelliteController extends Handler {
      *               if the request is successful or an error code if the request failed.
      */
     public void requestIsDemoModeEnabled(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_DEMO_MODE_ENABLED, args));
-            return;
-        }
-
-        handleRequestIsDemoModeEnabled(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_DEMO_MODE_ENABLED, args));
     }
 
     private void handleRequestIsDemoModeEnabled(@NonNull ResultReceiver result) {
@@ -3355,14 +3445,9 @@ public class SatelliteController extends Handler {
      *               if the request is successful or an error code if the request failed.
      */
     public void requestIsEmergencyModeEnabled(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_EMERGENCY_MODE_ENABLED, args));
-            return;
-        }
-
-        handleRequestIsEmergencyModeEnabled(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_EMERGENCY_MODE_ENABLED, args));
     }
 
     private void handleRequestIsEmergencyModeEnabled(@NonNull ResultReceiver result) {
@@ -3380,14 +3465,9 @@ public class SatelliteController extends Handler {
      *               the device if the request is successful or an error code if the request failed.
      */
     public void requestIsSatelliteSupported(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_SATELLITE_SUPPORTED, args));
-            return;
-        }
-
-        handleRequestIsSatelliteSupported(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_SATELLITE_SUPPORTED, args));
     }
 
     private void handleRequestIsSatelliteSupported(@NonNull ResultReceiver result) {
@@ -3413,14 +3493,9 @@ public class SatelliteController extends Handler {
      *               if the request is successful or an error code if the request failed.
      */
     public void requestSatelliteCapabilities(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_SATELLITE_CAPABILITIES, args));
-            return;
-        }
-
-        handleRequestSatelliteCapabilities(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_SATELLITE_CAPABILITIES, args));
     }
 
     private void handleRequestSatelliteCapabilities(@NonNull ResultReceiver result) {
@@ -3454,15 +3529,10 @@ public class SatelliteController extends Handler {
     public void startSatelliteTransmissionUpdates(
             @NonNull IIntegerConsumer errorCallback,
             @NonNull ISatelliteTransmissionUpdateCallback callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = errorCallback;
-            args.arg2 = callback;
-            sendMessage(obtainMessage(REQUEST_START_SATELLITE_TRANSMISSION_UPDATES, args));
-            return;
-        }
-
-        handleRequestStartSatelliteTransmissionUpdates(errorCallback, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = errorCallback;
+        args.arg2 = callback;
+        sendMessage(obtainMessage(REQUEST_START_SATELLITE_TRANSMISSION_UPDATES, args));
     }
 
     private void handleRequestStartSatelliteTransmissionUpdates(
@@ -3492,15 +3562,10 @@ public class SatelliteController extends Handler {
      */
     public void stopSatelliteTransmissionUpdates(@NonNull IIntegerConsumer errorCallback,
             @NonNull ISatelliteTransmissionUpdateCallback callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = errorCallback;
-            args.arg2 = callback;
-            sendMessage(obtainMessage(REQUEST_STOP_SATELLITE_TRANSMISSION_UPDATES, args));
-            return;
-        }
-
-        handleRequestStopSatelliteTransmissionUpdates(errorCallback, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = errorCallback;
+        args.arg2 = callback;
+        sendMessage(obtainMessage(REQUEST_STOP_SATELLITE_TRANSMISSION_UPDATES, args));
     }
 
     private void handleRequestStopSatelliteTransmissionUpdates(
@@ -3634,14 +3699,9 @@ public class SatelliteController extends Handler {
      *               request failed.
      */
     public void requestIsSatelliteProvisioned(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_IS_SATELLITE_PROVISIONED, args));
-            return;
-        }
-
-        handleRequestIsSatelliteProvisioned(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_IS_SATELLITE_PROVISIONED, args));
     }
 
     private void handleRequestIsSatelliteProvisioned(@NonNull ResultReceiver result) {
@@ -3673,17 +3733,18 @@ public class SatelliteController extends Handler {
      */
     @SatelliteManager.SatelliteResult public int registerForSatelliteModemStateChanged(
             @NonNull ISatelliteModemStateCallback callback) {
-        plogd("registerForSatelliteModemStateChanged: add Listeners for ModemState");
-        mSatelliteRegistrationFailureListeners.put(callback.asBinder(), callback);
-        mTerrestrialNetworkAvailableChangedListeners.put(callback.asBinder(), callback);
-
-        if (mSatelliteSessionController != null) {
-            mSatelliteSessionController.registerForSatelliteModemStateChanged(callback);
-        } else {
-            ploge("registerForSatelliteModemStateChanged: mSatelliteSessionController"
-                    + " is not initialized yet");
+        if (mSatelliteSessionController == null) {
+            plogd("registerForSatelliteModemStateChanged: invalid Telephony state");
             return SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE;
         }
+
+        post(() -> {
+            plogd("registerForSatelliteModemStateChanged: add Listeners for ModemState");
+            mSatelliteRegistrationFailureListeners.put(callback.asBinder(), callback);
+            mTerrestrialNetworkAvailableChangedListeners.put(callback.asBinder(), callback);
+            mSatelliteSessionController.registerForSatelliteModemStateChanged(callback);
+        });
+
         return SATELLITE_RESULT_SUCCESS;
     }
 
@@ -3696,15 +3757,19 @@ public class SatelliteController extends Handler {
      */
     public void unregisterForModemStateChanged(
             @NonNull ISatelliteModemStateCallback callback) {
-        if (mSatelliteSessionController != null) {
-            mSatelliteSessionController.unregisterForSatelliteModemStateChanged(callback);
-        } else {
+        if (mSatelliteSessionController == null) {
             ploge("unregisterForModemStateChanged: mSatelliteSessionController"
                     + " is not initialized yet");
+            return;
         }
-        plogd("unregisterForModemStateChanged: remove Listeners for ModemState");
-        mSatelliteRegistrationFailureListeners.remove(callback.asBinder());
-        mTerrestrialNetworkAvailableChangedListeners.remove(callback.asBinder());
+
+        post(() -> {
+            plogd("unregisterForModemStateChanged: remove Listeners for ModemState");
+            mSatelliteRegistrationFailureListeners.remove(callback.asBinder());
+            mTerrestrialNetworkAvailableChangedListeners.remove(callback.asBinder());
+            mSatelliteSessionController
+                    .unregisterForSatelliteModemStateChanged(callback);
+        });
     }
 
     /**
@@ -3752,14 +3817,9 @@ public class SatelliteController extends Handler {
      * @param callback The callback to get {@link SatelliteManager.SatelliteResult} of the request.
      */
     public void pollPendingDatagrams(@NonNull IIntegerConsumer callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = callback;
-            sendMessage(obtainMessage(REQUEST_POLL_PENDING_DATAGRAMS, args));
-            return;
-        }
-
-        handleRequestPollPendingDatagrams(callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = callback;
+        sendMessage(obtainMessage(REQUEST_POLL_PENDING_DATAGRAMS, args));
     }
 
     private void handleRequestPollPendingDatagrams(@NonNull IIntegerConsumer callback) {
@@ -3793,17 +3853,12 @@ public class SatelliteController extends Handler {
     public void sendDatagram(@SatelliteManager.DatagramType int datagramType,
             SatelliteDatagram datagram, boolean needFullScreenPointingUI,
             @NonNull IIntegerConsumer callback) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = datagramType;
-            args.arg2 = datagram;
-            args.arg3 = needFullScreenPointingUI;
-            args.arg4 = callback;
-            sendMessage(obtainMessage(REQUEST_SEND_DATAGRAM, args));
-            return;
-        }
-
-        handleRequestSendDatagram(datagramType, datagram, needFullScreenPointingUI, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = datagramType;
+        args.arg2 = datagram;
+        args.arg3 = needFullScreenPointingUI;
+        args.arg4 = callback;
+        sendMessage(obtainMessage(REQUEST_SEND_DATAGRAM, args));
     }
 
     private void handleRequestSendDatagram(@SatelliteManager.DatagramType int datagramType,
@@ -3838,14 +3893,9 @@ public class SatelliteController extends Handler {
      *               be visible if the request is successful or an error code if the request failed.
      */
     public void requestTimeForNextSatelliteVisibility(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_TIME_FOR_NEXT_SATELLITE_VISIBILITY, args));
-            return;
-        }
-
-        handleRequestTimeForNextSatelliteVisibility(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_TIME_FOR_NEXT_SATELLITE_VISIBILITY, args));
     }
 
     private void handleRequestTimeForNextSatelliteVisibility(@NonNull ResultReceiver result) {
@@ -3866,14 +3916,9 @@ public class SatelliteController extends Handler {
      * @param isAligned {@true} means device is aligned with the satellite, otherwise {@false}.
      */
     public void setDeviceAlignedWithSatellite(@NonNull boolean isAligned) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = isAligned;
-            sendMessage(obtainMessage(REQUEST_SET_DEVICE_ALIGNED_WITH_SATELLITE, args));
-            return;
-        }
-
-        handleRequestSetDeviceAlignedWithSatellite(isAligned);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = isAligned;
+        sendMessage(obtainMessage(REQUEST_SET_DEVICE_ALIGNED_WITH_SATELLITE, args));
     }
 
     private void handleRequestSetDeviceAlignedWithSatellite(boolean isAligned) {
@@ -3902,16 +3947,36 @@ public class SatelliteController extends Handler {
             @SatelliteManager.SatelliteCommunicationRestrictionReason int reason,
             @NonNull IIntegerConsumer callback) {
         logd("addAttachRestrictionForCarrier(" + subId + ", " + reason + ")");
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = subId;
-            args.arg2 = reason;
-            args.arg3 = callback;
-            sendMessage(obtainMessage(REQUEST_ADD_ATTACH_RESTRICTION_FOR_CARRIER, args));
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            SatelliteEnablementController enablementController =
+                    SatelliteEnablementController.getInstance();
+            if (enablementController != null) {
+                plogd("addAttachRestrictionForCarrier: "
+                        + "delegating to SatelliteEnablementController");
+                enablementController.addAttachRestrictionForCarrier(subId, reason,
+                        Runnable::run, result -> {
+                            plogd("addAttachRestrictionForCarrier: result=" + result);
+                            try {
+                                callback.accept(result);
+                            } catch (RemoteException e) {
+                                ploge("addAttachRestrictionForCarrier: " + e);
+                            }
+                        });
+            } else {
+                ploge("addAttachRestrictionForCarrier: SatelliteEnablementController is null");
+                try {
+                    callback.accept(SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE);
+                } catch (RemoteException e) {
+                    ploge("addAttachRestrictionForCarrier: " + e);
+                }
+            }
             return;
         }
-
-        handleRequestAddAttachRestrictionForCarrier(subId, reason, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = subId;
+        args.arg2 = reason;
+        args.arg3 = callback;
+        sendMessage(obtainMessage(REQUEST_ADD_ATTACH_RESTRICTION_FOR_CARRIER, args));
     }
 
     private void handleRequestAddAttachRestrictionForCarrier(int subId,
@@ -3952,16 +4017,36 @@ public class SatelliteController extends Handler {
             @SatelliteManager.SatelliteCommunicationRestrictionReason int reason,
             @NonNull IIntegerConsumer callback) {
         logd("removeAttachRestrictionForCarrier(" + subId + ", " + reason + ")");
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = subId;
-            args.arg2 = reason;
-            args.arg3 = callback;
-            sendMessage(obtainMessage(REQUEST_REMOVE_ATTACH_RESTRICTION_FOR_CARRIER, args));
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            SatelliteEnablementController enablementController =
+                    SatelliteEnablementController.getInstance();
+            if (enablementController != null) {
+                plogd("removeAttachRestrictionForCarrier: "
+                        + "delegating to SatelliteEnablementController");
+                enablementController.removeAttachRestrictionForCarrier(subId, reason,
+                        Runnable::run, result -> {
+                            plogd("removeAttachRestrictionForCarrier: result=" + result);
+                            try {
+                                callback.accept(result);
+                            } catch (RemoteException e) {
+                                ploge("removeAttachRestrictionForCarrier: " + e);
+                            }
+                        });
+            } else {
+                ploge("removeAttachRestrictionForCarrier: SatelliteEnablementController is null");
+                try {
+                    callback.accept(SatelliteManager.SATELLITE_RESULT_INVALID_TELEPHONY_STATE);
+                } catch (RemoteException e) {
+                    ploge("removeAttachRestrictionForCarrier: " + e);
+                }
+            }
             return;
         }
-
-        handleRequestRemoveAttachRestrictionForCarrier(subId, reason, callback);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = subId;
+        args.arg2 = reason;
+        args.arg3 = callback;
+        sendMessage(obtainMessage(REQUEST_REMOVE_ATTACH_RESTRICTION_FOR_CARRIER, args));
     }
 
     private void handleRequestRemoveAttachRestrictionForCarrier(int subId,
@@ -3997,12 +4082,42 @@ public class SatelliteController extends Handler {
      * @return Set of reasons for disallowing satellite attach for carrier.
      */
     @NonNull public Set<Integer> getAttachRestrictionReasonsForCarrier(int subId) {
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            plogd("getAttachRestrictionReasonsForCarrier: subId=" + subId
+                    + ", using SatelliteEnablementController");
+            SatelliteEnablementController enablementController =
+                    SatelliteEnablementController.getInstance();
+            Set<Integer> result = new HashSet<>();
+            if (enablementController != null) {
+                plogd("getAttachRestrictionReasonsForCarrier: "
+                        + "delegating to SatelliteEnablementController");
+                result = enablementController.getRestrictions(subId);
+                plogd("getAttachRestrictionReasonsForCarrier: delegated result=" + result
+                        + " for subId=" + subId);
+            } else {
+                ploge("getAttachRestrictionReasonsForCarrier: "
+                        + "SatelliteEnablementController is null, cannot get restrictions");
+            }
+            return result;
+        }
         Set<Integer> resultSet =
                 mSatelliteAttachRestrictionForCarrierArray.get(subId);
         if (resultSet == null) {
             return new HashSet<>();
         }
         return new HashSet<>(resultSet);
+    }
+
+    /**
+     * Check if the satellite communication is restricted by user for the carrier.
+     *
+     * @param subId Subscription ID.
+     * @return {@code true} if restricted by user, {@code false} otherwise.
+     */
+    public boolean isRestrictedByUser(int subId) {
+        Set<Integer> restrictions = getAttachRestrictionReasonsForCarrier(subId);
+        plogd("isRestrictedByUser: subId=" + subId + ", restrictions=" + restrictions);
+        return restrictions.contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER);
     }
 
     /**
@@ -4014,14 +4129,9 @@ public class SatelliteController extends Handler {
     public void requestNtnSignalStrength(@NonNull ResultReceiver result) {
         if (DBG) plogd("requestNtnSignalStrength()");
 
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_NTN_SIGNAL_STRENGTH, args));
-            return;
-        }
-
-        handleRequestNtnSignalStrength(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_NTN_SIGNAL_STRENGTH, args));
     }
 
     private void handleRequestNtnSignalStrength(@NonNull ResultReceiver result) {
@@ -4699,13 +4809,31 @@ public class SatelliteController extends Handler {
         return getCarrierPlmnList(subId);
     }
 
-    private int getCarrierRoamingNtnConnectTypeForPlmn(int subId, String plmn) {
+    /**
+     * @return The list of all known satellite PLMNs.
+     */
+    @NonNull
+    public List<String> getAllSatellitePlmns() {
+        return new ArrayList<>(getAllPlmnSet());
+    }
+
+    /**
+     * Gets the carrier roaming non-terrestrial network (NTN) connection type for a
+     * specific PLMN.
+     *
+     * @param subId The subscription ID.
+     * @param plmn The PLMN string.
+     * @return The NTN connection type.
+     */
+    public int getCarrierRoamingNtnConnectTypeForPlmn(int subId, String plmn) {
         plogd("getCarrierRoamingNtnConnectTypeForPlmn: subId=" + subId + ", plmn=" + plmn);
         // get from configupdater
-        Integer ntnConnectTypePerPlmnViaConfigUpdater =
+        int ntnConnectTypePerPlmnViaConfigUpdater =
                 getNtnConnectTypeViaConfigupdater(subId, plmn);
-        if (ntnConnectTypePerPlmnViaConfigUpdater != null) {
-            logd("getCarrierRoamingNtnConnectTypeForPlmn: ntnConnectTypePerPlmnViaConfigUpdater="
+        if (ntnConnectTypePerPlmnViaConfigUpdater
+                != CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN) {
+            plogd("getCarrierRoamingNtnConnectTypeForPlmn: "
+                    + "ntnConnectTypePerPlmnViaConfigUpdater="
                     + ntnConnectTypePerPlmnViaConfigUpdater);
             return ntnConnectTypePerPlmnViaConfigUpdater;
         }
@@ -4728,6 +4856,46 @@ public class SatelliteController extends Handler {
     }
 
     /**
+     * Gets the emergency call-to-satellite handover type for a specific PLMN.
+     *
+     * @param subId The subscription ID.
+     * @param plmn The PLMN string.
+     * @return The handover type.
+     */
+    public int getEmergencyCallToSatelliteHandoverTypeForPlmn(int subId, String plmn) {
+        plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: subId=" + subId + ", plmn=" + plmn);
+        // get from configupdater
+        int handoverTypePerPlmnViaConfigUpdater =
+                getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater(subId, plmn);
+        if (handoverTypePerPlmnViaConfigUpdater
+                != SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN) {
+            plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: "
+                    + "handoverTypePerPlmnViaConfigUpdater="
+                    + handoverTypePerPlmnViaConfigUpdater);
+            return handoverTypePerPlmnViaConfigUpdater;
+        }
+
+        // get from carrierconfig
+        PersistableBundle perPlmnConfigs = getPersistableBundle(subId)
+                .getPersistableBundle(CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE);
+        if (perPlmnConfigs == null) {
+            plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: "
+                    + "perPlmnConfigs is null");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+        PersistableBundle plmnSpecificConfig = perPlmnConfigs.getPersistableBundle(plmn);
+        if (plmnSpecificConfig == null) {
+            plogd("getEmergencyCallToSatelliteHandoverTypeForPlmn: "
+                    + "plmnSpecificConfig is null");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+        return plmnSpecificConfig.getInt(
+                CarrierConfigManager
+                        .KEY_CARRIER_ROAMING_NTN_EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_INT,
+                SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN);
+    }
+
+    /**
      * @param subId Subscription ID.
      * @return The list of satellite PLMNs used for connecting to satellite networks.
      * <p>
@@ -4747,7 +4915,7 @@ public class SatelliteController extends Handler {
             return result;
         }
         List<String> allCarrierPlmns = getSatellitePlmnsForCarrier(subId);
-        int carrierRoamingNtnConnectType = getCarrierRoamingNtnConnectType(subId);
+        int carrierRoamingNtnConnectType = getGlobalCarrierRoamingNtnConnectType(subId);
         if (carrierRoamingNtnConnectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL) {
             return allCarrierPlmns;
         } else if (carrierRoamingNtnConnectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID) {
@@ -4761,6 +4929,23 @@ public class SatelliteController extends Handler {
             }
         }
         return result;
+    }
+
+    private int getGlobalCarrierRoamingNtnConnectType(int subId) {
+        return getConfigForSubId(subId).getInt(
+                    KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
+    }
+
+    /**
+     * Checks if the given NTN connect type is manual or hybrid (guarded by flag).
+     *
+     * @param connectType The NTN connect type.
+     * @return {@code true} if manual or hybrid, {@code false} otherwise.
+     */
+    private boolean isManualOrHybridNtnConnectType(int connectType) {
+        return (connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_MANUAL)
+                || (mFeatureFlags.vzwAstSkyloFallback()
+                        && connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_HYBRID);
     }
 
     /**
@@ -4948,7 +5133,15 @@ public class SatelliteController extends Handler {
         return config.isEmergencyMessagingSupportedBySubId(subId);
     }
 
-    private boolean isSatelliteEmergencyMessagingSupportedViaCarrier(int subId) {
+    /**
+     * Checks if satellite emergency messaging is supported via the carrier for a
+     * given subscription.
+     *
+     * @param subId The subscription ID.
+     * @return {@code true} if emergency messaging is supported, {@code false}
+     *         otherwise.
+     */
+    public boolean isSatelliteEmergencyMessagingSupportedViaCarrier(int subId) {
         if (!isSatelliteSupportedViaCarrier(subId)) {
             return false;
         }
@@ -4997,7 +5190,7 @@ public class SatelliteController extends Handler {
             return false;
         }
         ServiceState serviceState = phone.getServiceState();
-        boolean isUsingNtn = serviceState != null && serviceState.isUsingNonTerrestrialNetwork();
+        boolean isUsingNtn = isNonTerrestrialNetworkInService(serviceState);
         logd("isUsingNonTerrestrialNetworkViaCarrier: subId=" + subId
                 + " isUsingNtn=" + isUsingNtn);
         return isUsingNtn;
@@ -5038,6 +5231,7 @@ public class SatelliteController extends Handler {
      */
     public boolean isInSatelliteModeForCarrierRoaming(@Nullable Phone phone) {
         if (phone == null) {
+            ploge("isInSatelliteModeForCarrierRoaming: phone=null");
             return false;
         }
 
@@ -5045,47 +5239,72 @@ public class SatelliteController extends Handler {
         int connectType = getCarrierRoamingNtnConnectType(subId);
         if (connectType == CARRIER_ROAMING_NTN_CONNECT_MANUAL
                 || (mFeatureFlags.vzwAstSkyloFallback()
-                        && connectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID)) {
+                && connectType == CARRIER_ROAMING_NTN_CONNECT_HYBRID)) {
+            plogd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", connectType=" + connectType);
             return isInCarrierRoamingNbIotNtn(phone);
         }
 
         if (!isSatelliteSupportedViaCarrier(subId)) {
+            plogd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", connectType=" + connectType
+                    + ", result=false");
             return false;
         }
 
         ServiceState serviceState = phone.getServiceState();
         if (serviceState == null) {
+            ploge("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", serviceState=null");
             return false;
         }
 
-        if (serviceState.isUsingNonTerrestrialNetwork()) {
+        if (isNonTerrestrialNetworkInService(serviceState)) {
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", isNonTerrestrialNetworkInService=true");
             return true;
         }
 
         if (getWwanIsInService(serviceState)
-                || serviceState.getState() == ServiceState.STATE_POWER_OFF) {
+                || serviceState.getState() == ServiceState.STATE_POWER_OFF
+                || !isSatelliteAttachEnabledForCarrierByUser(subId)) {
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + ", serviceState=" + serviceState.getState()
+                    + ", isSatelliteAttachEnabledForCarrierByUser="
+                    + isSatelliteAttachEnabledForCarrierByUser(subId));
             // Device is connected to terrestrial network which has coverage or radio is turned off
             resetCarrierRoamingSatelliteModeParams(subId);
             return false;
         }
 
         Long lastDisconnectedTime = mLastSatelliteDisconnectedTimesMillis.get(subId);
-        long satelliteConnectionHysteresisTime =
-                getSatelliteConnectionHysteresisTimeMillis(subId);
-        if (lastDisconnectedTime != null
-                && (getElapsedRealtime() - lastDisconnectedTime)
-                <= satelliteConnectionHysteresisTime) {
-            logd("isInSatelliteModeForCarrierRoaming: " + "subId:" + subId
-                    + " is connected to satellite within hysteresis time");
+        if (lastDisconnectedTime == null) {
+            if (mWasSatelliteConnectedViaCarrier.getOrDefault(subId, false)) {
+                logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                        + " transient state, setting lastDisconnectedTime to now");
+                mLastSatelliteDisconnectedTimesMillis.put(subId, getElapsedRealtime());
+                return true;
+            } else {
+                logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                        + " lastDisconnectedTime=null");
+                return false;
+            }
+        }
+
+        long satelliteConnectionHysteresisTime = getSatelliteConnectionHysteresisTimeMillis(subId);
+        long elapsedMillis = getElapsedRealtime() - lastDisconnectedTime;
+        if (elapsedMillis <= satelliteConnectionHysteresisTime) {
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + " is connected to satellite within hysteresis time."
+                    + " elapsedMillis=" + elapsedMillis
+                    + ", hysteresisMillis=" + satelliteConnectionHysteresisTime);
             return true;
         } else {
-            logd(
-                    "isInSatelliteModeForCarrierRoaming: "
-                            + "subId:"
-                            + subId
-                            + " is not connected to satellite within hysteresis time."
-                            + " Resetting carrier roaming satellite mode params");
-            resetCarrierRoamingSatelliteModeParams(subId);
+            logd("isInSatelliteModeForCarrierRoaming: subId=" + subId
+                    + " is not connected to satellite within hysteresis time."
+                    + " elapsedMillis=" + elapsedMillis
+                    + ", hysteresisMillis=" + satelliteConnectionHysteresisTime
+                    + ". Resetting carrier roaming satellite mode params");
             return false;
         }
     }
@@ -5304,27 +5523,23 @@ public class SatelliteController extends Handler {
             @Nullable Map<String, List<Integer>> plmnServiceTypeMap,
             @Nullable Map<String, Integer> plmnDataServicePolicyMap,
             @Nullable Map<String, Integer> plmnVoiceServicePolicyMap,
+            @Nullable List<String> purchaseCapablePLMNList,
             @Nullable IIntegerConsumer callback) {
         plogd("onSatelliteEntitlementStatusUpdated: subId=" + subId
                 + ", entitlementEnabled=" + entitlementEnabled);
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.argi1 = subId;
-            args.argi2 = entitlementEnabled ? TRUE : FALSE;
-            args.arg1 = allowedPlmnList;
-            args.arg2 = barredPlmnList;
-            args.arg3 = plmnDataPlanMap;
-            args.arg4 = plmnServiceTypeMap;
-            args.arg5 = plmnDataServicePolicyMap;
-            args.arg6 = plmnVoiceServicePolicyMap;
-            args.arg7 = callback;
-            sendMessage(obtainMessage(EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED, args));
-            return;
-        }
-
-        handleSatelliteEntitlementStatusUpdated(subId, entitlementEnabled, allowedPlmnList,
-                barredPlmnList, plmnDataPlanMap, plmnServiceTypeMap, plmnDataServicePolicyMap,
-                plmnVoiceServicePolicyMap, callback);
+        EntitlementStatusArgs entitlementStatusArgs = new EntitlementStatusArgs(
+                subId,
+                entitlementEnabled,
+                allowedPlmnList,
+                barredPlmnList,
+                plmnDataPlanMap,
+                plmnServiceTypeMap,
+                plmnDataServicePolicyMap,
+                plmnVoiceServicePolicyMap,
+                purchaseCapablePLMNList,
+                callback);
+        sendMessage(obtainMessage(EVENT_SATELLITE_ENTILEMENT_STATUS_UPDATED,
+                entitlementStatusArgs));
     }
 
     private void handleSatelliteEntitlementStatusUpdated(int subId, boolean entitlementEnabled,
@@ -5333,6 +5548,7 @@ public class SatelliteController extends Handler {
             @Nullable Map<String, List<Integer>> plmnServiceTypeMap,
             @Nullable Map<String, Integer> plmnDataServicePolicyMap,
             @Nullable Map<String, Integer> plmnVoiceServicePolicyMap,
+            @Nullable List<String> purchaseCapablePLMNList,
             @Nullable IIntegerConsumer callback) {
         if (callback == null) {
             callback = new IIntegerConsumer.Stub() {
@@ -5360,6 +5576,9 @@ public class SatelliteController extends Handler {
         if (plmnVoiceServicePolicyMap == null) {
             plmnVoiceServicePolicyMap = new HashMap<>();
         }
+        if (purchaseCapablePLMNList == null) {
+            purchaseCapablePLMNList = new ArrayList<>();
+        }
         logd("handleSatelliteEntitlementStatusUpdated: "
                 + "subId=" + subId + ", entitlementEnabled="
                 + entitlementEnabled + ", allowedPlmnList=["
@@ -5368,7 +5587,8 @@ public class SatelliteController extends Handler {
                 + ", plmnDataPlanMap =" + plmnDataPlanMap.toString()
                 + ", plmnServiceTypeMap =" + plmnServiceTypeMap.toString()
                 + ", plmnDataServicePolicyMap=" + plmnDataServicePolicyMap.toString()
-                + ", plmnVoiceServicePolicyMap=" + plmnVoiceServicePolicyMap.toString());
+                + ", plmnVoiceServicePolicyMap=" + plmnVoiceServicePolicyMap.toString()
+                + ", purchaseCapablePLMNList=" + purchaseCapablePLMNList.toString());
 
         if (mSatelliteEntitlementStatusPerCarrier.computeIfAbsent(
                 subId, k -> false) != entitlementEnabled) {
@@ -5382,6 +5602,14 @@ public class SatelliteController extends Handler {
             }
         }
 
+        if (mSatelliteEntitlementStatusPerCarrier.computeIfAbsent(subId, k -> false)) {
+            removeAttachRestrictionForCarrier(subId,
+                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
+        } else {
+            addAttachRestrictionForCarrier(subId,
+                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
+        }
+
         if (isValidPlmnList(allowedPlmnList) && isValidPlmnList(barredPlmnList)) {
             mMergedPlmnListPerCarrier.remove(subId);
             mEntitlementPlmnListPerCarrier.put(subId, allowedPlmnList);
@@ -5389,6 +5617,7 @@ public class SatelliteController extends Handler {
             mEntitlementDataPlanMapPerCarrier.put(subId, plmnDataPlanMap);
             mEntitlementDataServicePolicyMapPerCarrier.put(subId, plmnDataServicePolicyMap);
             mEntitlementVoiceServicePolicyMapPerCarrier.put(subId, plmnVoiceServicePolicyMap);
+            mEntitlementPlmnPurchaseCapableMapPerCarrier.put(subId, purchaseCapablePLMNList);
             updateAndNotifyChangesInCarrierRoamingNtnAvailableServices(subId,
                     plmnServiceTypeMap);
             updatePlmnListPerCarrier(subId);
@@ -5404,12 +5633,16 @@ public class SatelliteController extends Handler {
                     + "or invalid barredPlmnList");
         }
 
-        if (mSatelliteEntitlementStatusPerCarrier.computeIfAbsent(subId, k -> false)) {
-            removeAttachRestrictionForCarrier(subId,
-                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
-        } else {
-            addAttachRestrictionForCarrier(subId,
-                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            Phone phone = SatelliteServiceUtils.getPhone(subId);
+            if (phone != null) {
+                phone.notifySatelliteEntitlementStatusUpdated(
+                        new SatelliteEntitlementStatus.Builder()
+                                .setEnabled(entitlementEnabled)
+                                .setDataMode(getSatelliteDataSupportMode(subId))
+                                .setVoiceStatus(getSatelliteVoiceServicePolicyForPlmn(subId, ""))
+                                .build());
+            }
         }
     }
 
@@ -5684,6 +5917,7 @@ public class SatelliteController extends Handler {
         setIsSatelliteSupported(supported);
         mSatelliteSessionController = SatelliteSessionController.make(
                 mContext, getLooper(), mFeatureFlags, supported);
+
         plogd("updateSatelliteSupportedState: create a new SatelliteSessionController because "
                 + "satellite supported state has changed to " + supported);
 
@@ -6279,11 +6513,13 @@ public class SatelliteController extends Handler {
     }
 
     private boolean isMockModemAllowed() {
-        return (DEBUG || SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, true));
+        return (DEBUG || SystemProperties.getBoolean(ALLOW_MOCK_MODEM_PROPERTY, false));
     }
 
     private void configureSatellitePlmnForCarrier(int subId) {
-        logd("configureSatellitePlmnForCarrier");
+        plogd("configureSatellitePlmnForCarrier: subId=" + subId
+                + ", isRestricted=" + isSatelliteRestrictedForCarrier(subId)
+                + ", allowedPlmns=" + getAllowedCarrierPlmnListForModem(subId));
         Phone phone = SatelliteServiceUtils.getPhone(subId);
         if (phone == null) {
             ploge("configureSatellitePlmnForCarrier: phone is null for subId=" + subId);
@@ -6300,8 +6536,10 @@ public class SatelliteController extends Handler {
             List<String> disallowedPlmns = allPlmnList.stream()
                     .filter(plmn -> !allowedPlmnsSet.contains(plmn))
                     .collect(Collectors.toList());
+            Map<String, List<Integer>> supportedTechMap = getPlmnSatelliteTechForCarrier(subId);
             SatellitePlmnNetworkInfo satellitePlmnNetworkInfo =
-                    SatellitePlmnNetworkInfo.fromPlmn(subId, allowedPlmns, disallowedPlmns);
+                    SatellitePlmnNetworkInfo.fromPlmn(subId, allowedPlmns,
+                            disallowedPlmns, supportedTechMap);
             plogd("configureSatellitePlmnForCarrier: satellitePlmnNetworkInfo="
                     + satellitePlmnNetworkInfo);
             phone.setSatelliteNetworkInfo(phone.getPhoneId(),
@@ -6329,12 +6567,15 @@ public class SatelliteController extends Handler {
     }
 
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PACKAGE)
+    @NonNull
     public Set<String> getAllPlmnSet() {
         Set<String> allPlmnSetFromSubInfo = new HashSet<>();
         int[] activeSubIdArray = mSubscriptionManagerService.getActiveSubIdList(true);
         for (int activeSubId : activeSubIdArray) {
             allPlmnSetFromSubInfo.addAll(getCarrierPlmnList(activeSubId));
             allPlmnSetFromSubInfo.addAll(getBarredPlmnList(activeSubId));
+            allPlmnSetFromSubInfo.addAll(getEmergencyPlmnList(activeSubId));
+            allPlmnSetFromSubInfo.addAll(getDisasterPlmnList(activeSubId));
         }
         allPlmnSetFromSubInfo.addAll(mSatellitePlmnListFromOverlayConfig);
         allPlmnSetFromSubInfo.addAll(getDeviceSatellitePlmnListFromConfigUpdater());
@@ -6362,11 +6603,13 @@ public class SatelliteController extends Handler {
      * @param subId The subscription ID to retrieve the satellite PLMNs for.
      * @return A list of satellite PLMNs for the given subscription ID.
      */
+    @NonNull
     public List<String> getCarrierPlmnList(int subId) {
         return mMergedPlmnListPerCarrier.computeIfAbsent(
                 subId, k -> new ArrayList<>()).stream().toList();
     }
 
+    @NonNull
     private List<String> getBarredPlmnList(int subId) {
         return mEntitlementBarredPlmnListPerCarrier.computeIfAbsent(
                 subId, k -> new ArrayList<>()).stream().toList();
@@ -6393,16 +6636,18 @@ public class SatelliteController extends Handler {
 
     private void setCarrierRoamingNtnAllSatellitePlmnSet(Set<String> allSatellitePlmnSet) {
         synchronized (mCarrierRoamingNtnAllSatellitePlmnSetLock) {
-            mCarrierRoamingNtnAllSatellitePlmnSet = allSatellitePlmnSet;
+            mCarrierRoamingNtnAllSatellitePlmnSet = (allSatellitePlmnSet == null) ? null
+                    : new HashSet<>(allSatellitePlmnSet);
         }
     }
 
+    @NonNull
     private Set<String> getCarrierRoamingNtnAllSatellitePlmnSetFromStorage() {
         synchronized (mCarrierRoamingNtnAllSatellitePlmnSetLock) {
             if (mCarrierRoamingNtnAllSatellitePlmnSet != null) {
                 plogd("getCarrierRoamingNtnAllSatellitePlmnSetFromStorage: "
                         + mCarrierRoamingNtnAllSatellitePlmnSet);
-                return mCarrierRoamingNtnAllSatellitePlmnSet;
+                return new HashSet<>(mCarrierRoamingNtnAllSatellitePlmnSet);
             }
         }
 
@@ -6422,7 +6667,7 @@ public class SatelliteController extends Handler {
 
             setCarrierRoamingNtnAllSatellitePlmnSet(allSatellitePlmnSet);
             plogd("getCarrierRoamingNtnAllSatellitePlmnSetFromStorage: " + allSatellitePlmnSet);
-            return allSatellitePlmnSet;
+            return new HashSet<>(allSatellitePlmnSet);
         }
     }
 
@@ -6471,18 +6716,16 @@ public class SatelliteController extends Handler {
             plogd("updatePlmnListPerCarrier: entitlementPlmnList="
                     + String.join(",", entitlementPlmnList)
                     + " size=" + entitlementPlmnList.size());
-            if (!entitlementPlmnList.isEmpty()) {
-                mMergedPlmnListPerCarrier.put(subId, entitlementPlmnList);
-                plogd("mMergedPlmnListPerCarrier is updated by Entitlement");
-                mCarrierRoamingSatelliteControllerStats.reportConfigDataSource(subId,
-                        SatelliteConstants.CONFIG_DATA_SOURCE_ENTITLEMENT);
-                // update service data policy configured for the device
-                int dataPolicy = mapDataPolicyForMetrics(getSatelliteDataSupportMode(subId));
-                plogd("supported satellite data mode reported: " + dataPolicy);
-                mCarrierRoamingSatelliteControllerStats.reportServiceDataPolicy(
-                        subId, dataPolicy);
-                return;
-            }
+            mMergedPlmnListPerCarrier.put(subId, entitlementPlmnList);
+            plogd("mMergedPlmnListPerCarrier is updated by Entitlement");
+            mCarrierRoamingSatelliteControllerStats.reportConfigDataSource(subId,
+                    SatelliteConstants.CONFIG_DATA_SOURCE_ENTITLEMENT);
+            // update service data policy configured for the device
+            int dataPolicy = mapDataPolicyForMetrics(getSatelliteDataSupportMode(subId));
+            plogd("supported satellite data mode reported: " + dataPolicy);
+            mCarrierRoamingSatelliteControllerStats.reportServiceDataPolicy(
+                    subId, dataPolicy);
+            return;
         }
 
         SatelliteConfig satelliteConfig = getSatelliteConfig();
@@ -6689,6 +6932,7 @@ public class SatelliteController extends Handler {
                         KEY_SATELLITE_SUPPORTED_MSG_APPS_STRING_ARRAY,
                         KEY_REGIONAL_SATELLITE_EARFCN_BUNDLE,
                         KEY_SATELLITE_DATA_SUPPORT_MODE_INT,
+                        KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL,
                         KEY_SATELLITE_CONNECTED_NOTIFICATION_THROTTLE_MILLIS_INT,
                         KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE,
                         KEY_SATELLITE_SUPPORTED_EMERGENCY_PLMN_STRING_ARRAY,
@@ -6703,6 +6947,9 @@ public class SatelliteController extends Handler {
         }
         if (config == null || config.isEmpty()) {
             config = CarrierConfigManager.getDefaultConfig();
+            logd("getConfigForSubId: subId= " + subId + ", defaultConfig= " + config);
+        } else {
+            logd("getConfigForSubId: subId= " + subId + ", config= " + config);
         }
         return config;
     }
@@ -6733,6 +6980,10 @@ public class SatelliteController extends Handler {
 
     private void getSatelliteEnabledForCarrierAtModem(int subId) {
         Phone phone = SatelliteServiceUtils.getPhone(subId);
+        if (phone == null) {
+            ploge("getSatelliteEnabledForCarrierAtModem: phone is null for subId=" + subId);
+            return;
+        }
         if (!mIsSatelliteAttachEnabledForCarrierArrayPerSub.containsKey(subId)) {
             // Get enabled status from modem for new subscription
             sendRequestAsync(CMD_GET_SATELLITE_ENABLED_FOR_CARRIER, null, phone);
@@ -6753,6 +7004,63 @@ public class SatelliteController extends Handler {
                 SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER, null);
     }
 
+    /**
+     * Get satellite network attach controlled with FPLMN status from SatelliteConfigParser.
+     *
+     * @param subId the subscription identifier.
+     * @return Whether satellite network attach controlled with FPLMN is enabled for the
+     * subscription id from dynamic config. Returns {@code null} if it is not set.
+     */
+    private Boolean isSatelliteNetworkAttachControlledWithFplmnViaConfigupdater(int subId) {
+        SatelliteConfig config = getSatelliteConfig();
+        if (config == null) {
+            logd("isSatelliteNetworkAttachControlledWithFplmnViaConfigupdater:"
+                    + " return null (satelliteConfig is null)");
+            return null;
+        }
+
+        return config.isSatelliteNetworkAttachControlledWithFplmnBySubId(subId);
+    }
+
+    /**
+     * Checks whether satellite network attach controlled with FPLMN is enabled by the carrier for
+     * the given subscription ID.
+     *
+     * <p>This method determines the satellite network attach controlled with FPLMN status by
+     * evaluating configurations in the following order of priority:
+     *
+     * <ol>
+     *   <li>It first checks if the status defined in the {@code SatelliteConfig} ({@code
+     *   isSatelliteNetworkAttachControlledWithFplmnViaConfigupdater}).
+     *   <li>If the value is {@code null} (not configured via ConfigUpdater), it falls back to
+     *   the static carrier configuration using
+     *   {@link CarrierConfigManager#KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL}.
+     * </ol>
+     *
+     * @param subId The subscription ID for which the status is being checked.
+     * @return {@code true} if satellite network attach controlled with FPLMN is enabled by the
+     * carrier for the given {@code subId}, {@code false} otherwise.
+     */
+    public boolean isSatelliteNetworkAttachControlledWithFplmn(int subId) {
+        Boolean isNetworkAttachControlledWithFplmn =
+                isSatelliteNetworkAttachControlledWithFplmnViaConfigupdater(subId);
+        if (isNetworkAttachControlledWithFplmn != null) {
+            plogd("isSatelliteNetworkAttachControlledWithFplmn: using SatelliteConfig for"
+                    + " subId=" + subId
+                    + ", isSatelliteNetworkAttachControlledWithFplmn="
+                    + isNetworkAttachControlledWithFplmn);
+            return isNetworkAttachControlledWithFplmn;
+        }
+
+        boolean isSatelliteNetworkAttachControlledWithFplmn =
+                getConfigForSubId(subId)
+                        .getBoolean(KEY_SATELLITE_NETWORK_ATTACH_CONTROLLED_WITH_FPLMN_BOOL, false);
+        plogd("isSatelliteNetworkAttachControlledWithFplmn: using CarrierConfig for subId=" + subId
+                + ", isSatelliteNetworkAttachControlledWithFplmn="
+                + isSatelliteNetworkAttachControlledWithFplmn);
+        return isSatelliteNetworkAttachControlledWithFplmn;
+    }
+
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     protected void updateCarrierConfig(int subId) {
         mCarrierConfigArray.put(subId, getConfigForSubId(subId));
@@ -6771,6 +7079,7 @@ public class SatelliteController extends Handler {
             mEntitlementServiceTypeMapPerCarrier.remove(subId);
             mEntitlementDataServicePolicyMapPerCarrier.remove(subId);
             mEntitlementVoiceServicePolicyMapPerCarrier.remove(subId);
+            mEntitlementPlmnPurchaseCapableMapPerCarrier.remove(subId);
             return;
         }
 
@@ -6950,8 +7259,11 @@ public class SatelliteController extends Handler {
             return isAttachSupported;
         }
 
-        return getConfigForSubId(subId)
+        boolean isSatelliteSupportedViaCarrier = getConfigForSubId(subId)
                 .getBoolean(KEY_SATELLITE_ATTACH_SUPPORTED_BOOL);
+        logd("isSatelliteSupportedViaCarrier: using CarrierConfig for subId=" + subId
+                + ", isAttachSupported=" + isSatelliteSupportedViaCarrier);
+        return isSatelliteSupportedViaCarrier;
     }
 
     private Boolean isSatelliteEntitlementSupportedViaConfigupdater(int subId) {
@@ -7038,9 +7350,8 @@ public class SatelliteController extends Handler {
     }
 
     private boolean isSatelliteEntitlementEnabled(int subId) {
-        return !mSatelliteAttachRestrictionForCarrierArray
-                .getOrDefault(subId, Collections.emptySet()).contains(
-                        SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT);
+        return !getAttachRestrictionReasonsForCarrier(subId)
+                .contains(SatelliteManager.SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT);
     }
 
     private boolean isOnlyEmergencyServiceSupported(int subId) {
@@ -7088,7 +7399,7 @@ public class SatelliteController extends Handler {
     }
 
     @NonNull
-    private List<String> getDisasterPlmnList(int subId) {
+    public List<String> getDisasterPlmnList(int subId) {
         return mSupportedDisasterPlmnsPerCarrierFromConfig.getOrDefault(subId, new ArrayList<>());
     }
 
@@ -7098,17 +7409,24 @@ public class SatelliteController extends Handler {
      *
      * @param subId Associated subscription ID
      */
-    private List<String> getAllowedCarrierPlmnListForModem(int subId) {
+    public List<String> getAllowedCarrierPlmnListForModem(int subId) {
         List<String> plmnList = new ArrayList<>();
         boolean isSatelliteRestrictedForCarrier = isSatelliteRestrictedForCarrier(subId);
         plogd("getAllowedCarrierPlmnListForModem: subId=" + subId
                 + ", isSatelliteRestrictedForCarrier=" + isSatelliteRestrictedForCarrier);
-        if (isOnlyEmergencyServiceSupported(subId)) {
-            plmnList.addAll(getEmergencyPlmnList(subId));
-            plmnList.addAll(getDisasterPlmnList(subId));
-        } else if (!isSatelliteRestrictedForCarrier) {
+        if (!isSatelliteRestrictedForCarrier) {
             plmnList.addAll(getCarrierPlmnList(subId));
-            plmnList.removeAll(getEmergencyPlmnList(subId));
+            if (!getConfigForSubId(subId).getBoolean(KEY_SATELLITE_ENTITLEMENT_SUPPORTED_BOOL,
+                    false)) {
+                plmnList.removeAll(getEmergencyPlmnList(subId));
+            }
+        } else {
+            if (isOnlyEmergencyServiceSupported(subId)) {
+                plmnList.addAll(getEmergencyPlmnList(subId));
+            }
+            if (isDisasterServiceSupported(subId)) {
+                plmnList.addAll(getDisasterPlmnList(subId));
+            }
         }
 
         plogd("getAllowedCarrierPlmnListForModem: plmnList=" + String.join(",", plmnList));
@@ -7332,6 +7650,12 @@ public class SatelliteController extends Handler {
      * {@code false} otherwise.
      */
     private boolean isSatelliteAttachEnabledForCarrierByUser(int subId) {
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            ploge("isSatelliteAttachEnabledForCarrierByUser: using SatelliteEnablementController"
+                    + " for subId=" + subId);
+            return !SatelliteEnablementController.getInstance().getRestrictions(subId).contains(
+                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER);
+        }
         Set<Integer> cachedRestrictionSet =
                 mSatelliteAttachRestrictionForCarrierArray.get(subId);
         if (cachedRestrictionSet != null) {
@@ -7396,8 +7720,7 @@ public class SatelliteController extends Handler {
      * @return {@code true} when there is at least on reason, {@code false} otherwise.
      */
     private boolean hasReasonToRestrictSatelliteCommunicationForCarrier(int subId) {
-        final Set<Integer> restrictionSet = mSatelliteAttachRestrictionForCarrierArray
-                .getOrDefault(subId, Collections.emptySet());
+        final Set<Integer> restrictionSet = getAttachRestrictionReasonsForCarrier(subId);
         final boolean hasReasonToRestrict = !restrictionSet.isEmpty();
         if (hasReasonToRestrict) {
             plogd("hasReasonToRestrictSatelliteCommunicationForCarrier: subId=" + subId
@@ -7407,17 +7730,19 @@ public class SatelliteController extends Handler {
     }
 
     private void updateRestrictReasonForEntitlementPerCarrier(int subId) {
-        if (!isSatelliteEntitlementSupported(subId)) {
-            plogd("don't support entitlement");
-            return;
-        }
-
         IIntegerConsumer callback = new IIntegerConsumer.Stub() {
             @Override
             public void accept(int result) {
                 plogd("updateRestrictReasonForEntitlementPerCarrier:" + result);
             }
         };
+
+        if (!isSatelliteEntitlementSupported(subId)) {
+            plogd("don't support entitlement");
+            removeAttachRestrictionForCarrier(subId,
+                    SATELLITE_COMMUNICATION_RESTRICTION_REASON_ENTITLEMENT, callback);
+            return;
+        }
         if (!mSatelliteEntitlementStatusPerCarrier.containsKey(subId)) {
             plogd("updateRestrictReasonForEntitlementPerCarrier: no correspondent cache, "
                     + "load from persist storage");
@@ -7472,9 +7797,7 @@ public class SatelliteController extends Handler {
         try {
             mSubscriptionManagerService.setSubscriptionProperty(subId,
                     SATELLITE_ATTACH_ENABLED_FOR_CARRIER,
-                    mSatelliteAttachRestrictionForCarrierArray.get(subId)
-                            .contains(SATELLITE_COMMUNICATION_RESTRICTION_REASON_USER)
-                            ? "0" : "1");
+                    isRestrictedByUser(subId) ? "0" : "1");
         } catch (IllegalArgumentException | SecurityException ex) {
             ploge("persistSatelliteAttachEnabledForCarrierSetting, ex=" + ex);
             return false;
@@ -7503,6 +7826,15 @@ public class SatelliteController extends Handler {
      */
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     public boolean isSatelliteEnabledForCarrierAtModem(int subId) {
+        if (mFeatureFlags.satelliteUpsell26q4()) {
+            plogd("isSatelliteEnabledForCarrierAtModem: using AutoModeConnectionController"
+                    + " for subId=" + subId);
+            AutoModeConnectionController connectionController =
+                    AutoModeConnectionController.getInstance();
+            if (connectionController != null) {
+                return connectionController.isSatelliteEnabledForCarrierAtModem(subId);
+            }
+        }
         return mIsSatelliteAttachEnabledForCarrierArrayPerSub.getOrDefault(subId, false);
     }
 
@@ -7720,7 +8052,7 @@ public class SatelliteController extends Handler {
                         + "  isUsingNonTerrestrialNetwork = "
                         + serviceState.isUsingNonTerrestrialNetwork());
             }
-            if (serviceState.isUsingNonTerrestrialNetwork()) {
+            if (isNonTerrestrialNetworkInService(serviceState)) {
                 if (sessionStats != null) {
                     sessionStats.onSignalStrength(phone);
                     if (!mWasSatelliteConnectedViaCarrier.computeIfAbsent(subId, k -> false)) {
@@ -7922,33 +8254,61 @@ public class SatelliteController extends Handler {
      *         list. Returns an empty map if no configurations are found for the given subId.
      */
     @NonNull
-    private Map<String, List<Integer>> getPlmnSatelliteTechForCarrier(int subId) {
+    public Map<String, List<Integer>> getPlmnSatelliteTechForCarrier(int subId) {
         return mSatelliteTechPerPlmnForActiveSubId.getOrDefault(subId, new HashMap<>());
     }
 
-    @Nullable
-    private Integer getNtnConnectTypeViaConfigupdater(int subId, String plmn) {
+    private int getNtnConnectTypeViaConfigupdater(int subId, String plmn) {
         if (TextUtils.isEmpty(plmn)) {
-            logd("getNtnConnectTypeViaConfigupdater: return null (empty plmn)");
-            return null;
+            logd("getNtnConnectTypeViaConfigupdater: return UNKNOWN (empty plmn)");
+            return CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
         }
 
         SatelliteConfig satelliteConfig = getSatelliteConfig();
         if (satelliteConfig == null) {
-            logd("getNtnConnectTypeViaConfigupdater: return null (satelliteConfig is null)");
-            return null;
+            logd("getNtnConnectTypeViaConfigupdater: return UNKNOWN (satelliteConfig is null)");
+            return CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
         }
 
         SatelliteConfig.PlmnConfig plmnConfig =
                 satelliteConfig.getSatellitePlmnConfigBySubId(subId, plmn);
 
         if (plmnConfig == null) {
-            logd("getNtnConnectTypeViaConfigupdater: return null (plmnConfig is null)");
-            return null;
+            logd("getNtnConnectTypeViaConfigupdater: return UNKNOWN (plmnConfig is null)");
+            return CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
         }
 
         plogd("getNtnConnectTypeViaConfigupdater: connectType=" + plmnConfig.getNtnConnectType());
         return plmnConfig.getNtnConnectType();
+    }
+
+    private int getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater(
+            int subId, String plmn) {
+        if (TextUtils.isEmpty(plmn)) {
+            logd("getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater: "
+                    + "return UNKNOWN (empty plmn)");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+
+        SatelliteConfig satelliteConfig = getSatelliteConfig();
+        if (satelliteConfig == null) {
+            logd("getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater: "
+                    + "return UNKNOWN (satelliteConfig is null)");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+
+        SatelliteConfig.PlmnConfig plmnConfig =
+                satelliteConfig.getSatellitePlmnConfigBySubId(subId, plmn);
+
+        if (plmnConfig == null) {
+            logd("getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater: "
+                    + "return UNKNOWN (plmnConfig is null)");
+            return SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN;
+        }
+
+        plogd("getEmergencyCallToSatelliteHandoverTypeForPlmnFromConfigUpdater: handoverType="
+                + plmnConfig.getNtnEmergencyCallToSatelliteHandover());
+        return plmnConfig.getNtnEmergencyCallToSatelliteHandover();
     }
 
 
@@ -7968,50 +8328,33 @@ public class SatelliteController extends Handler {
             return;
         }
 
-        plogd("updateCurrentSatellitePerPlmnConfiguration: device is in NTN mode, with subId: "
-            + subId + " with plmn: " + plmn);
+        plogd("updateCurrentSatellitePerPlmnConfiguration: device is in NTN mode, subId="
+            + subId + ", plmn=" + plmn);
 
         SatellitePerPlmnConfiguration config = new SatellitePerPlmnConfiguration();
         config.plmn = plmn;
         config.currentSatelliteTechnology = currentSatelliteTechnology;
 
+        // 1. Get handover type (ConfigUpdater takes precedence, falls back to CarrierConfig)
+        config.handoverType =
+                getEmergencyCallToSatelliteHandoverTypeForPlmn(subId, plmn);
+
+        // 2. Get connect type (ConfigUpdater takes precedence, falls back to CarrierConfig)
+        config.connectType = getCarrierRoamingNtnConnectTypeForPlmn(subId, plmn);
+
+        // 3. Get supported technologies (only available in CarrierConfig)
         PersistableBundle perPlmnConfigs = getPersistableBundle(subId).getPersistableBundle(
             CarrierConfigManager.KEY_SATELLITE_CONFIGS_PER_PLMN_BUNDLE);
-        PersistableBundle plmnSpecificConfig = perPlmnConfigs.getPersistableBundle(plmn);
-        if (plmnSpecificConfig == null) {
-            plogd("updateCurrentSatellitePerPlmnConfiguration: plmnSpecificConfig is null");
-            Integer ntnConnectTypePerPlmnViaConfigupdater =
-                    getNtnConnectTypeViaConfigupdater(subId, plmn);
-            if (ntnConnectTypePerPlmnViaConfigupdater != null) {
-                logd("updateCurrentSatellitePerPlmnConfiguration: "
-                        + "ntnConnectTypePerPlmnViaConfigupdater="
-                        + ntnConnectTypePerPlmnViaConfigupdater);
-                config.connectType = ntnConnectTypePerPlmnViaConfigupdater;
-            } else {
-                config.connectType = CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN;
-            }
-            mCurrentSatellitePerPlmnConfigurations.put(subId, config);
-            return;
-        }
-
-        config.handoverType =
-                plmnSpecificConfig.getInt(
-                        CarrierConfigManager
-                            .KEY_CARRIER_ROAMING_NTN_EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_INT,
-                        SatelliteManager.EMERGENCY_CALL_TO_SATELLITE_HANDOVER_TYPE_UNKNOWN);
-
-        if (config.connectType == CarrierConfigManager.CARRIER_ROAMING_NTN_CONNECT_UNKNOWN) {
-            config.connectType = getCarrierRoamingNtnConnectTypeForPlmn(subId, plmn);
-            plogd("updateCurrentSatellitePerPlmnConfiguration: using CarrierConfig for subId="
-                    + subId + ", plmn=" + plmn + ", connectType=" + config.connectType);
-        }
-
-        int[] supportedSatelliteTechs = plmnSpecificConfig.getIntArray(
-                CarrierConfigManager.KEY_SATELLITE_TECHNOLOGY_INT_ARRAY);
-        if (supportedSatelliteTechs != null) {
-            for (int satelliteTech : supportedSatelliteTechs) {
-                if (SatelliteServiceUtils.isSatelliteTechSupported(satelliteTech)) {
-                    config.supportedSatelliteTechs.add(satelliteTech);
+        PersistableBundle plmnSpecificConfig = (perPlmnConfigs != null)
+                ? perPlmnConfigs.getPersistableBundle(plmn) : null;
+        if (plmnSpecificConfig != null) {
+            int[] supportedSatelliteTechs = plmnSpecificConfig.getIntArray(
+                    CarrierConfigManager.KEY_SATELLITE_TECHNOLOGY_INT_ARRAY);
+            if (supportedSatelliteTechs != null) {
+                for (int satelliteTech : supportedSatelliteTechs) {
+                    if (SatelliteServiceUtils.isSatelliteTechSupported(satelliteTech)) {
+                        config.supportedSatelliteTechs.add(satelliteTech);
+                    }
                 }
             }
         }
@@ -8139,6 +8482,7 @@ public class SatelliteController extends Handler {
     }
 
     private void evaluateCarrierRoamingNtnEligibilityChange() {
+        plogd("evaluateCarrierRoamingNtnEligibilityChange: start");
         registerForSatelliteCommunicationAccessStateChanged();
 
         if (isSatelliteEnabledOrBeingEnabled()) {
@@ -8264,16 +8608,37 @@ public class SatelliteController extends Handler {
         return mLastNotifiedNtnEligibility.get();
     }
 
-    private long getSatelliteConnectionHysteresisTimeMillis(int subId) {
+    /**
+     * Gets the satellite connection hysteresis time in milliseconds.
+     *
+     * @param subId The subscription ID.
+     * @return The hysteresis time in milliseconds.
+     */
+    public long getSatelliteConnectionHysteresisTimeMillis(int subId) {
+        SatelliteConfig satelliteConfig = getSatelliteConfig();
+        if (satelliteConfig != null) {
+            Integer hysteresisSec = satelliteConfig.getConnectHysteresisSecBySubId(subId);
+            if (hysteresisSec != null) {
+                plogd("getSatelliteConnectionHysteresisTimeMillis: subId=" + subId
+                        + ", use satellite config hysteresis_sec=" + hysteresisSec);
+                return hysteresisSec * 1000L;
+            }
+        }
+
         PersistableBundle config = getPersistableBundle(subId);
-        return (config.getInt(
-                KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT) * 1000L);
+        int hysteresis_sec = config.getInt(KEY_SATELLITE_CONNECTION_HYSTERESIS_SEC_INT);
+        logd("getSatelliteConnectionHysteresisTimeMillis: subId=" + subId
+                + ", hysteresis_sec=" + hysteresis_sec);
+        return (hysteresis_sec * 1000L);
     }
 
     private long getCarrierSupportedSatelliteNotificationHysteresisTimeMillis(int subId) {
         PersistableBundle config = getPersistableBundle(subId);
-        return (config.getInt(
-                KEY_CARRIER_SUPPORTED_SATELLITE_NOTIFICATION_HYSTERESIS_SEC_INT) * 1000L);
+        int hysteresis_sec =
+                config.getInt(KEY_CARRIER_SUPPORTED_SATELLITE_NOTIFICATION_HYSTERESIS_SEC_INT);
+        logd("getCarrierSupportedSatelliteNotificationHysteresisTimeMillis: subId=" + subId
+                + ", hysteresis_sec=" + hysteresis_sec);
+        return (hysteresis_sec * 1000L);
     }
 
     private void persistOemEnabledSatelliteProvisionStatus(boolean isProvisioned) {
@@ -8830,6 +9195,7 @@ public class SatelliteController extends Handler {
                                 newIntent.setData(Uri.parse("sms:"));
                                 return newIntent;
                             });
+                            finalIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                             context.startActivity(finalIntent);
                         }
                         case HOW_IT_WORKS_BUTTON -> {
@@ -8870,6 +9236,7 @@ public class SatelliteController extends Handler {
     }
 
     private void resetCarrierRoamingSatelliteModeParams(int subId) {
+        plogd("resetCarrierRoamingSatelliteModeParams: subId=" + subId);
         mLastSatelliteDisconnectedTimesMillis.remove(subId);
         mSatModeCapabilitiesForCarrierRoaming.remove(subId);
         mWasSatelliteConnectedViaCarrier.put(subId, false);
@@ -8886,6 +9253,7 @@ public class SatelliteController extends Handler {
     protected PersistableBundle getPersistableBundle(int subId) {
         PersistableBundle config = mCarrierConfigArray.get(subId);
         if (config == null) {
+            logd("getPersistableBundle: fetching config for subId=" + subId);
             config = getConfigForSubId(subId);
             mCarrierConfigArray.put(subId, config);
         }
@@ -9002,6 +9370,16 @@ public class SatelliteController extends Handler {
         }
 
         logv("getWwanIsInService: return false");
+        return false;
+    }
+
+    private boolean isNonTerrestrialNetworkInService(ServiceState serviceState) {
+        if (serviceState == null) return false;
+        for (NetworkRegistrationInfo nri : serviceState.getNetworkRegistrationInfoList()) {
+            if (nri.isNonTerrestrialNetwork() && nri.isInService()) {
+                return true;
+            }
+        }
         return false;
     }
 
@@ -9381,14 +9759,9 @@ public class SatelliteController extends Handler {
      *               or an error code if the request failed.
      */
     public void requestSatelliteDisplayName(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_SATELLITE_DISPLAY_NAME, args));
-            return;
-        }
-
-        handleRequestSatelliteDisplayName(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_SATELLITE_DISPLAY_NAME, args));
     }
 
     private void handleRequestSatelliteDisplayName(@NonNull ResultReceiver result) {
@@ -9434,14 +9807,9 @@ public class SatelliteController extends Handler {
      * to be used for provision if the request is successful or an error code if the request failed.
      */
     public void requestSatelliteSubscriberProvisionStatus(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_SATELLITE_SUBSCRIBER_PROVISION_STATUS, args));
-            return;
-        }
-
-        handleRequestSatelliteSubscriberProvisionStatus(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_SATELLITE_SUBSCRIBER_PROVISION_STATUS, args));
     }
 
     private void handleRequestSatelliteSubscriberProvisionStatus(@NonNull ResultReceiver result) {
@@ -9517,14 +9885,9 @@ public class SatelliteController extends Handler {
      *               id if the request is successful or an error code if the request failed.
      */
     public void requestSelectedNbIotSatelliteSubscriptionId(@NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = result;
-            sendMessage(obtainMessage(REQUEST_SELECTED_NB_IOT_SATELLITE_SUBSCRIPTION_ID, args));
-            return;
-        }
-
-        handleRequestSelectedNbIotSatelliteSubscriptionId(result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = result;
+        sendMessage(obtainMessage(REQUEST_SELECTED_NB_IOT_SATELLITE_SUBSCRIPTION_ID, args));
     }
 
     private void handleRequestSelectedNbIotSatelliteSubscriptionId(@NonNull ResultReceiver result) {
@@ -9737,16 +10100,10 @@ public class SatelliteController extends Handler {
      */
     public void provisionSatellite(@NonNull List<SatelliteSubscriberInfo> list,
             @NonNull ResultReceiver result) {
-
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = list;
-            args.arg2 = result;
-            sendMessage(obtainMessage(REQUEST_PROVISION_SATELLITE, args));
-            return;
-        }
-
-        handleRequestProvisionSatellite(list, result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = list;
+        args.arg2 = result;
+        sendMessage(obtainMessage(REQUEST_PROVISION_SATELLITE, args));
     }
 
     private void handleRequestProvisionSatellite(@NonNull List<SatelliteSubscriberInfo> list,
@@ -9809,15 +10166,10 @@ public class SatelliteController extends Handler {
      */
     public void deprovisionSatellite(@NonNull List<SatelliteSubscriberInfo> list,
             @NonNull ResultReceiver result) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = list;
-            args.arg2 = result;
-            sendMessage(obtainMessage(REQUEST_DEPROVISION_SATELLITE, args));
-            return;
-        }
-
-        handleRequestDeprovisionSatellite(list, result);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = list;
+        args.arg2 = result;
+        sendMessage(obtainMessage(REQUEST_DEPROVISION_SATELLITE, args));
     }
 
     private void handleRequestDeprovisionSatellite(@NonNull List<SatelliteSubscriberInfo> list,
@@ -9844,14 +10196,9 @@ public class SatelliteController extends Handler {
      * @param ntnSmsSupported {@code true} If application supports NTN SMS, else {@code false}.
      */
     public void setNtnSmsSupportedByMessagesApp(boolean ntnSmsSupported) {
-        if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-            SomeArgs args = SomeArgs.obtain();
-            args.arg1 = ntnSmsSupported;
-            sendMessage(obtainMessage(REQUEST_SET_NTN_SMS_SUPPORTED_BY_MESSAGES_APP, args));
-            return;
-        }
-
-        handleRequestSetNtnSmsSupportedByMessagesApp(ntnSmsSupported);
+        SomeArgs args = SomeArgs.obtain();
+        args.arg1 = ntnSmsSupported;
+        sendMessage(obtainMessage(REQUEST_SET_NTN_SMS_SUPPORTED_BY_MESSAGES_APP, args));
     }
 
     private void handleRequestSetNtnSmsSupportedByMessagesApp(boolean ntnSmsSupported) {
@@ -10024,6 +10371,12 @@ public class SatelliteController extends Handler {
             return false;
         }
 
+        if (isRestrictedByUser(subId)) {
+            plogd("isCarrierRoamingNtnEligible[phoneId=" + phone.getPhoneId()
+                    + "]: USER restriction is present");
+            return false;
+        }
+
         int[] services = getSupportedServicesOnCarrierRoamingNtn(subId);
         if (!ArrayUtils.contains(services, NetworkRegistrationInfo.SERVICE_TYPE_SMS)) {
             plogd("isCarrierRoamingNtnEligible[phoneId=" + phone.getPhoneId()
@@ -10031,17 +10384,20 @@ public class SatelliteController extends Handler {
             return false;
         }
 
-        int connectType = getCarrierRoamingNtnConnectType(subId);
-        if (connectType != CARRIER_ROAMING_NTN_CONNECT_MANUAL
-                && (mFeatureFlags.vzwAstSkyloFallback()
-                        && connectType != CARRIER_ROAMING_NTN_CONNECT_HYBRID)) {
+        // Retrieve global carrier NTN connection type (always available).
+        int globalConnectType = getConfigForSubId(subId).getInt(
+                    KEY_CARRIER_ROAMING_NTN_CONNECT_TYPE_INT);
+
+        // A connection is eligible if the global connect type is
+        // MANUAL or HYBRID (guarded by flag).
+        if (!isManualOrHybridNtnConnectType(globalConnectType)) {
             plogd(
                     "isCarrierRoamingNtnEligible[phoneId="
                             + phone.getPhoneId()
                             + "]: not manual "
                             + " nor hybrid connect."
-                            + " connectType = "
-                            + connectType);
+                            + " globalConnectType = "
+                            + globalConnectType);
             return false;
         }
 
@@ -10138,13 +10494,8 @@ public class SatelliteController extends Handler {
                     SatelliteAccessConfiguration satelliteAccessConfiguration) {
                     plogd("onAccessConfigurationChanged: satelliteAccessConfiguration="
                         + satelliteAccessConfiguration);
-                    if (mFeatureFlags.satelliteImproveMultiThreadDesign()) {
-                        sendMessage(obtainMessage(EVENT_SATELLITE_ACCESS_CONFIGURATION_CHANGED,
-                                satelliteAccessConfiguration));
-                        return;
-                    }
-
-                    handleSatelliteAccessConfigUpdateResult(satelliteAccessConfiguration);
+                    sendMessage(obtainMessage(EVENT_SATELLITE_ACCESS_CONFIGURATION_CHANGED,
+                            satelliteAccessConfiguration));
                 }
             };
         try {
@@ -10417,12 +10768,17 @@ public class SatelliteController extends Handler {
     private void registerDefaultSmsSubscriptionChangedBroadcastReceiver() {
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(SubscriptionManager.ACTION_DEFAULT_SMS_SUBSCRIPTION_CHANGED);
-        mContext.registerReceiver(mDefaultSmsSubscriptionChangedBroadcastReceiver, intentFilter);
+        mContext.registerReceiver(mDefaultSmsSubscriptionChangedBroadcastReceiver,
+                intentFilter, null, this, Context.RECEIVER_NOT_EXPORTED);
     }
 
     @VisibleForTesting(visibility = VisibleForTesting.Visibility.PRIVATE)
     protected List<DeviceState> getSupportedDeviceStates() {
-        return mContext.getSystemService(DeviceStateManager.class).getSupportedDeviceStates();
+        DeviceStateManager deviceStateManager =
+                mContext.getSystemService(DeviceStateManager.class);
+        return deviceStateManager != null
+                ? deviceStateManager.getSupportedDeviceStates()
+                : new ArrayList<>();
     }
 
     FeatureFlags getFeatureFlags() {
@@ -10799,19 +11155,20 @@ public class SatelliteController extends Handler {
         packageFilter.addAction(Intent.ACTION_PACKAGE_REPLACED);
         packageFilter.addAction(Intent.ACTION_PACKAGE_CHANGED);
         packageFilter.addDataScheme("package");
-        mContext.registerReceiver(mPackageStateChangedReceiver, packageFilter,
-                mContext.RECEIVER_NOT_EXPORTED);
+        mContext.registerReceiver(mPackageStateChangedReceiver, packageFilter, null, this,
+                Context.RECEIVER_NOT_EXPORTED);
 
         IntentFilter smsFilter = new IntentFilter();
         smsFilter.addAction(ACTION_DEFAULT_SMS_PACKAGE_CHANGED_INTERNAL);
-        mContext.registerReceiver(mPackageStateChangedReceiver, smsFilter,
-                mContext.RECEIVER_NOT_EXPORTED);
+        mContext.registerReceiver(mPackageStateChangedReceiver, smsFilter, null, this,
+                Context.RECEIVER_NOT_EXPORTED);
     }
 
     private void registerLocationServiceStateChanged() {
         IntentFilter intentFilter = new IntentFilter();
         intentFilter.addAction(LocationManager.MODE_CHANGED_ACTION);
-        mContext.registerReceiver(mLocationServiceStateChangedReceiver, intentFilter);
+        mContext.registerReceiver(mLocationServiceStateChangedReceiver, intentFilter, null,
+                this, Context.RECEIVER_NOT_EXPORTED);
     }
 
 
@@ -11321,6 +11678,8 @@ public class SatelliteController extends Handler {
      * @return Supported modes {@link CarrierConfigManager.SATELLITE_DATA_SUPPORT_MODE}
      */
     public int getSatelliteDataServicePolicyForPlmn(int subId, String plmn) {
+        // TODO(b/545194615): Clone getSatelliteDataServicePolicyForPlmn into
+        // SatelliteDataController and redirect to that from data saver feature flag onwards.
         plogd("getSatelliteDataServicePolicyForPlmn: subId=" + subId + " plmn=" + plmn);
         int maxAllowedDataMode = getMaxAllowedDataMode();
         plogd("getSatelliteDataServicePolicyForPlmn: maxAllowedDataMode=" + maxAllowedDataMode);
@@ -11344,7 +11703,16 @@ public class SatelliteController extends Handler {
                 if (!TextUtils.isEmpty(plmn) && dataServicePolicy.containsKey(plmn)) {
                     plogd("getSatelliteDataServicePolicyForPlmn: "
                             + "return policy using dataServicePolicy map");
-                    if (dataServicePolicy.get(plmn) > maxAllowedDataMode) {
+                    int policy = dataServicePolicy.get(plmn);
+                    if (policy == CarrierConfigManager.SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED
+                            && mFeatureFlags.satelliteDataSaverMode()
+                            && getConfigForSubId(subId).getBoolean(
+                                    KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, false)) {
+                        plogd("getSatelliteDataServicePolicyForPlmn: "
+                                + "override satellite as unconstrained");
+                        policy = CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
+                    }
+                    if (policy > maxAllowedDataMode) {
                         plogd(
                                 "getSatelliteDataServicePolicyForPlmn: dataServicePolicy shouldn't "
                                         + "be bigger than maxAllowedDataMode: "
@@ -11355,8 +11723,8 @@ public class SatelliteController extends Handler {
                     plogd(
                             "getSatelliteDataServicePolicyForPlmn: "
                                     + "return policy using dataServicePolicy map: "
-                                    + dataServicePolicy.get(plmn));
-                    return dataServicePolicy.get(plmn);
+                                    + policy);
+                    return policy;
                 } else if (TextUtils.isEmpty(plmn)) {
                     int preferredPolicy =
                             CarrierConfigManager.SATELLITE_DATA_SUPPORT_ONLY_RESTRICTED;
@@ -11380,6 +11748,17 @@ public class SatelliteController extends Handler {
                                         + "preferredPolicy="
                                         + preferredPolicy);
 
+                        if (preferredPolicy
+                                == CarrierConfigManager
+                                        .SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED
+                                && mFeatureFlags.satelliteDataSaverMode()
+                                && getConfigForSubId(subId).getBoolean(
+                                        KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, false)) {
+                            plogd("getSatelliteDataServicePolicyForPlmn: "
+                                    + "override satellite as unconstrained");
+                            preferredPolicy = CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
+                        }
+
                         if (preferredPolicy > maxAllowedDataMode) {
                             plogd(
                                     "getSatelliteDataServicePolicyForPlmn: preferredPolicy"
@@ -11401,6 +11780,16 @@ public class SatelliteController extends Handler {
                 plogd("getSatelliteDataServicePolicyForPlmn: return data support mode from config");
                 int carrierSatelliteDataSupportedMode =
                         getCarrierSatelliteDataSupportedModeFromConfig(subId);
+                if (carrierSatelliteDataSupportedMode
+                        == CarrierConfigManager.SATELLITE_DATA_SUPPORT_BANDWIDTH_CONSTRAINED
+                        && mFeatureFlags.satelliteDataSaverMode()
+                        && getConfigForSubId(subId).getBoolean(
+                                KEY_OVERRIDE_SATELLITE_AS_UNCONSTRAINED_BOOL, false)) {
+                    plogd("getSatelliteDataServicePolicyForPlmn: "
+                            + "override satellite as unconstrained");
+                    carrierSatelliteDataSupportedMode =
+                            CarrierConfigManager.SATELLITE_DATA_SUPPORT_ALL;
+                }
                 if (carrierSatelliteDataSupportedMode > maxAllowedDataMode) {
                     plogd(
                             "getSatelliteDataServicePolicyForPlmn:"
@@ -11429,22 +11818,32 @@ public class SatelliteController extends Handler {
      * @param subId current subscription id
      * @param plmn current registered plmn information
      *
-     * @return Supported modes {@link CarrierConfigManager.SATELLITE_DATA_SUPPORT_MODE}
+     * @return Supported modes {@link SatelliteManager#SatelliteVoiceSupportMode}
      */
     public int getSatelliteVoiceServicePolicyForPlmn(int subId, String plmn) {
-        if (plmn != null) {
-            Map<String, Integer> voiceServicePolicy =
-                    mEntitlementVoiceServicePolicyMapPerCarrier.get(
-                            subId);
-            logd("voice policy available for sub id:" + voiceServicePolicy);
-            if (voiceServicePolicy != null && voiceServicePolicy.containsKey(plmn)
-                    && !plmn.isEmpty()) {
-                return voiceServicePolicy.get(plmn);
+        if (isValidSubscriptionId(subId)) {
+            Map<String, Integer> voiceServicePolicy = isSatelliteEntitlementSupported(subId)
+                    ? mEntitlementVoiceServicePolicyMapPerCarrier.get(subId)
+                    : null;
+            logd("getSatelliteVoiceServicePolicyForPlmn: voiceServicePolicy=" + voiceServicePolicy);
+
+            if (voiceServicePolicy != null && !voiceServicePolicy.isEmpty()) {
+                if (!TextUtils.isEmpty(plmn) && voiceServicePolicy.containsKey(plmn)) {
+                    return voiceServicePolicy.get(plmn);
+                } else if (TextUtils.isEmpty(plmn)) {
+                    int preferredPolicy = SatelliteManager.SATELLITE_VOICE_SUPPORT_RESTRICTED;
+                    for (String plmnKey : voiceServicePolicy.keySet()) {
+                        int policy = voiceServicePolicy.get(plmnKey);
+                        // higher value has higher preference
+                        if (policy > preferredPolicy) {
+                            preferredPolicy = policy;
+                        }
+                    }
+                    return preferredPolicy;
+                }
             }
         }
-        // TODO (Replace below code with related enum value, when voice service policy support mode
-        // is added)
-        return 0; // Restricted
+        return SatelliteManager.SATELLITE_VOICE_SUPPORT_RESTRICTED;
     }
 
     /**
@@ -11722,12 +12121,6 @@ public class SatelliteController extends Handler {
      */
     @NonNull
     protected String getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination: "
-                + "flag disabled");
-            return "";
-        }
-
         String destination = getConfigForSubId(subId).getString(
             KEY_CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_REDIRECTION_DESTINATION_STRING, "");
         plogd("getCarrierRoamingSatelliteEmergencyMessagingRedirectionDestination: "
@@ -11736,12 +12129,6 @@ public class SatelliteController extends Handler {
     }
 
     private boolean isSatelliteEmergencyMessagingProviderSupportedInCurrentRegion(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("isSatelliteEmergencyMessagingProviderSupportedInCurrentRegion: "
-                + "flag disabled - return true");
-            return true;
-        }
-
         int emergencyMessagingProvider =
             getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(subId);
         boolean supported = emergencyMessagingProvider
@@ -11760,11 +12147,6 @@ public class SatelliteController extends Handler {
      */
     @SatelliteManager.CarrierRoamingSatelliteEmergencyMessagingProvider
     protected int getCarrierRoamingSatelliteEmergencyMessagingProviderForCurrentRegion(int subId) {
-        if (!mFeatureFlags.emergencyMessagingRoutingForInternationalRoaming()) {
-            plogd("getCarrierRoamingSatelliteEmergencyMessagingProvider: flag disabled");
-            return SatelliteManager.CARRIER_ROAMING_SATELLITE_EMERGENCY_MESSAGING_PROVIDER_UNKNOWN;
-        }
-
         SatellitePerPlmnConfiguration config = getSatellitePerPlmnConfiguration(subId);
         if (config == null) {
             plogd("getCarrierRoamingSatelliteEmergencyMessagingProvider: perPlmnConfig is null");

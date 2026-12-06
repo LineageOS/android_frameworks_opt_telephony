@@ -32,6 +32,7 @@ import java.io.FileDescriptor;
 import java.io.PrintWriter;
 import java.util.Collections;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Provides the capabilities that the Radio Interface supports on the current device.
@@ -45,6 +46,8 @@ public class RadioInterfaceCapabilityController extends Handler {
     private final CommandsInterface mCommandsInterface;
     private Set<String> mRadioInterfaceCapabilities;
     private final Object mLockRadioInterfaceCapabilities = new Object();
+    private final CompletableFuture<Set<String>> mCapabilitiesFuture =
+            new CompletableFuture<>();
     private static final int EVENT_GET_HAL_DEVICE_CAPABILITIES_DONE = 100;
 
     /**
@@ -120,6 +123,14 @@ public class RadioInterfaceCapabilityController extends Handler {
         return mRadioInterfaceCapabilities;
     }
 
+    /**
+     * Gets the future that completes when radio interface capabilities become available.
+     */
+    @NonNull
+    public CompletableFuture<Set<String>> getCapabilitiesAsync() {
+        return mCapabilitiesFuture;
+    }
+
     private void setupCapabilities(final @NonNull AsyncResult ar) {
         if (mRadioInterfaceCapabilities == null) {
             synchronized (mLockRadioInterfaceCapabilities) {
@@ -137,6 +148,7 @@ public class RadioInterfaceCapabilityController extends Handler {
                             Collections.unmodifiableSet((Set<String>) ar.result);
                     if (mRadioInterfaceCapabilities != null) {
                         unregister();
+                        mCapabilitiesFuture.complete(mRadioInterfaceCapabilities);
                     }
                 }
                 mLockRadioInterfaceCapabilities.notify();
@@ -148,6 +160,7 @@ public class RadioInterfaceCapabilityController extends Handler {
         // There is no radio HAL, capabilities are irrelevant in this case.
         if (mCommandsInterface == null) {
             mRadioInterfaceCapabilities = Collections.unmodifiableSet(new ArraySet<>());
+            mCapabilitiesFuture.complete(mRadioInterfaceCapabilities);
             return;
         }
 

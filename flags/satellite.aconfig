@@ -87,17 +87,6 @@ flag {
     }
 }
 
-# OWNER=amallampati TARGET=25Q3
-flag {
-    name: "satellite_improve_multi_thread_design"
-    is_exported: false
-    namespace: "telephony"
-    description: "Improve multi-thread design in satellite module"
-    bug:"398227332"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
 
 # OWNER=youngtaecha TARGET=26Q2
 flag {
@@ -236,7 +225,7 @@ flag {
   }
 }
 
-# OWNER=tnd TARGET=26Q2
+# OWNER=tnd TARGET=26Q3
 flag {
   name: "new_satellite_icon"
   namespace: "telephony"
@@ -255,17 +244,6 @@ flag {
   bug: "469263921"
   metadata {
     purpose: PURPOSE_BUGFIX
-  }
-}
-
-# OWNER=amallampati TARGET=26Q2
-flag {
-  name: "emergency_messaging_routing_for_international_roaming"
-  namespace: "telephony"
-  description: "This flag controls the changes for emergency messaging routing feature"
-  bug: "469434135"
-  metadata {
-    purpose: PURPOSE_FEATURE
   }
 }
 
@@ -290,6 +268,7 @@ flag {
   metadata {
     purpose: PURPOSE_FEATURE
   }
+  is_exported: true
 }
 
 # OWNER=youngtaecha TARGET=26Q2
@@ -309,7 +288,53 @@ flag {
   namespace: "telephony"
   description: "This flag controls the changes for the new satellite APIs in 26Q4"
   bug: "493057859"
+  is_exported: true
   metadata {
     purpose: PURPOSE_FEATURE
+  }
+}
+
+# OWNER=tnd TARGET=26Q4
+flag {
+  name: "satellite_signal_hysteresis_thresholds"
+  namespace: "telephony"
+  description: "This flag controls the changes for the new satellite APIs for signal hysteresis thresholds"
+  bug: "502965159"
+  metadata {
+    purpose: PURPOSE_FEATURE
+  }
+  is_exported: true
+}
+
+# OWNER=paulsoumyadeep TARGET=27Q1
+flag {
+  name: "satellite_data_saver_mode"
+  namespace: "telephony"
+  description: "This flag controls the satellite data saver mode."
+  bug: "533186353"
+  metadata {
+    purpose: PURPOSE_FEATURE
+  }
+}
+
+# OWNER=paulsoumyadeep TARGET=27Q2
+flag {
+  name: "satellite_data_saver_mode_apis"
+  namespace: "telephony"
+  description: "This flag controls the satellite data saver mode APIs."
+  bug: "546365488"
+  metadata {
+    purpose: PURPOSE_FEATURE
+  }
+}
+
+# OWNER=shilpasatish TARGET=26Q4
+flag {
+  name: "satellite_retry_suspend_and_defer_idle_exit"
+  namespace: "telephony"
+  description: "Retry satellite suspend and defer IdleState exit"
+  bug: "491853736"
+  metadata {
+    purpose: PURPOSE_BUGFIX
   }
 }

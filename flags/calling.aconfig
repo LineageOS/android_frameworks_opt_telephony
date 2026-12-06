@@ -96,34 +96,12 @@ flag {
     }
 }
 
-# OWNER=pmadapurmath TARGET=26Q2
+# OWNER=grantmenke TARGET=26Q3
 flag {
-    name: "fix_unhold_fg_call"
+    name: "support_targeted_hold_actions"
     namespace: "telephony"
-    description: "Allow the fg to be unheld if it's unheld. Normally, we should always be performing this on the bg call but it's possible for states to reach a bad state due to race conditions."
-    bug:"469349595"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=pmadapurmath TARGET=26Q2
-flag {
-    name: "allow_multiple_incoming_for_dsda"
-    namespace: "telephony"
-    description: "Modify logic in CallManager to allow multiple ringing connections on different phones so that the call can be passed through to Telecom and be marked as a missed call."
-    bug:"484342500"
-    metadata {
-        purpose: PURPOSE_BUGFIX
-    }
-}
-
-# OWNER=tgunn TARGET=26Q2
-flag {
-    name: "rebuild_telecom_accounts_async"
-    namespace: "telephony"
-    description: "Move rebuilding of telecom accounts to a background thread to prevent ANRs."
-    bug: "471115015"
+    description: "Support specific connection targeting for holding and unholding IMS calls."
+    bug: "482283552"
     metadata {
         purpose: PURPOSE_BUGFIX
     }
@@ -150,3 +128,224 @@ flag {
         purpose: PURPOSE_BUGFIX
     }
 }
+
+# OWNER=gargakash TARGET=26Q3
+flag {
+    name: "allow_skip_password_validation_for_call_barring"
+    namespace: "telephony"
+    description: "Support skip password validation for Call Barring settings"
+    bug: "396551212"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
+# OWNER=pmadapurmath TARGET=26Q3
+flag {
+    name: "dsda_adhoc_filtering"
+    namespace: "telephony"
+    description: "Modify the dsda check to enforce that the supported subscription list ids are non-empty to verify enablement"
+    bug:"499042471"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=breadley TARGET=26Q3
+flag {
+    name: "prevent_dialing_during_resume"
+    namespace: "telephony"
+    description: "Prevent non-emergency calls from being dialed while a call is pending resume to avoid state corruption."
+    bug: "500066697"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=donaldahn TARGET=26Q3
+flag {
+    name: "fix_get_cfnry_time_when_timer_not_supported"
+    namespace: "telephony"
+    description: "Fix getCfnryTime to return 0 when KEY_SUPPORT_NO_REPLY_TIMER_FOR_CFNRY_BOOL is false."
+    bug: "456718401"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=breadley TARGET=26Q4
+flag {
+    name: "map_cs_remote_hold_events"
+    namespace: "telephony"
+    description: "Map CS remote hold supplementary service notifications to standard Telecom connection events."
+    bug: "514828147"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=tgunn TARGET=26Q3
+flag {
+    name: "propagate_conference_video_state_to_participants"
+    namespace: "telephony"
+    description: "Synchronize conference participant video state with conference host connection."
+    bug: "516602296"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=grantmenke TARGET=26Q3
+flag {
+    name: "use_subscription_manager_for_pstn_phone_number"
+    namespace: "telephony"
+    description: "Use SubscriptionManager instead of TelephonyManager to retrieve the phone number for PSTN phone accounts."
+    bug: "507798550"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=wyte TARGET=26Q4
+flag {
+    name: "restrict_send_ussd_request"
+    namespace: "telephony"
+    description: "Restrict call forwarding USSD requests only to privileged apps"
+    bug: "519776902"
+    is_exported: true
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=grantmenke TARGET=26Q4
+flag {
+    name: "unwanted_call_indication"
+    namespace: "telephony"
+    description: "Telephony support for network-initiated SIP cause 607 (Unwanted) call indication."
+    bug: "419525926"
+    is_exported: true
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
+# OWNER=tgunn TARGET=27Q1
+flag {
+    name: "propagate_sip_invite_extras_synchronously"
+    namespace: "telephony"
+    description: "Synchronously copy SIP INVITE extras into ConnectionRequest when notifying Telecom of an incoming IMS call."
+    bug: "538660534"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+# OWNER=tjstuart TARGET=26Q4
+flag {
+    name: "rtt_termination_async"
+    namespace: "telephony"
+    description: "Post RTT termination to the Handler associated with this TelephonyConnection to avoid race conditions."
+    bug: "512254321"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=pmadapurmath TARGET=26Q4
+flag {
+    name: "dynamic_drops_fg_call_extra"
+    namespace: "telephony"
+    description: "Drops the answering drops fg call extra when a device transitions from DSDS to DSDA"
+    bug: "518006228"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+flag {
+    name: "guard_concurrent_swap_merge_hold"
+    namespace: "telephony"
+    description: "Handle concurrent swap and hold requests during active conference merge transitions cleanly without rejecting calls."
+    bug: "512306273"
+    is_exported: false
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=dylanchung TARGET=27Q1
+flag {
+    name: "ignore_vonr_user_preference_when_toggle_hidden"
+    namespace: "telephony"
+    description: "Ignoring the user preference when the VoNR setting is hidden by the carrier."
+    bug: "514779897"
+    metadata {
+        purpose: PURPOSE_FEATURE
+    }
+}
+
+# OWNER=donaldahn TARGET=27Q1
+flag {
+    name: "defer_emergency_dial_when_hold_pending"
+    namespace: "telephony"
+    description: "Defer emergency call dial when an active call is pending hold, and add 3s safety timeout"
+    bug: "530734848"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+# OWNER=stevestatia TARGET=26Q3
+flag {
+    name: "safe_update_connection_extras"
+    namespace: "telephony"
+    description: "Safely updates and remaps telephony connection extras without concurrent bundle modification or stale state."
+    bug: "547909909"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=stevestatia TARGET=26Q4
+flag {
+    name: "prevent_radio_on_when_apm_on"
+    namespace: "telephony"
+    description: "Prevent turning on radio when an emergency call is canceled while airplane mode is on."
+    bug: "547903770"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=stevestatia TARGET=26Q4
+flag {
+    name: "add_existing_connection_before_place_outgoing_connection"
+    namespace: "telephony"
+    description: "Add existing connection before placing outgoing connection when phone type changes during emergency dial."
+    bug: "547902036"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=sangyun TARGET=27Q1
+flag {
+    name: "limit_conference_size_via_mmi"
+    namespace: "telephony"
+    description: "Limit adding participants to a conference call via In-Call MMI command '3' when the conference is full."
+    bug: "544832842"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+
+# OWNER=sangyun TARGET=27Q1
+flag {
+    name: "strip_domain_for_conference_host_filtering"
+    namespace: "telephony"
+    description: "Strip domain from SIP URI before conference host filtering to prevent incorrect host filtering failure when domain contains digits."
+    bug: "550082705"
+    metadata {
+        purpose: PURPOSE_BUGFIX
+    }
+}
+

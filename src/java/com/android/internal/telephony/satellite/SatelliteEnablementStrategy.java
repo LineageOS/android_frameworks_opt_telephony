@@ -22,6 +22,7 @@ import android.telephony.satellite.EnableRequestAttributes;
 
 import com.android.internal.telephony.flags.Flags;
 
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 
@@ -33,20 +34,51 @@ public interface SatelliteEnablementStrategy {
     /**
      * Request to enable satellite.
      *
+     * @param subId The subscription ID.
      * @param attributes The attributes of the enable request.
      * @param executor The executor on which the callback will be called.
      * @param resultListener Listener for the result of the operation.
      */
-    void enableSatellite(@NonNull EnableRequestAttributes attributes,
+    void enableSatellite(int subId, @NonNull EnableRequestAttributes attributes,
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener);
 
     /**
      * Request to disable satellite.
      *
+     * @param subId The subscription ID.
      * @param attributes The attributes of the disable request.
      * @param executor The executor on which the callback will be called.
      * @param resultListener Listener for the result of the operation.
      */
-    void disableSatellite(@NonNull EnableRequestAttributes attributes,
+    void disableSatellite(int subId, @NonNull EnableRequestAttributes attributes,
             @NonNull Executor executor, @NonNull Consumer<Integer> resultListener);
+
+    /**
+     * Add a restriction reason for disallowing carrier supported satellite plmn scan and attach.
+     *
+     * @param subId The subId of the subscription to request for.
+     * @param restrictionReason Reason for disallowing satellite communication.
+     * @return {@code true} if the restriction was added and caused a change in
+     *         state, {@code false} otherwise.
+     */
+    boolean addRestriction(int subId, int restrictionReason);
+
+    /**
+     * Remove a restriction reason for disallowing carrier supported satellite plmn scan and attach.
+     *
+     * @param subId The subId of the subscription to request for.
+     * @param restrictionReason Reason for disallowing satellite communication.
+     * @return {@code true} if the restriction was removed and caused a change in
+     *         state, {@code false} otherwise.
+     */
+    boolean removeRestriction(int subId, int restrictionReason);
+
+    /**
+     * Get the restriction reasons for disallowing carrier supported satellite plmn scan and attach.
+     *
+     * @param subId The subId of the subscription to request for.
+     * @return The set of restriction reasons.
+     */
+    @NonNull
+    Set<Integer> getRestrictions(int subId);
 }

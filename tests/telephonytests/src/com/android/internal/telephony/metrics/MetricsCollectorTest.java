@@ -21,7 +21,7 @@ import static com.android.internal.telephony.TelephonyStatsLog.CARRIER_ROAMING_S
 import static com.android.internal.telephony.TelephonyStatsLog.CELLULAR_DATA_SERVICE_SWITCH;
 import static com.android.internal.telephony.TelephonyStatsLog.CELLULAR_SERVICE_STATE;
 import static com.android.internal.telephony.TelephonyStatsLog.DEVICE_TELEPHONY_PROPERTIES;
-import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_REPORTED;
+import static com.android.internal.telephony.TelephonyStatsLog.MESSAGING_READ_RESTRICTION_INFO;
 import static com.android.internal.telephony.TelephonyStatsLog.OUTGOING_SHORT_CODE_SMS;
 import static com.android.internal.telephony.TelephonyStatsLog.SATELLITE_CONFIG_UPDATER;
 import static com.android.internal.telephony.TelephonyStatsLog.SATELLITE_ENTITLEMENT;
@@ -748,8 +748,7 @@ public class MetricsCollectorTest extends TelephonyTest {
                 .getMessagingReadRestrictionEventStats(anyLong());
         List<StatsEvent> actualAtoms = new ArrayList<>();
 
-        int result = mMetricsCollector.onPullAtom(MESSAGING_READ_RESTRICTION_REPORTED,
-                actualAtoms);
+        int result = mMetricsCollector.onPullAtom(MESSAGING_READ_RESTRICTION_INFO, actualAtoms);
 
         assertThat(actualAtoms).hasSize(0);
         assertThat(result).isEqualTo(StatsManager.PULL_SUCCESS);
@@ -761,7 +760,7 @@ public class MetricsCollectorTest extends TelephonyTest {
                 anyLong());
         List<StatsEvent> actualAtoms = new ArrayList<>();
 
-        int result = mMetricsCollector.onPullAtom(MESSAGING_READ_RESTRICTION_REPORTED,
+        int result = mMetricsCollector.onPullAtom(MESSAGING_READ_RESTRICTION_INFO,
                 actualAtoms);
 
         assertThat(actualAtoms).hasSize(0);
@@ -781,8 +780,7 @@ public class MetricsCollectorTest extends TelephonyTest {
                 .getMessagingReadRestrictionEventStats(anyLong());
         List<StatsEvent> actualAtoms = new ArrayList<>();
 
-        int result = mMetricsCollector.onPullAtom(MESSAGING_READ_RESTRICTION_REPORTED,
-                actualAtoms);
+        int result = mMetricsCollector.onPullAtom(MESSAGING_READ_RESTRICTION_INFO, actualAtoms);
 
         assertThat(actualAtoms).hasSize(3);
         assertThat(result).isEqualTo(StatsManager.PULL_SUCCESS);

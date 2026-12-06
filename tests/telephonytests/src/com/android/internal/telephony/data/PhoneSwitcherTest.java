@@ -250,14 +250,16 @@ public class PhoneSwitcherTest extends TelephonyTest {
         Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, new AsyncResult(1/*phoneId*/,
                 null, new Throwable())).sendToTarget();
         processAllMessages();
-        verify(mAutoDataSwitchController, never()).displayAutoDataSwitchNotification(
-                anyInt(), anyBoolean());
+        verify(mAutoDataSwitchController, never())
+                .displayAutoDataSwitchNotification(anyInt(), anyInt(), anyBoolean());
 
         // Verify for switch not due to auto
         Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, new AsyncResult(1/*phoneId*/,
                 null, null)).sendToTarget();
         processAllMessages();
-        verify(mAutoDataSwitchController).displayAutoDataSwitchNotification(1/*phoneId*/, false);
+        verify(mAutoDataSwitchController)
+                .displayAutoDataSwitchNotification(
+                        /* subId= */ 1, /* previousSubId= */ -1, false);
 
         // Verify for switch due to auto
         mAutoDataSwitchCallback.onRequireValidation(1/*Phone2*/, false);
@@ -267,7 +269,9 @@ public class PhoneSwitcherTest extends TelephonyTest {
                 null, null)).sendToTarget();
         processAllMessages();
 
-        verify(mAutoDataSwitchController).displayAutoDataSwitchNotification(1/*phoneId*/, true);
+        verify(mAutoDataSwitchController)
+                .displayAutoDataSwitchNotification(
+                        /* subId= */ 2, /* previousSubId= */ 1, true);
     }
 
     @Test
@@ -602,6 +606,141 @@ public class PhoneSwitcherTest extends TelephonyTest {
         Message.obtain(mPhoneSwitcherUT, EVENT_RADIO_ON, res).sendToTarget();
         processAllMessages();
         verify(mMockRadioConfig).setPreferredDataModem(eq(0), any());
+    }
+
+    @Test
+    public void testDeferDefaultNetworkRequestWhileDdsSwitchInProgress() throws Exception {
+        doReturn(true).when(mMockRadioConfig).isSetPreferredDataCommandSupported();
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_defer_requests_during_dds_switch, true);
+        mActiveModemCount = 2;
+        initialize();
+
+        // Phone 0 has sub 1 (default DDS), phone 1 has sub 2.
+        setSlotIndexToSubId(0, 1);
+        setSlotIndexToSubId(1, 2);
+        setDefaultDataSubId(1);
+        processAllMessages();
+
+        AsyncResult res0 = new AsyncResult(0, null, null);
+        Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, res0).sendToTarget();
+        processAllMessages();
+
+        // Initially, default internet request should apply to phone 0.
+        NetworkRequest internetRequest = addInternetNetworkRequest(null, 50);
+        TelephonyNetworkRequest telephonyRequest =
+                new TelephonyNetworkRequest(internetRequest, mPhone, mFeatureFlags);
+        assertTrue(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 0));
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 1));
+
+        clearInvocations(mMockRadioConfig);
+
+        // Switch default data sub to sub 2 (phone 1).
+        setDefaultDataSubId(2);
+        processAllMessages();
+
+        // setPreferredDataModem(1) should be invoked, setting
+        // mIsPreferredDataModemChangeInProgress to true.
+        verify(mMockRadioConfig).setPreferredDataModem(eq(1), any());
+
+        // While modem response is in-flight, default network request should be deferred.
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 0));
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 1));
+
+        // When modem response returns successfully, request should apply to phone 1.
+        AsyncResult res = new AsyncResult(1, null, null);
+        Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, res).sendToTarget();
+        processAllMessages();
+
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 0));
+        assertTrue(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 1));
+    }
+
+    @Test
+    public void testDdsSwitchFailureAndCancellationDeferral() throws Exception {
+        doReturn(true).when(mMockRadioConfig).isSetPreferredDataCommandSupported();
+        mContextFixture.putBooleanResource(
+                com.android.internal.R.bool.config_defer_requests_during_dds_switch, true);
+        mActiveModemCount = 2;
+        initialize();
+
+        // Phone 0 has sub 1 (default DDS), phone 1 has sub 2.
+        setSlotIndexToSubId(0, 1);
+        setSlotIndexToSubId(1, 2);
+        setDefaultDataSubId(1);
+        processAllMessages();
+
+        AsyncResult res0 = new AsyncResult(0, null, null);
+        Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, res0).sendToTarget();
+        processAllMessages();
+
+        NetworkRequest internetRequest = addInternetNetworkRequest(null, 50);
+        TelephonyNetworkRequest telephonyRequest =
+                new TelephonyNetworkRequest(internetRequest, mPhone, mFeatureFlags);
+        assertTrue(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 0));
+
+        clearInvocations(mMockRadioConfig);
+
+        // Switch default data sub to sub 2 (phone 1).
+        setDefaultDataSubId(2);
+        processAllMessages();
+        verify(mMockRadioConfig).setPreferredDataModem(eq(1), any());
+
+        // In-flight: request deferred.
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 0));
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 1));
+
+        // Modem returns failure (e.g. INTERNAL_ERR).
+        AsyncResult failRes = new AsyncResult(
+                1, null, new CommandException(CommandException.Error.INTERNAL_ERR));
+        Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, failRes).sendToTarget();
+        processAllMessages();
+
+        // During retry wait: request is still deferred via mCurrentDdsSwitchFailure.
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 0));
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 1));
+
+        // User changes DDS back to sub 1 (phone 0) before retry fires.
+        clearInvocations(mMockRadioConfig);
+        setDefaultDataSubId(1);
+        processAllMessages();
+
+        verify(mMockRadioConfig).setPreferredDataModem(eq(0), any());
+        AsyncResult successRes = new AsyncResult(0, null, null);
+        Message.obtain(mPhoneSwitcherUT, EVENT_MODEM_COMMAND_DONE, successRes).sendToTarget();
+        processAllMessages();
+
+        // Fire the scheduled retry for phone 1; it should skip retry and clear failure state.
+        moveTimeForward(5000);
+        processAllMessages();
+
+        // Phone 0 should now normally handle default network requests without lockup.
+        assertTrue(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 0));
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(telephonyRequest, 1));
+    }
+
+    @Test
+    public void testNoDeferNetworkRequestsWhenConfigDisabled() throws Exception {
+        doReturn(true).when(mMockRadioConfig).isSetPreferredDataCommandSupported();
+        // config_defer_requests_during_dds_switch is disabled (default false in test fixture)
+        mActiveModemCount = 2;
+        initialize();
+        clearInvocations(mMockRadioConfig);
+
+        setSlotIndexToSubId(0, 1);
+        setSlotIndexToSubId(1, 2);
+        setDefaultDataSubId(1);
+        processAllMessages();
+
+        verify(mMockRadioConfig).setPreferredDataModem(eq(0), any());
+
+        NetworkRequest internetRequest = addInternetNetworkRequest(null, 50);
+        // Since the deferral feature is disabled, request applies to preferred phone
+        // even during in-flight.
+        assertTrue(mPhoneSwitcherUT.shouldApplyNetworkRequest(
+                new TelephonyNetworkRequest(internetRequest, mPhone, mFeatureFlags), 0));
+        assertFalse(mPhoneSwitcherUT.shouldApplyNetworkRequest(
+                new TelephonyNetworkRequest(internetRequest, mPhone, mFeatureFlags), 1));
     }
 
     @Test
@@ -2014,96 +2153,6 @@ public class PhoneSwitcherTest extends TelephonyTest {
         doReturn(subId).when(phone).getSubId();
     }
 
-    @Test
-    public void testEmergencyCallEnd_RaceCondition() throws Exception {
-        doReturn(true).when(mMockRadioConfig).isSetPreferredDataCommandSupported();
-        doReturn(true).when(mDomainSelectionResolver).isDomainSelectionSupported();
-        initialize();
-
-        // Phone 0 has sub 1, phone 1 has sub 2.
-        // Sub 1 is default data sub.
-        setMsimDefaultDataSubId(1);
-        setAllPhonesInactive();
-        clearInvocations(mMockRadioConfig);
-        clearInvocations(mTelephonyRegistryManager);
-
-        // 1. Emergency call starts on Phone 0
-        notifyPhoneAsInCall(mPhone);
-        processAllMessages();
-        // DDS should stay on Phone 0 (already there)
-        verify(mMockRadioConfig, never()).setPreferredDataModem(anyInt(), any());
-
-        // 2. Emergency call ends, but EmergencyStateTracker still reports isInEmergencyMode = true
-        // This simulates the race condition where PhoneSwitcher receives call end notification
-        // before EmergencyStateTracker has finished its transition.
-        doReturn(true).when(mEmergencyStateTracker).isInEmergencyMode();
-
-        // Simulate call end notification to PhoneSwitcher
-        notifyPhoneAsInactive(mPhone);
-        processAllMessages();
-
-        // VERIFY: DDS switch should be SKIPPED because
-        // EmergencyStateTracker.isInEmergencyMode() is true
-        verify(mMockRadioConfig, never()).setPreferredDataModem(anyInt(), any());
-
-        // 3. Now simulate entering ECBM
-        Message ecbmMessage = getEcbmRegistration(mPhone);
-        notifyEcbmStart(mPhone, ecbmMessage);
-
-        // VERIFY: DDS should still be on Phone 0 (in ECBM)
-        verify(mMockRadioConfig, never()).setPreferredDataModem(anyInt(), any());
-
-        // 4. End ECBM
-        doReturn(false).when(mEmergencyStateTracker).isInEmergencyMode();
-        notifyEcbmEnd(mPhone, ecbmMessage);
-
-        // Verify that the DDS is successfully switched back if needed (it was already on 0,
-        // so no switch command expected here unless it was overridden)
-        processAllMessages();
-    }
-
-    @Test
-    public void testActiveEmergencyCall_AllowsDataSwitch() throws Exception {
-        doReturn(true).when(mMockRadioConfig).isSetPreferredDataCommandSupported();
-        doReturn(true).when(mDomainSelectionResolver).isDomainSelectionSupported();
-        initialize();
-
-        // Phone 0 has sub 1, phone 1 has sub 2.
-        // Sub 1 is default data sub.
-        setMsimDefaultDataSubId(1);
-        setSlotIndexToSubId(0, 1);
-        setSlotIndexToSubId(1, 2);
-        setAllPhonesInactive();
-
-        // Create an internet network request so PhoneSwitcher has a reason to switch data
-        addInternetNetworkRequest(null, 50);
-
-        // Mock auto data switch conditions being met for both phones
-        doReturn(true).when(mPhone).isUserDataEnabled();
-        doReturn(true).when(mPhone2).isUserDataEnabled();
-
-        // Mock DataSettingsManager returning true for both phones
-        doReturn(true).when(mDataSettingsManager).isDataEnabled();
-        doReturn(true).when(mDataSettingsManager2).isDataEnabled();
-        doReturn(true).when(mDataSettingsManager).isMobileDataPolicyEnabled(
-                TelephonyManager.MOBILE_DATA_POLICY_AUTO_DATA_SWITCH);
-        doReturn(true).when(mDataSettingsManager2).isMobileDataPolicyEnabled(
-                TelephonyManager.MOBILE_DATA_POLICY_AUTO_DATA_SWITCH);
-
-        clearInvocations(mMockRadioConfig);
-
-        // Simulate emergency mode being true
-        doReturn(true).when(mEmergencyStateTracker).isInEmergencyMode();
-
-        // Simulate active emergency call on Phone 1 (the non-DDS phone)
-        notifyPhoneAsInCall(mPhone2);
-        processAllMessages();
-
-        // Verify: DDS switch should happen because there is an active voice call,
-        // effectively bypassing the emergency mode restriction.
-        verify(mMockRadioConfig).setPreferredDataModem(eq(1), any());
-    }
-
     /**
      * Create an internet PDN network request and send it to PhoneSwitcher.
      */
@@ -2153,7 +2202,6 @@ public class PhoneSwitcherTest extends TelephonyTest {
 
     @Test
     public void testTrySetOpportunisticDataSubscription_updateOpportunisticSet() throws Exception {
-        doReturn(true).when(mFeatureFlags).adsRespectOwnersPreference();
         initialize();
 
         // Default data sub is 1
@@ -2210,6 +2258,70 @@ public class PhoneSwitcherTest extends TelephonyTest {
         processAllMessages();
         assertEquals(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID,
                 mPhoneSwitcherUT.getOpportunisticSetDataSubId());
+    }
+
+    @Test
+    public void testManualDdsSwitch_resetsAutoSelectedSub() throws Exception {
+        initialize();
+        // Phone 0 has sub 1, phone 1 has sub 2.
+        // Sub 1 is default data sub.
+        setSlotIndexToSubId(0, 1);
+        setSlotIndexToSubId(1, 2);
+
+        Field primaryDataSubIdField = PhoneSwitcher.class.getDeclaredField("mPrimaryDataSubId");
+        primaryDataSubIdField.setAccessible(true);
+
+        // Assert initial state
+        assertEquals(SubscriptionManager.INVALID_SUBSCRIPTION_ID,
+                primaryDataSubIdField.get(mPhoneSwitcherUT));
+
+        setDefaultDataSubId(1);
+        processAllMessages();
+
+        // Assert mPrimaryDataSubId updated to 1
+        assertEquals(1, primaryDataSubIdField.get(mPhoneSwitcherUT));
+
+        // 1. Simulate auto data switch to Phone 1 (sub 2)
+        mAutoDataSwitchCallback.onRequireImmediatelySwitchToPhone(1 /* Phone 1 */,
+                AutoDataSwitchController.EVALUATION_REASON_REGISTRATION_STATE_CHANGED);
+        processAllMessages();
+        assertEquals(2, mPhoneSwitcherUT.getAutoSelectedDataSubId());
+
+        // 2. Simulate user manually changing DDS to sub 2
+        setDefaultDataSubId(2);
+        processAllMessages();
+
+        // Assert mPrimaryDataSubId updated to 2
+        assertEquals(2, primaryDataSubIdField.get(mPhoneSwitcherUT));
+
+        // 3. Verify mAutoSelectedDataSubId is reset to DEFAULT_SUBSCRIPTION_ID (INT_MAX)
+        assertEquals(SubscriptionManager.DEFAULT_SUBSCRIPTION_ID,
+                mPhoneSwitcherUT.getAutoSelectedDataSubId());
+
+        // 4. Verify ADSC was notified (twice: sub 1 and sub 2)
+        verify(mAutoDataSwitchController, times(2)).evaluateAutoDataSwitch(
+                AutoDataSwitchController.EVALUATION_REASON_DATA_SETTINGS_CHANGED);
+    }
+
+    @Test
+    public void testManualDdsSwitch_resetsFailedCount() throws Exception {
+        initialize();
+        // Phone 0 has sub 1, phone 1 has sub 2.
+        setSlotIndexToSubId(0, 1);
+        setSlotIndexToSubId(1, 2);
+
+        // Set initial valid primary data sub
+        setDefaultDataSubId(1);
+        processAllMessages();
+
+        clearInvocations(mAutoDataSwitchController);
+
+        // Change primary data sub to another valid sub
+        setDefaultDataSubId(2);
+        processAllMessages();
+
+        // Verify ADSC failed count was reset
+        verify(mAutoDataSwitchController).resetFailedCount();
     }
 
     /**

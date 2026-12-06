@@ -35,6 +35,7 @@ import android.telephony.AnomalyReporter;
 import android.telephony.SmsMessage;
 import android.text.TextUtils;
 
+import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.GsmAlphabet;
 import com.android.internal.telephony.flags.Flags;
 import com.android.internal.telephony.uicc.IccFileHandler;
@@ -78,6 +79,14 @@ public class CommandParamsFactory extends Handler {
     // Command Qualifier value for language notification command
     static final int NON_SPECIFIC_LANGUAGE                  = 0x00;
     static final int SPECIFIC_LANGUAGE                      = 0x01;
+
+    // Constants for SMS packing
+    private static final int SEND_SMS_QUALIFIER_PACKING_REQUIRED = 0x01;
+    private static final int TP_DCS_7_BIT_DEFAULT = 0xF0;
+    private static final int TP_VPF_MASK = 0x18;
+    private static final int TP_VPF_RELATIVE = 2;
+    private static final int TP_VPF_ENHANCED = 1;
+    private static final int TP_VPF_ABSOLUTE = 3;
 
     // As per TS 102.223 Annex C, Structure of CAT communications,
     // the APDU length can be max 255 bytes. This leaves only 239 bytes for user
@@ -242,15 +251,13 @@ public class CommandParamsFactory extends Handler {
                     cmdPending = processEventNotify(cmdDet, ctlvs);
                     break;
                 case SEND_USSD:
-                    cmdPending = (mSupportSendUssd && Flags.supportStkCommandUssdAndCall())
+                    cmdPending = mSupportSendUssd
                             ? processSendUssd(cmdDet, ctlvs)
                             : processEventNotify(cmdDet, ctlvs);
                     break;
                 case GET_CHANNEL_STATUS:
                 case SET_UP_CALL:
-                    cmdPending = Flags.supportStkCommandUssdAndCall()
-                            ? processSetupCallWithValidation(cmdDet, ctlvs)
-                            : processSetupCall(cmdDet, ctlvs);
+                    cmdPending = processSetupCall(cmdDet, ctlvs);
                     break;
                 case LAUNCH_BROWSER:
                     cmdPending = processLaunchBrowser(cmdDet, ctlvs);
@@ -815,9 +822,9 @@ public class CommandParamsFactory extends Handler {
         textMsg.text = parser.parseOptional(ComprehensionTlvTag.ALPHA_ID,
                 (ctlv) -> ValueParser.retrieveAlphaId(ctlv, mNoAlphaUsrCnf), null);
         byte codingScheme = parser.parseMandatory(ComprehensionTlvTag.USSD_STRING,
-                (ctlv) -> ValueParser.retrieveTextCodingScheme(ctlv), false);
+                (ctlv) -> ValueParser.retrieveCellBroadcastCodingScheme(ctlv), false);
         String ussdString = parser.parseMandatory(ComprehensionTlvTag.USSD_STRING,
-                (ctlv) -> ValueParser.retrieveTextString(ctlv));
+                (ctlv) -> ValueParser.retrieveUssdString(ctlv, codingScheme));
         IconId iconId = parser.parseOptional(ComprehensionTlvTag.ICON_ID,
                 (ctlv) -> ValueParser.retrieveIconId(ctlv), null);
 
@@ -904,6 +911,12 @@ public class CommandParamsFactory extends Handler {
             } catch (IndexOutOfBoundsException e) {
                 CatLog.d(this, "processSMSEventNotify: Error copying rawTpdu: " + e);
                 rawTpdu = null;
+            }
+
+            if (Flags.stkSmsPacking()
+                    && (cmdDet.commandQualifier & SEND_SMS_QUALIFIER_PACKING_REQUIRED) != 0
+                    && rawTpdu != null && rawTpdu.length > 2) {
+                rawTpdu = packSmsTpdu(rawTpdu);
             }
 
             mCmdParams = new SendSMSParams(cmdDet, smsText, destAddr, displayTextParams,
@@ -1112,67 +1125,6 @@ public class CommandParamsFactory extends Handler {
         return false;
     }
 
-    /**
-     * Processes SETUP_CALL proactive command from the SIM card.
-     *
-     * @param cmdDet Command Details object retrieved from the proactive command
-     *        object
-     * @param ctlvs List of ComprehensionTlv objects following Command Details
-     *        object and Device Identities object within the proactive command
-     * @return true if the command is processing is pending and additional
-     *         asynchronous processing is required.
-     */
-    private boolean processSetupCall(CommandDetails cmdDet,
-            List<ComprehensionTlv> ctlvs) throws ResultException {
-        CatLog.d(this, "process SetupCall");
-
-        Iterator<ComprehensionTlv> iter = ctlvs.iterator();
-        ComprehensionTlv ctlv = null;
-        // User confirmation phase message.
-        TextMessage confirmMsg = new TextMessage();
-        // Call set up phase message.
-        TextMessage callMsg = new TextMessage();
-        IconId confirmIconId = null;
-        IconId callIconId = null;
-
-        // get confirmation message string.
-        ctlv = searchForNextTag(ComprehensionTlvTag.ALPHA_ID, iter);
-        confirmMsg.text = ValueParser.retrieveAlphaId(ctlv, mNoAlphaUsrCnf);
-
-        ctlv = searchForTag(ComprehensionTlvTag.ICON_ID, ctlvs);
-        if (ctlv != null) {
-            confirmIconId = ValueParser.retrieveIconId(ctlv);
-            confirmMsg.iconSelfExplanatory = confirmIconId.selfExplanatory;
-        }
-
-        // get call set up message string.
-        ctlv = searchForNextTag(ComprehensionTlvTag.ALPHA_ID, iter);
-        if (ctlv != null) {
-            callMsg.text = ValueParser.retrieveAlphaId(ctlv, mNoAlphaUsrCnf);
-        }
-
-        ctlv = searchForTag(ComprehensionTlvTag.ICON_ID, ctlvs);
-        if (ctlv != null) {
-            callIconId = ValueParser.retrieveIconId(ctlv);
-            callMsg.iconSelfExplanatory = callIconId.selfExplanatory;
-        }
-
-        mCmdParams = new CallSetupParams(cmdDet, confirmMsg, callMsg);
-
-        if (confirmIconId != null || callIconId != null) {
-            mIconLoadState = LOAD_MULTI_ICONS;
-            int[] recordNumbers = new int[2];
-            recordNumbers[0] = confirmIconId != null
-                    ? confirmIconId.recordNumber : -1;
-            recordNumbers[1] = callIconId != null ? callIconId.recordNumber
-                    : -1;
-
-            mIconLoader.loadIcons(recordNumbers, this
-                    .obtainMessage(MSG_ID_LOAD_ICON_DONE));
-            return true;
-        }
-        return false;
-    }
 
     /**
      * Processes SETUP_CALL proactive command from the SIM card.
@@ -1184,7 +1136,7 @@ public class CommandParamsFactory extends Handler {
      * @return true if the command processing is pending and additional
      *         asynchronous processing is required.
      */
-    private boolean processSetupCallWithValidation(CommandDetails cmdDet,
+    private boolean processSetupCall(CommandDetails cmdDet,
             List<ComprehensionTlv> ctlvs) throws ResultException {
         CatLog.d(this, "process SetupCall");
 
@@ -1359,5 +1311,70 @@ public class CommandParamsFactory extends Handler {
         mCmdParams = null;
         mCaller = null;
         sInstance = null;
+    }
+
+    /**
+     * Helper method to pack an unpacked 8-bit raw SMS T-PDU payload into GSM 7-bit default format.
+     *
+     * Performs a series of parsing stages to disassemble the T-PDU header and extract the Message
+     * Body (User Data). The content is then repacked into GSM 7-bit septets (including any User
+     * Data Header), and finally reconstructed into a complete T-PDU payload with updated Data
+     * Coding Scheme (DCS) and User Data Length (UDL).
+     *
+     * @param rawTpdu The raw unpacked 8-bit SMS T-PDU byte array received from UICC.
+     * @return The fully reconstructed and packed GSM 7-bit byte array, or the original array
+     *         if packing fails or an exception occurs.
+     */
+    @VisibleForTesting
+    public byte[] packSmsTpdu(byte[] rawTpdu) {
+        try {
+            int daLen = rawTpdu[2] & 0xff;
+            int daBytes = 1 + (daLen + 1) / 2;
+            int pidIndex = 3 + daBytes;
+            int dcsIndex = pidIndex + 1;
+            int vpf = (rawTpdu[0] & TP_VPF_MASK) >> 3;
+            int vpLen = 0;
+            if (vpf == TP_VPF_RELATIVE) {
+                vpLen = 1;
+            } else if (vpf == TP_VPF_ENHANCED || vpf == TP_VPF_ABSOLUTE) {
+                vpLen = 7;
+            }
+            int udlIndex = dcsIndex + 1 + vpLen;
+            int udIndex = udlIndex + 1;
+
+            // Parse the User Data Header (UDH), if present (indicated by TP-UDHI set in byte 0).
+            int msgIndex = udIndex;
+            int headerLen = 0;
+            boolean hasUserDataHeader = (rawTpdu[0] & 0x40) != 0;
+            byte[] header = null;
+            if (hasUserDataHeader) {
+                headerLen = (rawTpdu[udIndex] & 0xff) + 1;
+                header = new byte[headerLen - 1];
+                System.arraycopy(rawTpdu, udIndex + 1, header, 0, header.length);
+                msgIndex += headerLen;
+            }
+
+            if (msgIndex <= rawTpdu.length) {
+                // Unpack the 8-bit payload into a text string, omitting the pre-parsed headers.
+                String unpackedString = GsmAlphabet.gsm8BitUnpackedToString(
+                        rawTpdu, msgIndex, rawTpdu.length - msgIndex);
+
+                // Re-pack the extracted text using the GSM 7-bit alphabet, including the UDH.
+                byte[] packedSeptets = GsmAlphabet.stringToGsm7BitPackedWithHeader(
+                        unpackedString, header, 0, 0);
+
+                byte[] packedTpdu = new byte[udlIndex + packedSeptets.length];
+
+                // Reconstruct the T-PDU: copy original headers, set 7-bit DCS, append septets.
+                System.arraycopy(rawTpdu, 0, packedTpdu, 0, udlIndex);
+                packedTpdu[dcsIndex] = (byte) TP_DCS_7_BIT_DEFAULT;
+                System.arraycopy(packedSeptets, 0, packedTpdu, udlIndex, packedSeptets.length);
+
+                return packedTpdu;
+            }
+        } catch (Exception e) {
+            CatLog.d(this, "packSmsTpdu: Error packing rawTpdu: " + e);
+        }
+        return rawTpdu;
     }
 }

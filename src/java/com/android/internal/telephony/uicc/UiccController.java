@@ -57,10 +57,12 @@ import android.util.Log;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.telephony.CarrierServiceBindHelper;
 import com.android.internal.telephony.CommandException;
+import com.android.internal.telephony.CarrierResolver;
 import com.android.internal.telephony.CommandsInterface;
 import com.android.internal.telephony.IccCard;
 import com.android.internal.telephony.IccCardConstants;
 import com.android.internal.telephony.IntentBroadcaster;
+import com.android.internal.telephony.Phone;
 import com.android.internal.telephony.PhoneConfigurationManager;
 import com.android.internal.telephony.PhoneConstants;
 import com.android.internal.telephony.PhoneFactory;
@@ -319,8 +321,7 @@ public class UiccController extends Handler {
         PhoneConfigurationManager.registerForMultiSimConfigChange(
                 this, EVENT_MULTI_SIM_CONFIG_CHANGED, null);
 
-        mPinStorage = new PinStorage(mContext, WorkerThread.getHandler().getLooper(),
-                mFeatureFlags);
+        mPinStorage = new PinStorage(mContext, WorkerThread.getHandler().getLooper());
 
         if (!TelephonyUtils.IS_USER) {
             mUseRemovableEsimAsDefault = PreferenceManager.getDefaultSharedPreferences(mContext)
@@ -479,8 +480,7 @@ public class UiccController extends Handler {
      *  it is inactive. */
     public void switchSlots(List<UiccSlotMapping> slotMapping, Message response) {
         logl("switchSlots: " + slotMapping);
-        if (mFeatureFlags.supportSlotSwitching2psim1esimConfig()
-                && mRadioConfig.isGetOrSetSimTypeSupported()) {
+        if (mRadioConfig.isGetOrSetSimTypeSupported()) {
             if (isSimTypeChangeRequest(slotMapping)) {
                 logl("switchSlots: request for physical slot-simtype change");
                 @TelephonyManager.SimType int[] simTypes = new int[mUiccSlots.length];
@@ -1413,8 +1413,7 @@ public class UiccController extends Handler {
         ArrayList<IccSlotStatus> status = (ArrayList<IccSlotStatus>) ar.result;
 
         // SIM type can change without a change in the slot-status payload.
-        if (mFeatureFlags.supportSlotSwitching2psim1esimConfig()
-                && mRadioConfig.isGetOrSetSimTypeSupported()) {
+        if (mRadioConfig.isGetOrSetSimTypeSupported()) {
             logl("onGetSlotStatusDone: request simType info");
             mRadioConfig.getSimTypeInfo(obtainMessage(EVENT_GET_SIM_TYPE_INFO));
         }
@@ -1654,6 +1653,12 @@ public class UiccController extends Handler {
         }
 
         if (changed && resp.refreshResult == IccRefreshResponse.REFRESH_RESULT_RESET) {
+            if (mFeatureFlags.resetCarrierIdOnSimRefresh()) {
+                Phone phone = PhoneFactory.getPhone(index);
+                if (phone != null) {
+                    phone.resolveSubscriptionCarrierId(CarrierResolver.SIM_STATE_REFRESH_RESET);
+                }
+            }
             // If there is any change on RESET, reset carrier config as well. From carrier config
             // perspective, this is treated the same as sim state unknown
             CarrierConfigManager configManager = (CarrierConfigManager)
