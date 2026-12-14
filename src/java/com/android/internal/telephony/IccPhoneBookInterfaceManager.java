@@ -350,17 +350,23 @@ public class IccPhoneBookInterfaceManager {
             if (usesPbCache(efid)) {
                 mSimPbRecordCache.requestLoadAllPbRecords(response);
                 waitForResult(loadRequest);
+                if (mSimPbRecordCache.isEnabled()) {
+                    return (List<AdnRecord>) loadRequest.mResult;
+                }
+                // Modem rejected the capacity query with REQUEST_NOT_SUPPORTED;
+                // fall back to the SIM_IO ADN path.
+                loadRequest.mStatus.set(false);
+                loadRequest.mResult = null;
+                response = mBaseHandler.obtainMessage(EVENT_LOAD_DONE, loadRequest);
+            }
+            if (mAdnCache != null) {
+                mAdnCache.requestLoadAllAdnLike(efid,
+                        mAdnCache.extensionEfForEf(efid), response);
+                waitForResult(loadRequest);
                 return (List<AdnRecord>) loadRequest.mResult;
             } else {
-                if (mAdnCache != null) {
-                    mAdnCache.requestLoadAllAdnLike(efid,
-                            mAdnCache.extensionEfForEf(efid), response);
-                    waitForResult(loadRequest);
-                    return (List<AdnRecord>) loadRequest.mResult;
-                } else {
-                    loge("Failure while trying to load from SIM due to uninitialised adncache");
-                    return null;
-                }
+                loge("Failure while trying to load from SIM due to uninitialised adncache");
+                return null;
             }
         }
     }

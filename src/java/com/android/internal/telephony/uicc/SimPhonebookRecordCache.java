@@ -25,6 +25,7 @@ import android.telephony.Rlog;
 import android.telephony.TelephonyManager;
 
 import com.android.internal.annotations.VisibleForTesting;
+import com.android.internal.telephony.CommandException;
 import com.android.internal.telephony.CommandsInterface;
 import com.android.internal.telephony.RadioInterfaceCapabilityController;
 
@@ -88,6 +89,7 @@ public class SimPhonebookRecordCache extends Handler {
     private AtomicBoolean mIsRecordLoading = new AtomicBoolean(false);
     private AtomicBoolean mIsInRetry = new AtomicBoolean(false);
     private AtomicBoolean mIsInitialized = new AtomicBoolean(false);
+    private AtomicBoolean mIsUnsupported = new AtomicBoolean(false);
 
     // People waiting for SIM phonebook records to be loaded
     ArrayList<Message> mAdnLoadingWaiters = new ArrayList<Message>();
@@ -115,6 +117,9 @@ public class SimPhonebookRecordCache extends Handler {
      * @return true if this feature is supported
      */
     public boolean isEnabled() {
+        if (mIsUnsupported.get()) {
+            return false;
+        }
         boolean isEnabled = RadioInterfaceCapabilityController
                 .getInstance()
                 .getCapabilities()
@@ -136,6 +141,7 @@ public class SimPhonebookRecordCache extends Handler {
         mIsRecordLoading.set(false);
         mIsInRetry.set(false);
         mIsInitialized.set(false);
+        mIsUnsupported.set(false);
         mIsUpdateDone = false;
     }
 
@@ -362,6 +368,19 @@ public class SimPhonebookRecordCache extends Handler {
                         mAdnCapacity.set(new AdnCapacity());
                     }
                     invalidateSimPbCache();
+                    if (ar != null && ar.exception instanceof CommandException
+                            && ((CommandException) ar.exception).getCommandError()
+                                    == CommandException.Error.REQUEST_NOT_SUPPORTED) {
+                        mIsUnsupported.set(true);
+                        sendResponsesToWaitersWithError();
+                        synchronized (mUpdateRequests) {
+                            for (UpdateRequest req : mUpdateRequests) {
+                                req.responseResult(new RuntimeException(
+                                        "SIM phonebook not supported", ar.exception));
+                            }
+                            mUpdateRequests.clear();
+                        }
+                    }
                 }
                 break;
             case EVENT_PHONEBOOK_RECORDS_RECEIVED:
