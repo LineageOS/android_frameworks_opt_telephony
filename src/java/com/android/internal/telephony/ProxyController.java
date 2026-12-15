@@ -95,6 +95,7 @@ public class ProxyController {
     private int[] mSetRadioAccessFamilyStatus;
     private int mRadioAccessFamilyStatusCounter;
     private boolean mTransactionFailed = false;
+    private boolean mTransactionIsRevert = false;
 
     private String[] mCurrentLogicalModemIds;
     private String[] mNewLogicalModemIds;
@@ -600,10 +601,17 @@ public class ProxyController {
 
             // Reinitialize
             clearTransaction();
+        } else if (mTransactionIsRevert) {
+            // Reverting failed too, retrying it would loop forever.
+            loge("onFinishRadioCapabilityResponse: revert failed, giving up");
+            intent = new Intent(TelephonyIntents.ACTION_SET_RADIO_CAPABILITY_FAILED);
+            mRadioCapabilitySessionId = mUniqueIdGenerator.getAndIncrement();
+            clearTransaction();
         } else {
             intent = new Intent(TelephonyIntents.ACTION_SET_RADIO_CAPABILITY_FAILED);
             // now revert.
             mTransactionFailed = false;
+            mTransactionIsRevert = true;
             RadioAccessFamily[] rafs = new RadioAccessFamily[mPhones.length];
             for (int phoneId = 0; phoneId < mPhones.length; phoneId++) {
                 rafs[phoneId] = new RadioAccessFamily(phoneId, mOldRadioAccessFamily[phoneId]);
@@ -627,6 +635,7 @@ public class ProxyController {
                 mNewRadioAccessFamily[i] = 0;
                 mTransactionFailed = false;
             }
+            mTransactionIsRevert = false;
 
             if (isWakeLockHeld()) {
                 logd("clearTransaction:checking wakelock held and releasing");
