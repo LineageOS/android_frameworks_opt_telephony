@@ -16,6 +16,23 @@
       "message": "avoids the problem on alioth - afaics - multiple reboots survived the dual sim settings.",
       "revId": "6d55ae69de604a9cf1c6d5396832fc4a89a7e274",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e4300cc1_97d687b9",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 3917
+      },
+      "writtenOn": "2026-12-19T20:57:00Z",
+      "side": 1,
+      "message": "any multisim user can test/review this?",
+      "revId": "6d55ae69de604a9cf1c6d5396832fc4a89a7e274",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
