@@ -33,6 +33,23 @@
       "message": "any multisim user can test/review this?",
       "revId": "6d55ae69de604a9cf1c6d5396832fc4a89a7e274",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "c6a1c99e_0f9dee78",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 3917
+      },
+      "writtenOn": "2026-12-19T20:59:27Z",
+      "side": 1,
+      "message": "testcase is actually simple: 2 sims, route all data, text, call to sim2. Shutdown phone. Start phone. (do it a few times). When phone starts up, it re-requests to configure sim2.",
+      "revId": "6d55ae69de604a9cf1c6d5396832fc4a89a7e274",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
