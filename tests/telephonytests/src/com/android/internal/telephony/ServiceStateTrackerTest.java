@@ -444,6 +444,26 @@ public class ServiceStateTrackerTest extends TelephonyTest {
     }
 
     @Test
+    public void testSetRadioPowerAfterDeviceShutdownRequest() {
+        sst.setRadioPower(true);
+        processAllMessages();
+
+        // A real device shutdown: ShutdownThread sends ACTION_SHUTDOWN before shutting down
+        // the radios.
+        mContext.sendBroadcast(new Intent(Intent.ACTION_SHUTDOWN));
+        processAllMessages();
+        sst.requestShutdown();
+        processAllMessages();
+        assertEquals(TelephonyManager.RADIO_POWER_UNAVAILABLE, mSimulatedCommands.getRadioState());
+
+        // The shutdown state must survive the modem becoming unavailable.
+        assertTrue(sst.isDeviceShuttingDown());
+        sst.setRadioPower(true);
+        processAllMessages();
+        assertEquals(TelephonyManager.RADIO_POWER_UNAVAILABLE, mSimulatedCommands.getRadioState());
+    }
+
+    @Test
     public void testSetRadioPowerWaitForAllDataDisconnectedShutDown() throws Exception {
         // Set up DSDS environment
         GsmCdmaPhone phone2 = Mockito.mock(GsmCdmaPhone.class);

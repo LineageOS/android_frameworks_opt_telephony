@@ -313,6 +313,12 @@ public class ServiceStateTracker extends Handler {
     private boolean mImsRegistrationOnOff = false;
     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
     private boolean mDeviceShuttingDown = false;
+    /**
+     * Set once {@link Intent#ACTION_SHUTDOWN} is received. Unlike {@link #mDeviceShuttingDown},
+     * which is cleared when the modem becomes unavailable to allow a dynamic modem shutdown to
+     * be reversed, this is never cleared: the device is really powering off.
+     */
+    private boolean mSystemShuttingDown = false;
     private CarrierDisplayNameData mCarrierDisplayNameData =
             new CarrierDisplayNameData.Builder().build();
     /** Keep track of SPN display rules, so we only broadcast intent if something changes. */
@@ -546,6 +552,9 @@ public class ServiceStateTracker extends Handler {
                 if (!mLastKnownNetworkCountry.equals(lastKnownNetworkCountry)) {
                     updateCarrierDisplayName();
                 }
+            } else if (action.equals(Intent.ACTION_SHUTDOWN)) {
+                log("ACTION_SHUTDOWN");
+                mSystemShuttingDown = true;
             }
         }
     };
@@ -733,6 +742,8 @@ public class ServiceStateTracker extends Handler {
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_LOCALE_CHANGED);
         filter.addAction(TelephonyManager.ACTION_NETWORK_COUNTRY_CHANGED);
+        // Monitor real device shutdown
+        filter.addAction(Intent.ACTION_SHUTDOWN);
         context.registerReceiver(mIntentReceiver, filter);
 
         mCi.setOnRestrictedStateChanged(this, EVENT_RESTRICTED_STATE_CHANGED, null);
@@ -2752,7 +2763,12 @@ public class ServiceStateTracker extends Handler {
         switch (mCi.getRadioState()) {
             case TelephonyManager.RADIO_POWER_UNAVAILABLE:
                 handlePollStateInternalForRadioOffOrUnavailable(false);
-                mDeviceShuttingDown = false;
+                // Keep the shutdown state during a real device shutdown, otherwise the
+                // subscriptions get deactivated when the modem goes away and the default
+                // voice/data/SMS subscriptions are reset.
+                if (!mSystemShuttingDown) {
+                    mDeviceShuttingDown = false;
+                }
                 pollStateDone();
                 break;
 
@@ -4457,6 +4473,7 @@ public class ServiceStateTracker extends Handler {
                 + hasMessages(EVENT_POWER_OFF_RADIO_IMS_DEREG_TIMEOUT));
         pw.println(" mRadioPowerOffReasons=" + mRadioPowerOffReasons);
         pw.println(" mDeviceShuttingDown=" + mDeviceShuttingDown);
+        pw.println(" mSystemShuttingDown=" + mSystemShuttingDown);
         pw.println(" mCellInfoMinIntervalMs=" + mCellInfoMinIntervalMs);
 
         mLocaleTracker.dump(fd, pw, args);
