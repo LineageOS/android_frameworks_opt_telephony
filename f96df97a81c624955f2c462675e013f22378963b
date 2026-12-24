@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "187d2028_faecee71",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 29415
+      },
+      "writtenOn": "2026-12-24T01:55:49Z",
+      "side": 1,
+      "message": "Could probably argue QCOM\u0027s IMS should report when it closes a session, but Android\u0027s docs don\u0027t say it has to. 3GPP TS 24.390 (4.5.4.2) has the network end the session with the final answer anyway, so there\u0027s no reason to keep it around.",
+      "revId": "f96df97a81c624955f2c462675e013f22378963b",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
