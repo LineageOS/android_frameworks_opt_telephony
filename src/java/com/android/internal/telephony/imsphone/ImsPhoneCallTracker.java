@@ -4607,6 +4607,11 @@ public class ImsPhoneCallTracker extends CallTracker implements ImsPullCall {
                     break;
             }
 
+            if (call == mUssdSession && (ussdMode != CommandsInterface.USSD_MODE_REQUEST
+                    || TextUtils.isEmpty(ussdMessage))) {
+                mUssdSession = null;
+            }
+
             mPhone.onIncomingUSSD(ussdMode, ussdMessage);
         }
     };
