@@ -1,0 +1,21 @@
+{
+  "comments": [
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "d34e6691_836140af",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 34207
+      },
+      "writtenOn": "2026-12-31T13:01:22Z",
+      "side": 1,
+      "message": "Quirks in RIL implementations should never be worked around in frameworks.",
+      "revId": "c24f04d11b3318d0239e63e98d61a6b4313dbb42",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    }
+  ]
+}
