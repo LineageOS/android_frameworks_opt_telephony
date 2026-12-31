@@ -3930,6 +3930,19 @@ public class RILUtils {
         }
     }
 
+    /**
+     * Some vendor RILs report "any port" as 1-65535, below the HAL minimum
+     * of 20.  Clamp it, as QosCallbackTracker ignores filters with an
+     * invalid port range.
+     */
+    private static QosBearerFilter.PortRange convertHalPortRange(int start, int end) {
+        if (start >= 0 && start < QosBearerFilter.QOS_MIN_PORT
+                && end >= QosBearerFilter.QOS_MIN_PORT && end <= QosBearerFilter.QOS_MAX_PORT) {
+            start = QosBearerFilter.QOS_MIN_PORT;
+        }
+        return new QosBearerFilter.PortRange(start, end);
+    }
+
     private static QosBearerFilter convertHalQosBearerFilter(
             android.hardware.radio.V1_6.QosFilter qosFilter) {
         List<LinkAddress> localAddressList = new ArrayList<>();
@@ -3951,7 +3964,7 @@ public class RILUtils {
             if (qosFilter.localPort.getDiscriminator()
                     == android.hardware.radio.V1_6.MaybePort.hidl_discriminator.range) {
                 final android.hardware.radio.V1_6.PortRange portRange = qosFilter.localPort.range();
-                localPort = new QosBearerFilter.PortRange(portRange.start, portRange.end);
+                localPort = convertHalPortRange(portRange.start, portRange.end);
             }
         }
         QosBearerFilter.PortRange remotePort = null;
@@ -3960,7 +3973,7 @@ public class RILUtils {
                     == android.hardware.radio.V1_6.MaybePort.hidl_discriminator.range) {
                 final android.hardware.radio.V1_6.PortRange portRange =
                         qosFilter.remotePort.range();
-                remotePort = new QosBearerFilter.PortRange(portRange.start, portRange.end);
+                remotePort = convertHalPortRange(portRange.start, portRange.end);
             }
         }
         int tos = -1;
@@ -4006,12 +4019,12 @@ public class RILUtils {
         }
         QosBearerFilter.PortRange localPort = null;
         if (qosFilter.localPort != null) {
-            localPort = new QosBearerFilter.PortRange(
+            localPort = convertHalPortRange(
                     qosFilter.localPort.start, qosFilter.localPort.end);
         }
         QosBearerFilter.PortRange remotePort = null;
         if (qosFilter.remotePort != null) {
-            remotePort = new QosBearerFilter.PortRange(
+            remotePort = convertHalPortRange(
                     qosFilter.remotePort.start, qosFilter.remotePort.end);
         }
         int tos = -1;
