@@ -16,6 +16,23 @@
       "message": "Quirks in RIL implementations should never be worked around in frameworks.",
       "revId": "c24f04d11b3318d0239e63e98d61a6b4313dbb42",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "786cf8d7_106e459e",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 16185
+      },
+      "writtenOn": "2026-12-31T22:13:59Z",
+      "side": 1,
+      "message": "yea, with vinca on this one it doesn\u0027t seem like fwk fix is right.",
+      "revId": "c24f04d11b3318d0239e63e98d61a6b4313dbb42",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
