@@ -33,6 +33,23 @@
       "message": "yea, with vinca on this one it doesn\u0027t seem like fwk fix is right.",
       "revId": "c24f04d11b3318d0239e63e98d61a6b4313dbb42",
       "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
+    },
+    {
+      "unresolved": false,
+      "key": {
+        "uuid": "e017b261_3c7b8d38",
+        "filename": "/PATCHSET_LEVEL",
+        "patchSetId": 1
+      },
+      "lineNbr": 0,
+      "author": {
+        "id": 14962
+      },
+      "writtenOn": "2027-01-01T05:02:41Z",
+      "side": 1,
+      "message": "Agreed, thanks. I\u0027ll move the fix to the libsec-ril shim in device/samsung/sm8550-common and abandon this change.",
+      "revId": "c24f04d11b3318d0239e63e98d61a6b4313dbb42",
+      "serverId": "1ec6b3db-b2c1-4fa4-84a2-4c7efe89ba71"
     }
   ]
 }
